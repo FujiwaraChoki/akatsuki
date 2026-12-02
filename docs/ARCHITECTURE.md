@@ -2155,6 +2155,7 @@ The BYO path in `packages/ai` (`runFeature(feature, vars, settings) → AsyncIte
 ```ts
 stripe.checkout.sessions.create({
   mode: "subscription", customer, client_reference_id: userId,
+  metadata: visitorId ? { tilly_visitor_id: visitorId } : undefined, // body `{ visitorId? }`, D-139
   line_items: [{ price, quantity: 1 }],
   payment_method_collection: "always",                      // card up front
   subscription_data: trialUsedAt ? { metadata: { userId } } : {

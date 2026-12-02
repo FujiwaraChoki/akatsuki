@@ -14,6 +14,13 @@ export const PRICE_COPY = "Akatsuki Pro is $20 a month after a 14-day free trial
 const CHECKOUT_FLAG = "ak:checkout-started";
 const money = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
 
+/** The Tilly visitor id akatsuki.vc set on `.akatsuki.vc`, sent with checkout so Tilly can tell which page
+ *  or source led to the subscription (D-139). */
+export function tillyVisitorId(cookie = document.cookie): string | undefined {
+  const m = /(?:^|; )tilly_visitor_id=([^;]*)/.exec(cookie);
+  return m?.[1] ? decodeURIComponent(m[1]) : undefined;
+}
+
 /** Starts Stripe Checkout (or the portal) and leaves the app; resolves only on failure. */
 function useBillingActions() {
   const backend = useBackend();
@@ -22,7 +29,11 @@ function useBillingActions() {
   const go = async (kind: "checkout" | "portal") => {
     setBusy(kind);
     try {
-      const { url } = kind === "checkout" ? await backend.api.checkout() : await backend.api.portal();
+      const visitorId = tillyVisitorId();
+      const { url } =
+        kind === "checkout"
+          ? await backend.api.checkout(visitorId ? { visitorId } : {})
+          : await backend.api.portal();
       if (kind === "checkout")
         try {
           sessionStorage.setItem(CHECKOUT_FLAG, String(Date.now()));

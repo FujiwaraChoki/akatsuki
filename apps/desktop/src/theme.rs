@@ -75,7 +75,7 @@ pub struct Theme {
     pub surface: Hsla,
     /// Selected and active rows (7 %).
     pub surface_strong: Hsla,
-    /// The emissive red: cursor bar, carets, recording dot, the horizon, the logo dot.
+    /// The emissive red: carets, recording dot, the horizon, the logo dot.
     pub dawn: Hsla,
     /// Accent fill, for the few brand buttons only.
     pub accent: Hsla,

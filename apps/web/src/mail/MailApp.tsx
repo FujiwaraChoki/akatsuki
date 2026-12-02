@@ -1122,7 +1122,6 @@ export function MailApp({ route, me }: MailAppProps) {
                   multiAccount={accounts.length > 1}
                   showImagesTick={showImagesTick}
                   expandAllTick={expandAllTick}
-                  crumb={crumb}
                 />
               )
             ) : (

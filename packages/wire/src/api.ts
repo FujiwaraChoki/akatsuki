@@ -36,6 +36,9 @@ export type TranscribeRequest = {
 /** `GET /v1/ai/quota`. `period` is `YYYY-MM` (UTC); money is micro-dollars. */
 export type QuotaResponse = { period: string; usedMicros: number; limitMicros: number; resetsAt: UnixMs };
 
+/** `POST /v1/billing/checkout` body. `visitorId` is the akatsuki.vc Tilly cookie (D-139); an invalid one is
+ *  dropped, never an error. */
+export type CheckoutRequest = { visitorId?: string };
 /** `POST /v1/billing/checkout` and `/portal` (body `{}`) response. Checkout: 409 `already_subscribed`. */
 export type UrlResponse = { url: string };
 /** `POST /v1/billing/cancel` body; 204. `immediately: true` only during account deletion. */

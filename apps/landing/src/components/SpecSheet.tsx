@@ -23,7 +23,11 @@ export const SPEC_ROWS: [string, string, string?][] = [
   ["Read receipts", "Off unless you turn them on."],
   ["Your API keys", "Stay on the device you typed them into."],
   ["Training and ads", "Your mail is never used to train models, never sold and never used for advertising."],
-  ["This website", "No analytics, no cookies, no third-party requests."],
+  [
+    "This website",
+    "Counts visits with Tilly, analytics we host ourselves.",
+    "Two cookies with random ids. No ads, nothing sold.",
+  ],
   [
     "Source",
     "Open source, free for personal use, under ASAL-1.0.",

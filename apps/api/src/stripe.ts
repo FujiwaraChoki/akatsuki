@@ -24,7 +24,13 @@ export interface BillingProvider {
   /** The customer's most recent subscription (any status), re-fetched so event order never matters. */
   latestSubscription(customerId: string): Promise<Stripe.Subscription | null>;
   createCustomer(a: { email: string; userId: string }): Promise<string>;
-  createCheckout(a: { customerId: string; userId: string; trialEligible: boolean }): Promise<string>;
+  createCheckout(a: {
+    customerId: string;
+    userId: string;
+    trialEligible: boolean;
+    /** Tilly visitor id, stored as `tilly_visitor_id` so Tilly can attribute the payment (D-139). */
+    visitorId?: string;
+  }): Promise<string>;
   createPortal(customerId: string): Promise<string>;
   cancel(customerId: string, immediately: boolean): Promise<void>;
 }
@@ -119,11 +125,12 @@ export function createStripeBilling(opts: {
       const customer = await stripe.customers.create({ email, metadata: { userId } });
       return customer.id;
     },
-    async createCheckout({ customerId, userId, trialEligible }) {
+    async createCheckout({ customerId, userId, trialEligible, visitorId }) {
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",
         customer: customerId,
         client_reference_id: userId,
+        ...(visitorId ? { metadata: { tilly_visitor_id: visitorId } } : {}),
         line_items: [{ price: await priceId(), quantity: 1 }],
         payment_method_collection: "always",
         subscription_data: trialEligible

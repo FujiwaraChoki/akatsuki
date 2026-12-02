@@ -46,33 +46,143 @@ const LISTS = [
   ["Build Notes", "updates@builds.example.org"],
 ] as const;
 
-const SUBJECTS = [
-  "Draft agenda for Thursday",
-  "Quick question about the contract",
-  "Notes from the design review",
-  "Lunch next week?",
-  "Re: launch checklist",
-  "Invoice 2026-114",
-  "Photos from the offsite",
-  "Can you review this by Friday?",
-  "Travel plans for November",
-  "Feedback on the proposal",
-  "Re: hiring loop",
-  "Your flight is confirmed",
-  "Welcome aboard",
-  "Budget for Q1",
-  "Re: server migration window",
-];
-
-const SNIPPETS = [
-  "Sharing the outline before the call so we can skip the warm-up and get straight to decisions.",
-  "I went through the draft and left a few comments inline. Nothing blocking, mostly wording.",
-  "Here is what we agreed on, plus the two open questions we still need to settle.",
-  "Would Tuesday or Wednesday work better for you? I am flexible after two.",
-  "Everything on the list is done except the last item, which waits on legal.",
-  "Attached is the invoice for October. Payment terms are the usual thirty days.",
-  "The album link is below. Grab whatever you like for the recap.",
-  "It is short, maybe ten minutes. The second half is the part I am unsure about.",
+/** Each conversation reads in order: they write first, then you, alternating (a thread shows up to four). */
+const CONVERSATIONS: readonly { subject: string; lines: readonly [string, string, string, string] }[] = [
+  {
+    subject: "Draft agenda for Thursday",
+    lines: [
+      "Here is a first pass at Thursday's agenda: pricing, the launch date, then hiring. Anything missing?",
+      "Looks right. Can we put the launch date first? Pricing depends on it.",
+      "Good call, swapped. I also cut hiring to fifteen minutes so we finish on time.",
+      "Perfect. I'll bring the numbers for pricing.",
+    ],
+  },
+  {
+    subject: "Quick question about the contract",
+    lines: [
+      "Section 4 says either side can end the contract with 30 days' notice. Is that what we agreed?",
+      "We agreed on 60 days. I'll ask legal to fix it before you sign.",
+      "Thanks. Is anything else different from the draft you sent in September?",
+      "Only the payment terms, which are now 30 days instead of 45. Everything else matches.",
+    ],
+  },
+  {
+    subject: "Notes from the design review",
+    lines: [
+      "Notes from today's review: the settings page is too dense, and people missed the archive key.",
+      "Agreed on both. I can split settings into two pages this week.",
+      "Great. For archive, maybe show the key hint the first few times?",
+      "Yes, I'll add it to the empty inbox screen too.",
+    ],
+  },
+  {
+    subject: "Lunch next week?",
+    lines: [
+      "Lunch next week? I'm free Tuesday or Wednesday after twelve.",
+      "Wednesday works. The Thai place on Kirchgasse?",
+      "Perfect. 12:30 on Wednesday, I'll book a table.",
+      "See you then.",
+    ],
+  },
+  {
+    subject: "Re: launch checklist",
+    lines: [
+      "Everything on the launch checklist is done except the privacy page, which is waiting on legal.",
+      "Do we know when legal will be done? I'd rather not launch without it.",
+      "They promised Friday. I'll chase them on Thursday if nothing arrives.",
+      "Thanks. Let's hold the launch date until we have it.",
+    ],
+  },
+  {
+    subject: "Invoice 2026-114",
+    lines: [
+      "Attached is the invoice for October. Payment terms are the usual thirty days.",
+      "Thanks, received. It will go out with Friday's payment run.",
+      "Great. Could you send the remittance note to accounts@ as well?",
+      "Will do.",
+    ],
+  },
+  {
+    subject: "Photos from the offsite",
+    lines: [
+      "The photos from the offsite are up. The link is below, take whatever you like for the recap.",
+      "These are great, thank you. Is it all right to use the group shot on the website?",
+      "Yes, everyone in it said that's fine.",
+      "Perfect, it goes up tomorrow.",
+    ],
+  },
+  {
+    subject: "Can you review this by Friday?",
+    lines: [
+      "Could you review the proposal by Friday? The second half is the part I'm unsure about.",
+      "Sure. Is the budget table final, or still moving?",
+      "Still moving. Focus on the plan and timeline for now.",
+      "Got it, you'll have comments by Thursday evening.",
+    ],
+  },
+  {
+    subject: "Travel plans for November",
+    lines: [
+      "I'm booking travel for the November workshop. Flying in Sunday, leaving Wednesday. Same for you?",
+      "I can only do Monday to Wednesday. Is Sunday dinner important?",
+      "Not at all, it's informal. Monday morning is when it really starts.",
+      "Then I'll come Monday on the first train.",
+    ],
+  },
+  {
+    subject: "Feedback on the proposal",
+    lines: [
+      "I read the proposal. The problem statement is strong, but the timeline feels optimistic.",
+      "Fair. Which part worries you most?",
+      "The migration. Two weeks for that many accounts is tight.",
+      "Let's make it four and cut the reporting work from phase one.",
+    ],
+  },
+  {
+    subject: "Re: hiring loop",
+    lines: [
+      "The hiring loop for the designer role is set: portfolio review Monday, then two interviews.",
+      "Can I take the portfolio review? I know the work best.",
+      "Yes, I've moved you onto it. The other interviewers are me and Lena.",
+      "Great, I'll send my notes before the debrief.",
+    ],
+  },
+  {
+    subject: "Your flight is confirmed",
+    lines: [
+      "Your flight to Lisbon on 14 November is confirmed. Seat 12A, one bag included.",
+      "Thanks. Can I add a second bag?",
+      "Yes, the second bag is added for 35 EUR. The receipt is attached.",
+      "Received, thank you.",
+    ],
+  },
+  {
+    subject: "Welcome aboard",
+    lines: [
+      "Welcome aboard! Your laptop arrives Monday, and your first week's schedule is below.",
+      "Thank you! Is there anything I should read before Monday?",
+      "Just the onboarding doc. Everything else can wait.",
+      "Will do, see you Monday.",
+    ],
+  },
+  {
+    subject: "Budget for Q1",
+    lines: [
+      "Here is the draft Q1 budget. Travel is up 20 percent because of the two workshops.",
+      "Can we fund that by cutting the conference sponsorship?",
+      "Yes, that covers most of it. I'll update the sheet.",
+      "Thanks. I'll approve it once the new version is in.",
+    ],
+  },
+  {
+    subject: "Re: server migration window",
+    lines: [
+      "We'd like to migrate the mail servers on Saturday between 22:00 and 02:00. Does that work?",
+      "Saturday is fine. Will mail be delayed or lost?",
+      "Delayed by up to an hour at most, nothing is lost. We'll queue everything.",
+      "Good, go ahead.",
+    ],
+  },
 ];
 
 const NEWS = [
@@ -263,10 +373,12 @@ export function buildSeed(accounts: MailAccountView[], now: number, seed = 7): S
       }
       if (rand() < 0.2 && userLabels.length > 0) keys.add(pick(userLabels).labelKey);
       const messageCount = bulk ? 1 : 1 + Math.floor(rand() * 4);
-      const subject = bulk
-        ? pick(["The Weekly Ledger, issue 212", "Early access starts today", "Build report"])
-        : pick(SUBJECTS);
-      const snippet = bulk ? pick(NEWS) : pick(SNIPPETS);
+      const convo = bulk ? null : pick(CONVERSATIONS);
+      const subject = convo
+        ? convo.subject
+        : pick(["The Weekly Ledger, issue 212", "Early access starts today", "Build report"]);
+      const line = (m: number) => convo?.lines[m] ?? pick(NEWS);
+      const snippet = line(messageCount - 1);
       const tid = id<ThreadId>(`thr${n}`);
       const from = { name, email };
       const messages: MessageMeta[] = [];
@@ -286,7 +398,7 @@ export function buildSeed(accounts: MailAccountView[], now: number, seed = 7): S
           bcc: [],
           replyTo: [],
           subject: m === 0 ? subject : `Re: ${subject}`,
-          snippet: m === messageCount - 1 ? snippet : pick(SNIPPETS),
+          snippet: m === messageCount - 1 ? snippet : line(m),
           date: mdate,
           labelKeys: [...keys].filter((k) => k !== SYS.unread || m === messageCount - 1),
           isUnread: keys.has(SYS.unread) && m === messageCount - 1,

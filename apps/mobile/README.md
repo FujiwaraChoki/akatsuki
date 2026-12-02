@@ -57,7 +57,7 @@ Without the variables the app shows which ones are missing instead of starting.
 
 ## Look (First Light, D-469 to D-472)
 
-Ink on paper, hairlines, red only for the brand dot, carets, the keyboard cursor bar, recording, errors, the sign-in
+Ink on paper, hairlines, red only for the brand dot, carets, recording, errors, the sign-in
 button and the long-swipe Trash layer. Icons come from the shared stroke set through `node scripts/icons.mjs`
 (`src/components/_generated/iconData.ts`, checked by `test/icons.test.ts`). Toasts, sheets and swipes respect the
 system's reduced-motion setting.

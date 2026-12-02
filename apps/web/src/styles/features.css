@@ -879,8 +879,7 @@ fieldset.ak-thread__reply {
   max-height: 240px;
   overflow: auto;
   margin: var(--space-1) 0 0;
-  padding-left: var(--space-1-5);
-  border-left: 2px solid var(--ak-line-strong);
+  padding-left: var(--space-2);
   color: var(--ak-fg-70);
   font-family: var(--text-app-body-font);
   font-size: var(--text-app-meta-size);
@@ -1206,9 +1205,6 @@ fieldset.ak-thread__reply {
   margin: 0 0 0 var(--space-1);
   flex: 1 1 200px;
   text-align: right;
-}
-.ak-ai--off .ak-egress {
-  margin-top: var(--space-1);
 }
 .ak-sum {
   margin: var(--space-2) 0;

@@ -6,6 +6,7 @@ import type {
   AaspEvent,
   AdoptResponse,
   AiFeatureRequest,
+  CheckoutRequest,
   DraftPut,
   DraftSaved,
   MessageBody,
@@ -341,7 +342,7 @@ export interface ApiService {
   ): AsyncGenerator<AaspEvent>;
   transcribe(req: TranscribeRequest, signal?: AbortSignal): Promise<TranscribeResponse>;
   quota(): Promise<QuotaResponse>;
-  checkout(): Promise<{ url: string }>;
+  checkout(body?: CheckoutRequest): Promise<{ url: string }>;
   portal(): Promise<{ url: string }>;
   cancel(body: { immediately: boolean }): Promise<void>;
 }

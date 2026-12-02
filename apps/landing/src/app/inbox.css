@@ -523,7 +523,6 @@
 }
 .ir.is-sel {
   background: var(--surface-2);
-  box-shadow: inset 2px 0 0 var(--dawn);
 }
 .ir.is-sel .ir-clock {
   display: none;

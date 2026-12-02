@@ -418,6 +418,13 @@ describe("billing routes", () => {
     t.convex.trialUsedAt = 1;
     await t.app.request(post("/v1/billing/checkout", t.token, "{}"));
     expect(created.at(-1)).toMatchObject({ trialEligible: false });
+    // The Tilly visitor id is passed through; a malformed one is dropped, never an error (D-139).
+    const visitorId = "0b6f3a2e-5d1c-4f7a-9e2b-1c3d4e5f6a7b";
+    await t.app.request(post("/v1/billing/checkout", t.token, JSON.stringify({ visitorId })));
+    expect(created.at(-1)).toMatchObject({ visitorId });
+    res = await t.app.request(post("/v1/billing/checkout", t.token, '{"visitorId":"x; y"}'));
+    expect(res.status).toBe(200);
+    expect(created.at(-1)).not.toHaveProperty("visitorId");
     t.convex.entitlement = { state: "active", hostedSync: true, managedAi: true, until: 1 };
     res = await t.app.request(post("/v1/billing/checkout", t.token, "{}"));
     expect(res.status).toBe(409);

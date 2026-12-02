@@ -59,7 +59,7 @@ export interface Colors {
   accent: string;
   /** Accent for text: errors and destructive labels (dark: lifted to 5.6:1, D-301). */
   accentText: string;
-  /** The red of marks in both themes: the brand dot, the cursor bar, carets, the horizon, recording (D-431). */
+  /** The red of marks in both themes: the brand dot, carets, the horizon, recording (D-431). */
   dawn: string;
   /** Text on an accent fill (D-431). */
   onAccent: string;

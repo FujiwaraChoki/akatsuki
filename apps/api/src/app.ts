@@ -61,6 +61,13 @@ export const WEBHOOK_BODY_MAX = 1024 * 1024;
 const JSON_BODY_MAX = 16 * 1024;
 const AUDIO_TYPES = /^audio\/(webm|ogg|mp4|m4a|x-m4a|aac|wav|x-wav|wave|mpeg|mp3)(;.*)?$/i;
 const BCP47 = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+/** `POST /v1/billing/checkout`: the Tilly visitor id is a UUID (or a DataFast id it adopted), D-139. */
+const CheckoutBody = z.object({
+  visitorId: z
+    .string()
+    .regex(/^[A-Za-z0-9-]{1,64}$/)
+    .optional(),
+});
 
 const limit = (maxSize: number): MiddlewareHandler<AppEnv> =>
   bodyLimit({ maxSize, onError: (c) => sendError(c, "payload_too_large") });
@@ -336,6 +343,8 @@ export function createApp(deps: AppDeps) {
     const userId = c.get("userId")!;
     const rl = checkoutLimiter.take(userId);
     if (!rl.ok) return sendError(c, "rate_limited", rl.retryAfterMs);
+    // Attribution only: a missing or malformed visitor id never blocks checkout.
+    const visitorId = CheckoutBody.safeParse(await emptyJson(c)).data?.visitorId;
     const ident = await deps.convex.billingIdentity({ userId });
     if (["trialing", "active", "grace"].includes(ident.entitlement.state))
       return sendError(c, "already_subscribed");
@@ -348,6 +357,7 @@ export function createApp(deps: AppDeps) {
       customerId,
       userId,
       trialEligible: ident.trialUsedAt === undefined,
+      ...(visitorId ? { visitorId } : {}),
     });
     return c.json({ url });
   });

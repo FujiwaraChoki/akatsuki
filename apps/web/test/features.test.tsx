@@ -286,16 +286,17 @@ describe("AI", () => {
     ).toBeTruthy();
   });
 
-  it("without consent the thread offers the settings link instead", async () => {
+  it("without consent the thread says nothing about AI until asked, then offers the settings link", async () => {
     setup("/inbox");
     await screen.findByRole("listbox", { name: /Inbox conversations/ });
     key("Enter");
     await screen.findByRole("article");
-    expect(await screen.findByText(/AI is off\. Turn it on in Settings, AI\./)).toBeTruthy();
-    // Shift+S says so too (a toast with a way there), instead of doing nothing.
+    expect(screen.queryByRole("region", { name: "AI" })).toBeNull();
+    expect(screen.queryByText(/AI is off\. Turn it on in Settings, AI\./)).toBeNull();
+    // Shift+S says so (a toast with a way there), instead of doing nothing.
     key("S", { shiftKey: true });
     const toast = await screen.findByRole("button", { name: "Open AI settings" });
-    expect(screen.getAllByText(/AI is off\. Turn it on in Settings, AI\./).length).toBe(2);
+    expect(screen.getAllByText(/AI is off\. Turn it on in Settings, AI\./).length).toBe(1);
     await act(async () => toast.click());
     await waitFor(() => expect(window.location.pathname).toBe("/settings/ai"));
   });

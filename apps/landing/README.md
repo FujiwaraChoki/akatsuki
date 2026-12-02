@@ -2,8 +2,8 @@
 
 The marketing site, "First Light" (D-430): home, pricing, download and the waitlist, privacy, terms,
 licence summary, security and changelog. Next.js App Router with `output: "export"`: the build is plain
-files in `out/`, with no server runtime, no analytics, no cookies and no third-party requests (the smoke
-test fails on any). There is no React on the client: every page is static HTML, and two small vanilla
+files in `out/`, with no server runtime and no third-party requests except Tilly, the owner's self-hosted
+analytics (D-138; the smoke test fails on any other). There is no React on the client: every page is static HTML, and two small vanilla
 TypeScript bundles (`src/client/`, about 20 kB gzipped on home, 4 kB elsewhere) add the working demo inbox,
 the keyboard, the model picker, the command palette, the shortcuts sheet and the theme control. Everything
 renders in its final state without JavaScript and with reduced motion.

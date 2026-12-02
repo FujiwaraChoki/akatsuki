@@ -13,10 +13,11 @@ import { STOPS } from "@/components/Timeline";
 import { BOOT_SCRIPT } from "@/lib/boot";
 import { readRepoFile } from "@/lib/repo";
 import { SHORTCUT_COUNT, shortcut } from "@/lib/shortcuts";
-import { mailto, PAGES, SITE } from "@/lib/site";
+import { mailto, PAGES, SITE, TILLY } from "@/lib/site";
 
 const APP = path.join(import.meta.dirname, "..");
 const SRC = path.join(APP, "src");
+const TILLY_ORIGIN = new URL(TILLY.src).origin;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -82,9 +83,7 @@ describe("copy", () => {
     for (const { href } of PAGES) {
       const { main, footer } = await renderPage(href);
       // Every page ends in the same short line, which links to /license.
-      expect(footer, href).toContain(
-        "Open source, free for personal use · ASAL-1.0 · No trackers on this site",
-      );
+      expect(footer, href).toContain("Open source, free for personal use · ASAL-1.0");
       if (!/open source|ASAL-1\.0/i.test(main)) continue;
       naming.push(href);
       expect(main, href).toMatch(CAVEAT);
@@ -158,23 +157,23 @@ describe("vercel.json", () => {
   const all = vercel.headers.find((h) => h.source === "/(.*)")?.headers ?? [];
   const csp = all.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
 
-  it("allows the theme boot script by hash and no other inline script", () => {
+  it("allows the theme boot script by hash, Tilly, and no other script", () => {
     const hash = createHash("sha256").update(BOOT_SCRIPT).digest("base64");
     const scriptSrc = /script-src ([^;]+)/.exec(csp)?.[1] ?? "";
-    expect(scriptSrc.split(" ")).toEqual(["'self'", `'sha256-${hash}'`]);
+    expect(scriptSrc.split(" ")).toEqual(["'self'", TILLY_ORIGIN, `'sha256-${hash}'`]);
   });
 
-  it("keeps the site first-party only", () => {
+  it("allows no third-party origin but Tilly (D-138)", () => {
     for (const d of [
       "default-src 'self'",
-      "connect-src 'self'",
+      `connect-src 'self' ${TILLY_ORIGIN};`,
       "font-src 'self'",
       "frame-ancestors 'none'",
       "object-src 'none'",
     ]) {
       expect(csp).toContain(d);
     }
-    expect(csp).not.toMatch(/https?:\/\//);
+    expect(csp.replaceAll(TILLY_ORIGIN, "")).not.toMatch(/https?:\/\//);
     expect(all.map((h) => h.key)).toEqual(
       expect.arrayContaining([
         "Strict-Transport-Security",
@@ -196,7 +195,8 @@ describe("docs/PRIVACY.md (rendered at /privacy)", () => {
     ["names OpenAI for managed dictation with up to 30 days retention", /OpenAI[\s\S]{0,200}up to 30 days/],
     ["names Amazon SES", /Amazon SES/],
     ["names Stripe", /Stripe/],
-    ["says there are no trackers", /No trackers/],
+    ["says the apps have no trackers", /No trackers in the apps/],
+    ["names Tilly and its cookies for the website", /Tilly[\s\S]{0,600}tilly_visitor_id/],
   ])("%s", (_name, re) => {
     expect(doc).toMatch(re);
   });

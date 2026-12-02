@@ -1,9 +1,10 @@
 // The reading pane: an open thread (ARCHITECTURE §4.2 `mail.getThread`, §7.2 bodies, §14.3 rendering).
 // Headers come live from Convex; bodies stream from the worker once per thread and are cached on the device.
-// First Light (SPEC §3.1.5): a mono crumb, the serif subject with its chips inline, a from-line, and messages
-// without cards: collapsed 40px rows and expanded messages separated by hairlines. No avatars.
+// First Light (SPEC §3.1.5, D-137): the serif subject with its chips inline, then only the newest message (and
+// any unread ones before it) in full. Earlier messages wait behind one quiet "N earlier messages" line; opened,
+// they are one-line rows separated by hairlines. No crumb, no from-line, no cards, no avatars.
 import { SYS } from "@akatsuki/mail-model";
-import { Badge, Crumb, Heading, Kbd, Spinner } from "@akatsuki/ui";
+import { Badge, Heading, Spinner } from "@akatsuki/ui";
 import { splitQuoted } from "@akatsuki/wire";
 import { useEffect, useMemo, useState } from "react";
 import { TriageChip } from "../ai/TriageChip.tsx";
@@ -11,7 +12,7 @@ import { extensions } from "../app/extensions.ts";
 import { useBackend, useBodies, useSyncOrigin } from "../backend/context.tsx";
 import type { LabelView, MessageBody, MessageMeta, Prefs, ThreadDetail } from "../backend/types.ts";
 import { ErrorState } from "../components/ErrorState.tsx";
-import { IconPaperclip, IconStar } from "../components/Icons.tsx";
+import { IconPaperclip } from "../components/Icons.tsx";
 import { displayName, fileSize, fullDate, messageWhen } from "../lib/format.ts";
 import { useTheme } from "../lib/theme.ts";
 import type { BodyLoader, BodyState } from "./bodyCache.ts";
@@ -61,8 +62,6 @@ export interface ThreadViewProps {
   showImagesTick: number;
   /** Bumped by the "Expand all messages" command (shift+x). */
   expandAllTick: number;
-  /** The mono crumb: where the thread was opened from ("Inbox", "Inbox · VIP"). */
-  crumb: string;
 }
 
 export function ThreadView({
@@ -73,7 +72,6 @@ export function ThreadView({
   multiAccount,
   showImagesTick,
   expandAllTick,
-  crumb,
 }: ThreadViewProps) {
   const loader = useBodies();
   const { states: bodies, retry } = useThreadBodies(loader, detail);
@@ -81,11 +79,13 @@ export function ThreadView({
   const last = messages[messages.length - 1];
   const [expanded, setExpanded] = useState<Set<string>>(() => defaultExpanded(messages));
   const [showImages, setShowImages] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset per thread only
   useEffect(() => {
     setExpanded(defaultExpanded(messages));
     setShowImages(false);
+    setShowEarlier(false);
   }, [thread._id]);
   // A new message arriving while the thread is open expands it (collapsing the last one stays possible).
   const lastId = last?._id;
@@ -96,7 +96,10 @@ export function ThreadView({
     if (showImagesTick > 0) setShowImages(true);
   }, [showImagesTick]);
   useEffect(() => {
-    if (expandAllTick > 0) setExpanded(new Set(messages.map((m) => m._id)));
+    if (expandAllTick > 0) {
+      setShowEarlier(true);
+      setExpanded(new Set(messages.map((m) => m._id)));
+    }
   }, [expandAllTick, messages]);
 
   const labels = thread.labelKeys
@@ -105,13 +108,21 @@ export function ThreadView({
       (l): l is LabelView => l !== undefined && !l.hidden && l.kind !== "system" && l.role === undefined,
     );
   const footers = extensions().filter((e) => e.threadFooter);
-  const first = messages[0];
-  const crumbText = messages.length > 1 ? `${crumb} · ${messages.length} messages` : crumb;
+  const meta = [
+    ...(thread.labelKeys.includes(SYS.starred) ? ["Starred"] : []),
+    ...(thread.snoozedUntil ? [`Snoozed until ${fullDate(thread.snoozedUntil, timezone)}`] : []),
+    ...(multiAccount ? [account.email] : []),
+    ...(thread.pendingOpCount > 0 ? ["Saving…"] : []),
+  ];
+  // Read from the first unread message on, or just the newest; everything before it is "earlier".
+  const firstUnread = messages.findIndex((m) => m.isUnread);
+  const start = showEarlier ? 0 : firstUnread >= 0 ? firstUnread : Math.max(0, messages.length - 1);
+  const earlier = messages.slice(0, start);
+  const shown = messages.slice(start);
 
   return (
     <article className="ak-thread" aria-labelledby={`subject-${thread._id}`}>
       <header className="ak-thread__header">
-        <Crumb className="ak-thread__crumb">{crumbText}</Crumb>
         <div className="ak-thread__title">
           <Heading level={1} variant="subject" id={`subject-${thread._id}`} className="ak-thread__subject">
             {thread.subject || "(no subject)"}
@@ -125,31 +136,24 @@ export function ThreadView({
             ))}
           </span>
         </div>
-        <p className="ak-thread__meta">
-          {thread.labelKeys.includes(SYS.starred) && (
-            <span className="ak-thread__star">
-              <IconStar filled />
-              <span className="ak-visually-hidden">Starred</span>
-            </span>
-          )}
-          <span>{displayName(first?.from)}</span>
-          {first && <span> · {fromLineTo(first)}</span>}
-          {first && <span> · {messageWhen(first.date, Date.now(), timezone)}</span>}
-          {thread.snoozedUntil && <span> · Snoozed until {fullDate(thread.snoozedUntil, timezone)}</span>}
-          {multiAccount && <span className="ak-thread__account"> · {account.email}</span>}
-          {thread.pendingOpCount > 0 && <span className="ak-thread__pending"> · Saving…</span>}
-        </p>
+        {meta.length > 0 && <p className="ak-thread__meta">{meta.join(" · ")}</p>}
       </header>
       {detail.truncated && (
         <p className="ak-thread__truncated">Older messages in this conversation are not shown.</p>
       )}
+      {earlier.length > 0 && (
+        <button type="button" className="ak-thread__earlier" onClick={() => setShowEarlier(true)}>
+          {earlierText(earlier)}
+        </button>
+      )}
       <ol className="ak-thread__messages">
-        {messages.map((m) => (
+        {shown.map((m) => (
           <li key={m._id}>
             <MessageView
               meta={m}
               state={bodies.get(m._id) ?? { status: "loading" }}
-              expanded={expanded.has(m._id)}
+              expanded={m === last || expanded.has(m._id)}
+              collapsible={m !== last}
               onToggle={() =>
                 setExpanded((s) => {
                   const n = new Set(s);
@@ -175,13 +179,12 @@ export function ThreadView({
   );
 }
 
-/** "to me", "to Lena", "to Lena and 2 others": the from-line's recipient part. */
-function fromLineTo(m: MessageMeta): string {
-  const to = [...m.to, ...m.cc];
-  if (to.length === 0) return "to undisclosed recipients";
-  const first = to[0]!;
-  const name = first.name?.trim() ? first.name.trim().split(/\s+/)[0]! : first.email;
-  return to.length === 1 ? `to ${name}` : `to ${name} and ${to.length - 1} other${to.length > 2 ? "s" : ""}`;
+/** "1 earlier message from Kwame Mensah", "3 earlier messages from Kwame Mensah and you". */
+function earlierText(earlier: MessageMeta[]): string {
+  const names = [...new Set(earlier.map((m) => (m.isOutbound ? "you" : displayName(m.from))))];
+  const who =
+    names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `${earlier.length} earlier message${earlier.length === 1 ? "" : "s"} from ${who}`;
 }
 
 function defaultExpanded(messages: MessageMeta[]): Set<string> {
@@ -195,6 +198,8 @@ interface MessageViewProps {
   meta: MessageMeta;
   state: BodyState;
   expanded: boolean;
+  /** The newest message is always open: its header is not a toggle. */
+  collapsible: boolean;
   onToggle: () => void;
   timezone: string;
   prefs: Prefs;
@@ -207,6 +212,7 @@ function MessageView({
   meta,
   state,
   expanded,
+  collapsible,
   onToggle,
   timezone,
   prefs,
@@ -216,27 +222,36 @@ function MessageView({
 }: MessageViewProps) {
   const from = meta.from;
   const recipients = [...meta.to, ...meta.cc].map((a) => displayName(a)).join(", ");
+  const head = (
+    <>
+      <span className="ak-message__from">{displayName(from)}</span>
+      {expanded ? (
+        <span className="ak-message__to">to {recipients || "undisclosed recipients"}</span>
+      ) : (
+        <span className="ak-message__snippet">{meta.snippet}</span>
+      )}
+      <time
+        className="ak-message__date"
+        dateTime={new Date(meta.date).toISOString()}
+        title={fullDate(meta.date, timezone)}
+      >
+        {messageWhen(meta.date, Date.now(), timezone)}
+      </time>
+    </>
+  );
   return (
     <section
       className="ak-message"
       data-expanded={expanded || undefined}
       aria-label={`Message from ${displayName(from)}`}
     >
-      <button type="button" className="ak-message__head" onClick={onToggle} aria-expanded={expanded}>
-        <span className="ak-message__from">{displayName(from)}</span>
-        {expanded ? (
-          <span className="ak-message__to">to {recipients || "undisclosed recipients"}</span>
-        ) : (
-          <span className="ak-message__snippet">{meta.snippet}</span>
-        )}
-        <time
-          className="ak-message__date"
-          dateTime={new Date(meta.date).toISOString()}
-          title={fullDate(meta.date, timezone)}
-        >
-          {messageWhen(meta.date, Date.now(), timezone)}
-        </time>
-      </button>
+      {collapsible ? (
+        <button type="button" className="ak-message__head" onClick={onToggle} aria-expanded={expanded}>
+          {head}
+        </button>
+      ) : (
+        <div className="ak-message__head">{head}</div>
+      )}
       {expanded && (
         <div className="ak-message__body">
           <Body
@@ -353,14 +368,10 @@ function ReadyBody({
       {blocked > 0 && !allowImages && (
         // One quiet line, no tinted box (SPEC §3.1.5).
         <p className="ak-images-banner" role="note">
-          <span>
-            {blocked === 1 ? "1 image" : `${blocked} images`} hidden to protect your privacy
-            {body.trackersRemoved > 0 &&
-              ` · ${body.trackersRemoved} tracker${body.trackersRemoved === 1 ? "" : "s"} removed`}
-          </span>
+          <span>Images hidden</span>
           <span aria-hidden="true"> · </span>
           <button type="button" className="ak-textbutton" onClick={onShowImages}>
-            Show images <Kbd shortcut="thread.showImages" />
+            Show images
           </button>
           {sender && (
             <>
@@ -370,7 +381,7 @@ function ReadyBody({
                 className="ak-textbutton"
                 onClick={() => void m.setSenderPref({ sender, allowRemoteImages: true })}
               >
-                Always from this sender
+                Always show from this sender
               </button>
             </>
           )}

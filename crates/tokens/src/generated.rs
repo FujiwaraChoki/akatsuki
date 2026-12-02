@@ -31,7 +31,7 @@ pub struct Palette {
     pub accent_text: Rgb,
     pub background: Rgb,
     pub foreground: Rgb,
-    /// Emissive marks: the logo dot, cursor bar, carets, horizon and recording dot (D-431). The same red in
+    /// Emissive marks: the logo dot, carets, horizon and recording dot (D-431). The same red in
     /// both themes; a graphic, never body text on dark.
     pub dawn: Rgb,
     /// Text and glyphs on `accent` fills (D-431).

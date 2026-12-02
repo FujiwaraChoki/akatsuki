@@ -160,7 +160,7 @@ test("remote images stay blocked until asked", async ({ page }) => {
   await onboardWithGmail(page);
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
-  const banner = page.getByRole("note").filter({ hasText: "hidden to protect your privacy" }).first();
+  const banner = page.getByRole("note").filter({ hasText: "Images hidden" }).first();
   await expect(banner).toBeVisible();
   const frame = page.locator("iframe.ak-message__frame").last();
   await expect(frame).not.toHaveAttribute("srcdoc", /<img[^>]+ src=/);

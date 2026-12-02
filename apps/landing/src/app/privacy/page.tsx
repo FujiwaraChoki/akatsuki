@@ -17,7 +17,7 @@ const NOTES: Record<string, string> = {
     "Headers and short snippets in the database. Message bodies only on your own devices.",
   "ai-features":
     "A local model keeps everything on your machine. Managed dictation is the one exception to zero retention.",
-  "the-website": "No analytics and no cookies. Your theme choice stays in your browser.",
+  "the-website": "Visits are counted with our own analytics, Tilly. No ads, and nothing is shared.",
   "how-long-we-keep-data":
     "Thirty days after a subscription ends, mail metadata and credentials are deleted.",
   "your-rights": "See, export, correct or delete your data. Write, and you get an answer within 30 days.",

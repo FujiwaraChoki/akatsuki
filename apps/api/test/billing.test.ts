@@ -110,6 +110,16 @@ describe("Stripe client requests (stubbed fetch)", () => {
     const second = seen.at(-1)!.form;
     expect(second.get("subscription_data[trial_period_days]")).toBeNull();
     expect(second.get("subscription_data[metadata][userId]")).toBe("user_123");
+    expect(second.get("metadata[tilly_visitor_id]")).toBeNull();
+
+    // With a Tilly visitor id, the session carries it for attribution (D-139).
+    await billing.createCheckout({
+      customerId: "cus_1",
+      userId: "user_123",
+      trialEligible: false,
+      visitorId: "v-1",
+    });
+    expect(seen.at(-1)!.form.get("metadata[tilly_visitor_id]")).toBe("v-1");
 
     now += PRICE_CACHE_MS;
     await billing.createCheckout({ customerId: "cus_1", userId: "user_123", trialEligible: true });

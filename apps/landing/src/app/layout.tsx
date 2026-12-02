@@ -5,7 +5,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Palette, ShortcutsSheet } from "@/components/Overlays";
 import { BOOT_SCRIPT } from "@/lib/boot";
-import { SITE } from "@/lib/site";
+import { SITE, TILLY } from "@/lib/site";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
@@ -56,6 +56,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <head>
         {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static boot script, applies theme before paint */}
         <script dangerouslySetInnerHTML={{ __html: BOOT_SCRIPT }} />
+        <script defer data-website-id={TILLY.websiteId} src={TILLY.src} />
         <link
           rel="preload"
           href="/fonts/InstrumentSerif-Regular.woff2"

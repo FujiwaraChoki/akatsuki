@@ -151,7 +151,6 @@ export function prepareHtml(html: string, opts: PrepareOptions): Prepared {
  */
 export function frameCss(root = "body", mode: "light" | "dark" = "light", paper = false): string {
   const p = color[mode];
-  const ph = `rgb(${p.rgb.foreground.join(" ")} / 0.25)`;
   const text = `rgb(${p.rgb.foreground.join(" ")} / 0.8)`;
   return [
     root === "body" ? `html{color-scheme:${mode}}` : "",
@@ -161,9 +160,9 @@ export function frameCss(root = "body", mode: "light" | "dark" = "light", paper 
     `${root} img{max-width:100%;height:auto;word-break:normal;overflow-wrap:normal}`,
     `${root} table{max-width:100%}`,
     `${root} a{color:${p.foreground};text-decoration:underline;text-underline-offset:3px}`,
-    // A remote image that is not loaded: a sized, quiet box instead of the browser's broken-image glyph.
-    `${root} .ak-img-ph{display:inline-block;box-sizing:border-box;max-width:100%;min-width:16px;min-height:16px;vertical-align:middle;border:1px dashed ${ph};border-radius:4px}`,
-    `${root} blockquote{margin:0 0 0 8px;padding-left:12px;border-left:2px solid currentColor;opacity:.75}`,
+    // A remote image that is not loaded: sized empty space instead of the browser's broken-image glyph.
+    `${root} .ak-img-ph{display:inline-block;box-sizing:border-box;max-width:100%;min-width:16px;min-height:16px;vertical-align:middle}`,
+    `${root} blockquote{margin:0 0 0 8px;padding-left:12px;opacity:.75}`,
     `${root} pre{white-space:pre-wrap}`,
   ].join("");
 }

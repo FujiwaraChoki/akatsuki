@@ -10,6 +10,8 @@ import { build } from "esbuild";
 
 const root = path.join(import.meta.dirname, "..");
 const out = path.join(root, "out");
+// The Tilly analytics tag (TILLY in src/lib/site.ts, D-138) is the one external script a page keeps.
+const TILLY_SRC = "https://tilly.samihindi.com/js/script.js";
 
 for (const [entry, file] of [
   ["entry.ts", "app.js"],
@@ -59,7 +61,7 @@ for (const file of pages) {
   let html = withPng(readFileSync(file, "utf8"));
   const before = html.length;
   html = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, (tag) =>
-    tag.includes("ak-theme") && !tag.includes("__next_f") ? tag : "",
+    (tag.includes("ak-theme") && !tag.includes("__next_f")) || tag.includes(`src="${TILLY_SRC}"`) ? tag : "",
   );
   html = html.replace(/<link rel="(?:preload|modulepreload)" as="script"[^>]*\/?>/g, "");
   html = html.replace(/<link rel="modulepreload"[^>]*\/?>/g, "");

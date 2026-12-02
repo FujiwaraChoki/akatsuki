@@ -877,15 +877,14 @@
 .ak-row--selected {
   background: var(--ak-surface);
 }
-/* The keyboard cursor: the strong surface and a 2px dawn bar. When the keys belong to another pane the bar
-   drops to the stroke grey, so it is always clear which pane owns them. */
+/* The keyboard cursor: the strong surface while the list has the keys. When they belong to another pane it
+   drops to the plain surface, so it is always clear which pane owns them (D-135). */
 .ak-row--active {
-  background: var(--ak-surface-strong);
-  box-shadow: inset 2px 0 0 var(--ak-stroke);
+  background: var(--ak-surface);
 }
 .ak-list:focus .ak-row--active,
 .ak-list:focus-visible .ak-row--active {
-  box-shadow: inset 2px 0 0 var(--dawn);
+  background: var(--ak-surface-strong);
 }
 .ak-row--unread {
   color: var(--fg-text);

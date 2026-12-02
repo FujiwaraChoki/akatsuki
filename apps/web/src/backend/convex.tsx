@@ -115,7 +115,7 @@ export function createConvexBackend(env: AppEnv): Backend {
     streamFeature: (feature, body, signal) => needApi().streamFeature(feature, body, { signal }),
     transcribe: (req, signal) => needApi().transcribe(req, { signal }),
     quota: () => needApi().quota(),
-    checkout: () => needApi().checkout(),
+    checkout: (body) => needApi().checkout(body),
     portal: () => needApi().portal(),
     cancel: (body) => needApi().cancel(body),
   };

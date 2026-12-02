@@ -71,8 +71,7 @@ export function Footer() {
     <footer className="foot container">
       <FooterLinks />
       <p className="foot-legal">
-        Open source, free for personal use · <span className="nowrap">ASAL-1.0</span> · No trackers on this
-        site
+        Open source, free for personal use · <span className="nowrap">ASAL-1.0</span>
       </p>
     </footer>
   );

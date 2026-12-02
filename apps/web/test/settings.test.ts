@@ -12,7 +12,7 @@ import {
   toThreadAction,
   type UiAction,
 } from "../src/settings/ruleModel.ts";
-import { describePlan } from "../src/settings/sections/Billing.tsx";
+import { describePlan, tillyVisitorId } from "../src/settings/sections/Billing.tsx";
 import { buildExport } from "../src/settings/sections/Devices.tsx";
 
 const gmail = { _id: "acc1", provider: "gmail", email: "you@example.com" } as unknown as MailAccountView;
@@ -198,6 +198,12 @@ describe("billing copy", () => {
       billing: { status: "none", cancelAtPeriodEnd: false, ...billing },
       aiUsage: { period: "2026-10", usedMicros: 0, limitMicros: 0 },
     }) as never;
+  it("reads the Tilly visitor id for checkout attribution (D-139)", () => {
+    expect(tillyVisitorId("a=1; tilly_visitor_id=0b6f-3a2e; tilly_session_id=s")).toBe("0b6f-3a2e");
+    expect(tillyVisitorId("tilly_visitor_id=v1")).toBe("v1");
+    expect(tillyVisitorId("x_tilly_visitor_id=v1")).toBeUndefined();
+    expect(tillyVisitorId("")).toBeUndefined();
+  });
   it("names the plan and what happens next", () => {
     expect(describePlan(info("none"), "UTC")).toEqual({
       title: "No plan",

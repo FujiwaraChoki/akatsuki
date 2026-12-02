@@ -206,7 +206,6 @@
   margin-left: 0;
   margin-right: 0;
   padding: 2px 0 2px 18px;
-  border-left: 2px solid var(--line-strong);
   color: var(--fg-70);
 }
 .prose blockquote > * + * {
@@ -470,8 +469,6 @@
     grid-column: 1;
     padding-top: 0;
     margin-top: 24px;
-    padding-left: 16px;
-    border-left: 2px solid var(--line-strong);
     max-width: 52ch;
   }
 }

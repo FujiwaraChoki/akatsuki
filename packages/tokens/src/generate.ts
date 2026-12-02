@@ -10,8 +10,8 @@ export interface Palette {
   accentText: Hex;
   background: Hex;
   foreground: Hex;
-  /** Emissive marks (D-431, First Light): the logo dot, the keyboard cursor bar, carets, the horizon and the
-   *  recording dot. The light accent in both themes; a graphic, never body text on dark. */
+  /** Emissive marks (D-431, First Light): the logo dot, carets, the horizon and the recording dot. The light
+   *  accent in both themes; a graphic, never body text on dark. */
   dawn: Hex;
   /** Text and glyphs on `accent` fills (D-431). */
   onAccent: Hex;
@@ -424,7 +424,7 @@ pub struct Palette {
     pub accent_text: Rgb,
     pub background: Rgb,
     pub foreground: Rgb,
-    /// Emissive marks: the logo dot, cursor bar, carets, horizon and recording dot (D-431). The same red in
+    /// Emissive marks: the logo dot, carets, horizon and recording dot (D-431). The same red in
     /// both themes; a graphic, never body text on dark.
     pub dawn: Rgb,
     /// Text and glyphs on \`accent\` fills (D-431).

@@ -4,6 +4,7 @@ import { type AaspEvent, parseAaspStream } from "./aasp.ts";
 import type {
   AiFeatureRequest,
   CancelRequest,
+  CheckoutRequest,
   QuotaResponse,
   StreamedAiFeature,
   TranscribeRequest,
@@ -151,7 +152,7 @@ export interface ApiClient {
   /** Managed dictation. Not zero-data-retention (D-128): the UI must say audio goes to OpenAI. */
   transcribe(req: TranscribeRequest, opts?: { signal?: AbortSignal }): Promise<TranscribeResponse>;
   quota(): Promise<QuotaResponse>;
-  checkout(): Promise<UrlResponse>;
+  checkout(body?: CheckoutRequest): Promise<UrlResponse>;
   portal(): Promise<UrlResponse>;
   cancel(body: CancelRequest): Promise<void>;
 }
@@ -176,7 +177,7 @@ export function createApiClient(opts: HttpClientOptions): ApiClient {
       return http.json("POST", "/v1/ai/transcribe", { body: form, signal: o?.signal });
     },
     quota: () => http.json("GET", "/v1/ai/quota"),
-    checkout: () => http.json("POST", "/v1/billing/checkout", { json: {} }),
+    checkout: (body) => http.json("POST", "/v1/billing/checkout", { json: body ?? {} }),
     portal: () => http.json("POST", "/v1/billing/portal", { json: {} }),
     async cancel(body) {
       await (await http.request("POST", "/v1/billing/cancel", { json: body })).body?.cancel();

@@ -1,6 +1,6 @@
 //! The thread list (§3.1.4): virtualized (`uniform_list` renders only the visible rows, read from
-//! the mirror per frame), fixed column tracks `16 | 168 | 1fr | auto | 72`, the dawn cursor bar,
-//! ink unread dots, key hints on the cursor row and hover actions; quiet empty states and the
+//! the mirror per frame), fixed column tracks `16 | 168 | 1fr | auto | 72`, the cursor row's
+//! surface, ink unread dots, key hints on the cursor row and hover actions; quiet empty states and the
 //! inbox-zero horizon.
 
 use std::ops::Range;
@@ -40,7 +40,8 @@ impl Workspace {
         let now = now_ms();
         let row_h = self.settings.density.row_height();
         let compact = row_h < 40.;
-        // The cursor bar is dawn while the list owns the keys, and drops to grey otherwise (§2.8).
+        // The cursor row is the strong surface while the list owns the keys, and drops to the plain surface
+        // otherwise (§2.8, D-135).
         let list_has_keys = self.overlay == super::workspace::Overlay::None && !self.compose_has_focus(window, cx);
         let cursor_hints: Vec<String> =
             [sc::THREAD_ARCHIVE, sc::THREAD_SNOOZE, sc::THREAD_REPLY].iter().flat_map(|id| caps(id, km)).collect();
@@ -87,21 +88,10 @@ impl Workspace {
                     .border_b_1()
                     .border_color(t.line)
                     .when(r.pending, |d| d.opacity(0.6))
-                    .when(is_cursor, |d| d.bg(surface_strong))
+                    .when(is_cursor, |d| d.bg(if list_has_keys { surface_strong } else { surface }))
                     .when(is_selected && !is_cursor, |d| d.bg(surface))
                     .when(!is_cursor, |d| d.hover(move |s| s.bg(surface)))
                     .cursor_pointer()
-                    .when(is_cursor, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(px(2.))
-                                .bg(if list_has_keys { t.dawn } else { t.stroke }),
-                        )
-                    })
                     // Dot gutter: the ink unread dot, or a check when picked.
                     .child(div().w(px(16.)).flex_none().flex().items_center().justify_center().map(|d| {
                         if is_selected {

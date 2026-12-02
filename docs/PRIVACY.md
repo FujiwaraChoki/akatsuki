@@ -18,8 +18,9 @@ account of where your mail goes, who can see it and what we keep. This page desc
   headers and short snippets so lists and search work. The text of your messages is fetched from your mail
   provider when you open it, passes through our sync service in memory, and is cached only on your own
   devices.
-- **No trackers.** The website and the apps contain no analytics, no advertising, no tracking pixels and no
-  third-party scripts. We do not sell or share your data for advertising.
+- **No trackers in the apps.** The apps contain no analytics, no advertising, no tracking pixels and no
+  third-party scripts. The website counts visits with Tilly, an analytics tool we host ourselves (see "The
+  website"). We do not sell or share your data for advertising.
 - **AI is optional and you choose where it runs.** With a local model (for example Ollama) nothing leaves your
   machine. With your own provider key, the thread you run a feature on goes straight from your device to that
   provider. With managed AI on Pro, requests pass through our stateless AI service, which stores and logs
@@ -158,9 +159,18 @@ subscription status so we know whether you are on a trial or a paid plan.
 
 ## The website
 
-`akatsuki.vc` is a static website hosted on **Vercel**. It has no analytics, no cookies and no third-party
-scripts or fonts. Vercel processes standard request data (such as IP address and user agent) to serve the
-site and protect it from abuse. Your theme choice (light, dark or system) is kept in your browser's local
+`akatsuki.vc` is a static website hosted on **Vercel**. It counts visits with **Tilly**, a web analytics tool
+we host ourselves at `tilly.samihindi.com`; it is the only script the site loads from another address, and
+there are no third-party fonts. For each page view, and for clicks on links that leave the site, your browser
+sends Tilly the page address, the referring page and two random ids that Tilly keeps in cookies:
+`tilly_visitor_id` (one year) and `tilly_session_id` (30 minutes). From the request, Tilly records an
+approximate location (country, region and city) and your browser, operating system and device type; it does
+not store your IP address. We use this only to see how many people visit and where they come from. It is
+never sold, shared or used for advertising. If you start a Pro subscription, the web app sends your
+`tilly_visitor_id` with the checkout and it is stored on the Stripe checkout session, and Tilly reads your
+payments from Stripe, so we can see which page or source led to the subscription. Blocking cookies or scripts from `tilly.samihindi.com` turns it
+off and the site works the same. Vercel processes standard request data (such as IP address and user agent)
+to serve the site and protect it from abuse. Your theme choice (light, dark or system) is kept in your browser's local
 storage and never sent anywhere. The waitlist form on the download page does not send anything to a server;
 it opens an email to us in your own mail app.
 

@@ -1129,18 +1129,40 @@ select.ak-input {
 .ak-thread__truncated {
   order: 1;
 }
+.ak-thread__earlier + .ak-thread__messages {
+  margin-top: var(--space-1);
+}
 .ak-thread__messages {
   order: 2;
 }
-.ak-thread > :not(.ak-thread__header, .ak-thread__messages, .ak-thread__truncated, .ak-ai, .ak-thread__reply),
+.ak-thread
+  > :not(
+    .ak-thread__header,
+    .ak-thread__earlier,
+    .ak-thread__messages,
+    .ak-thread__truncated,
+    .ak-ai,
+    .ak-thread__reply
+  ),
 .ak-thread > .ak-ai > :not(.ak-sum--summary, .ak-ai__error--summary) {
   order: 3;
 }
-.ak-thread__crumb {
-  display: block;
+.ak-thread__earlier {
+  order: 1;
+  align-self: flex-start;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size);
+  cursor: pointer;
 }
-.ak-thread__title {
-  margin-top: var(--space-1-5);
+.ak-thread__earlier::after {
+  content: " \203A";
+}
+.ak-thread__earlier:hover {
+  color: var(--fg-text);
 }
 .ak-thread__subject {
   display: inline;
@@ -1157,24 +1179,9 @@ select.ak-input {
   display: none;
 }
 .ak-thread__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  margin: 10px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--ak-fg-60);
-  font-size: var(--text-app-body-size);
-}
-.ak-thread__meta > span {
-  white-space: pre;
-}
-.ak-thread__star {
-  display: inline-flex;
-  margin-right: 6px;
-  color: var(--fg-text);
-}
-.ak-thread__star svg {
-  width: 14px;
-  height: 14px;
+  font-size: var(--text-app-meta-size);
 }
 .ak-thread__truncated {
   margin: var(--space-1) 0 0;
@@ -1183,7 +1190,7 @@ select.ak-input {
 }
 .ak-thread__messages {
   display: grid;
-  margin: var(--space-2) 0 0;
+  margin: var(--space-3) 0 0;
   padding: 0;
   list-style: none;
 }
@@ -1210,7 +1217,8 @@ select.ak-input {
 .ak-message__skeleton--short {
   width: 40%;
 }
-/* Messages have no cards: a collapsed message is a 40px row, an expanded one a header and its body. */
+/* Messages have no cards: a collapsed message is a quiet 40px row, an expanded one its sender in the text colour
+   and the body under it. The weight difference is what tells the two apart. */
 .ak-message__head {
   display: grid;
   grid-template-columns: 160px minmax(0, 1fr) auto;
@@ -1227,11 +1235,14 @@ select.ak-input {
   text-align: left;
   cursor: pointer;
 }
-.ak-message__head:hover {
+button.ak-message__head:hover {
   background: var(--ak-surface);
 }
+div.ak-message__head {
+  cursor: default;
+}
 .ak-message[data-expanded] {
-  padding-bottom: var(--space-2);
+  padding-bottom: var(--space-3);
 }
 .ak-message[data-expanded] .ak-message__head {
   margin-top: var(--space-1);
@@ -1239,9 +1250,13 @@ select.ak-input {
 }
 .ak-message__from {
   overflow: hidden;
-  font-weight: var(--text-app-body-strong-weight);
+  color: var(--ak-fg-70);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ak-message[data-expanded] .ak-message__from {
+  color: var(--fg-text);
+  font-weight: var(--text-app-body-strong-weight);
 }
 .ak-message__to,
 .ak-message__snippet {
@@ -1250,9 +1265,9 @@ select.ak-input {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ak-message__head:hover .ak-message__to,
-.ak-message__head:hover .ak-message__snippet,
-.ak-message__head:hover .ak-message__date {
+button.ak-message__head:hover .ak-message__to,
+button.ak-message__head:hover .ak-message__snippet,
+button.ak-message__head:hover .ak-message__date {
   color: var(--ak-fg-70);
 }
 .ak-message__to {

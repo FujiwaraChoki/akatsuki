@@ -13,6 +13,12 @@ export const SITE = {
     "Akatsuki is the open-source Superhuman alternative: an email client you drive from the keyboard. Gmail, Outlook and any IMAP account in one inbox, on the web, your desktop and your phone, with AI you can run on any provider, including a local model. Open source, free for personal use.",
 } as const;
 
+/** Tilly, the owner's self-hosted analytics (D-138). The CSP in vercel.json allows this origin. */
+export const TILLY = {
+  src: "https://tilly.samihindi.com/js/script.js",
+  websiteId: "tl_ybZEb1v2NacIESrf",
+} as const;
+
 /** The waitlist note, previewed on the page and opened in the visitor's mail app. */
 export const WL_SUBJECT = "Akatsuki waitlist";
 export const WL_LINE = "Please add me to the Akatsuki waitlist.";

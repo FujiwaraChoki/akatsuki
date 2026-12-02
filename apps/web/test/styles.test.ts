@@ -58,11 +58,8 @@ describe("app.css and features.css", () => {
       const indicator = (body ?? "")
         .split(";")
         .filter((d) => /box-shadow|outline|border(-bottom)?-color/.test(d));
-      // The one red focus mark is the list's own: the dawn cursor bar on the active row is its focus (SPEC §2.8).
-      const cursorBar = /\.ak-row--active/.test(selector ?? "");
       for (const d of indicator) {
-        expect(d, selector?.trim()).not.toMatch(cursorBar ? /--accent/ : /--accent|--dawn/);
-        if (cursorBar) continue;
+        expect(d, selector?.trim()).not.toMatch(/--accent|--dawn/);
         if (/outline:|box-shadow:|border(-bottom)?-color:/.test(d) && !/none|transparent|0 0 0 0/.test(d))
           expect(d, selector?.trim()).toMatch(
             /--ak-focus-color|--foreground|--ak-focus\b|--ak-stroke|--background|--ak-line/,

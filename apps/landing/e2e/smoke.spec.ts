@@ -13,8 +13,12 @@ const PAGES = [
   { path: "/changelog", h1: /^Changelog$/ },
 ];
 
+/** Tilly's script (D-138), the one allowed request off this origin. Served empty so tests stay offline. */
+const TILLY_SCRIPT = "https://tilly.samihindi.com/js/script.js";
+
 /** Collects console errors, page errors (CSP violations included) and any request off this origin. */
-function watch(page: Page) {
+async function watch(page: Page) {
+  await page.route(TILLY_SCRIPT, (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
   const problems: string[] = [];
   page.on("console", (m) => {
     if (m.type() === "error") problems.push(`console: ${m.text()}`);
@@ -22,6 +26,7 @@ function watch(page: Page) {
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("request", (r) => {
     const url = new URL(r.url());
+    if (r.url() === TILLY_SCRIPT) return;
     if (!["127.0.0.1", "localhost"].includes(url.hostname) && url.protocol !== "data:") {
       problems.push(`third-party request: ${r.url()}`);
     }
@@ -33,8 +38,10 @@ const overflow = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
 for (const p of PAGES) {
-  test(`${p.path} renders cleanly under the CSP, with no third-party requests`, async ({ page }) => {
-    const problems = watch(page);
+  test(`${p.path} renders cleanly under the CSP, with no third-party requests but Tilly`, async ({
+    page,
+  }) => {
+    const problems = await watch(page);
     const res = await page.goto(p.path, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("h1")).toHaveCount(1);
@@ -93,8 +100,8 @@ test("SEO files, icons and headers exist", async ({ request }) => {
   const manifest = await (await request.get("/manifest.webmanifest")).json();
   expect(manifest.icons.map((i: { src: string }) => i.src)).toContain("/icon-512.png");
   const csp = (await request.get("/")).headers()["content-security-policy"] ?? "";
-  expect(csp).toContain("connect-src 'self'");
-  expect(csp).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+';/);
+  expect(csp).toContain("connect-src 'self' https://tilly.samihindi.com;");
+  expect(csp).toMatch(/script-src 'self' https:\/\/tilly\.samihindi\.com 'sha256-[A-Za-z0-9+/=]+';/);
   expect(/script-src ([^;]+)/.exec(csp)?.[1]).not.toContain("unsafe-inline");
 });
 
@@ -134,7 +141,7 @@ test.describe("desktop", () => {
   test.skip(({ isMobile }) => isMobile, "keyboard interactions are desktop-only");
 
   test("the command palette opens on Ctrl K and navigates", async ({ page }) => {
-    const problems = watch(page);
+    const problems = await watch(page);
     await page.goto("/pricing", { waitUntil: "networkidle" });
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Search the site" });

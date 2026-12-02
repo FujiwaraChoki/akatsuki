@@ -259,19 +259,6 @@ function ThreadRowImpl({
               backgroundColor: checked || pressed || selected ? t.colors.surfaceStrong : t.colors.background,
             })}
           >
-            {/* The keyboard cursor (iPad): a 2pt dawn bar on the left edge (spec §4.2). */}
-            {selected ? (
-              <View
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: 2,
-                  backgroundColor: t.colors.dawn,
-                }}
-              />
-            ) : null}
             {selecting ? (
               <View style={{ width: 30, alignItems: "flex-start" }} accessibilityElementsHidden>
                 <View

@@ -232,8 +232,7 @@ export default function Home() {
           <FooterLinks />
           <p className="fin-legal">
             <span className="nowrap">Open source, free for personal use</span> ·{" "}
-            <span className="nowrap">ASAL-1.0</span> ·{" "}
-            <span className="nowrap">No trackers on this site</span>
+            <span className="nowrap">ASAL-1.0</span>
           </p>
         </div>
       </footer>

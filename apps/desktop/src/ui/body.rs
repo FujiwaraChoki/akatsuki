@@ -135,9 +135,7 @@ fn block(t: &Theme, b: &Block, id: &str, images: &InlineImages) -> AnyElement {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .pl(px(12.))
-            .border_l_2()
-            .border_color(t.line_strong)
+            .pl(px(16.))
             .text_color(t.secondary)
             .children(blocks(t, inner, id, images))
             .into_any_element(),

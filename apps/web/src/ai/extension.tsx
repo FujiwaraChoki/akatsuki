@@ -151,13 +151,8 @@ function ThreadAi({ detail }: { detail: ThreadDetail }) {
   }, [ready, shown, threadId]);
 
   const consent = ai.status("summarize");
-  if (consent === "loading") return null;
-  if (consent === "consent")
-    return (
-      <section className="ak-ai ak-ai--off" aria-label="AI">
-        <EgressNote ai={ai} feature="summarize" className="ak-ai__egress" />
-      </section>
-    );
+  // Until AI is turned on the reader says nothing about it; Shift+S answers with a toast and a link.
+  if (consent === "loading" || consent === "consent") return null;
   const s = summary.state.object as Summary | null;
   const r = replies.state.object as Replies | null;
   const a = actions.state.object as Actions | null;
