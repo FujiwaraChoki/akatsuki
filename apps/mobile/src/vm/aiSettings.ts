@@ -2,6 +2,7 @@
 // BYO keys live only in this device's SecureStore under `ai.<profileId>`, and `keyOnDevices` records which
 // devices hold one. Egress labels come from packages/ai (`egressText`), the one implementation of §12.2.
 import {
+  type AiConsent,
   type AiFeature,
   type AiProfile,
   type AiRoute,
@@ -13,6 +14,7 @@ import {
   egressText,
   isLoopbackHost,
   type ProviderKind,
+  proactiveAllowed,
   ROUTING,
   type Tier,
 } from "@akatsuki/ai";
@@ -96,13 +98,37 @@ export function providerChoice(kind: ProviderKind): ProviderChoice {
   return PROVIDER_CHOICES.find((c) => c.kind === kind)!;
 }
 
-/** Version of the consent text below; stored in `consent.version`. */
-export const CONSENT_VERSION = 1;
+/**
+ * Version of the consent text below; stored in `consent.version`. Version 2 adds two things the user must have
+ * read before they happen: conversations are prepared when they are opened, and Akatsuki keeps a memory built
+ * from sent mail (packages/ai `PROACTIVE_CONSENT_VERSION`).
+ */
+export const CONSENT_VERSION = 2;
 
 /** The consent sentence for a profile (§12.7 rule 1: names the provider and what leaves the device). */
 export function consentText(profile: Pick<AiProfile, "kind" | "baseUrl">): string {
   const where = egressText(profile, "default");
-  return `AI features run only when you ask for them, plus auto-triage if you turn it on. ${where}.`;
+  return (
+    "Conversations you open are prepared automatically: a summary, what is asked of you and three replies. " +
+    "Akatsuki also builds a memory of how you write and who you write to from your sent mail; it is stored " +
+    `end-to-end encrypted, and only your devices can read it. ${where}.`
+  );
+}
+
+/** Consent as stored when the user turns AI on (now) or off. Turning it off also stops auto-triage. */
+export function consentAfterToggle(consent: AiConsent, on: boolean, now: number): AiConsent {
+  const { grantedAt: _g, version: _v, ...rest } = consent;
+  return on ? { ...rest, grantedAt: now, version: CONSENT_VERSION } : { ...rest, autoTriage: false };
+}
+
+/** AI was allowed under the older text: the user is asked once to read the new one. */
+export function consentOutdated(consent: AiConsent): boolean {
+  return consent.grantedAt !== undefined && (consent.version ?? 0) < CONSENT_VERSION;
+}
+
+/** The "Prepare conversations as I open them" switch: on unless turned off, once the new consent is given. */
+export function proactiveOn(consent: AiConsent): boolean {
+  return proactiveAllowed(consent);
 }
 
 /** SecureStore key of a profile's API key (§12.2: `ai.<profileId>`). */
@@ -321,11 +347,11 @@ export function connectionTest(profile: AiProfile): ConnectionTest {
 
 /** The features a user can route to a provider of their own choosing, in settings order (web's table). */
 export const FEATURE_ROWS: readonly { feature: AiFeature; label: string }[] = [
-  { feature: "summarize", label: "Summaries" },
-  { feature: "instant_reply", label: "Suggested replies" },
-  { feature: "compose", label: "Write with AI" },
+  { feature: "brief", label: "Prepared conversations" },
+  { feature: "write", label: "Write with AI" },
   { feature: "rewrite", label: "Rewrite" },
   { feature: "nl_search", label: "Search with AI" },
+  { feature: "learn", label: "Memory" },
   { feature: "triage", label: "Auto-triage" },
   { feature: "dictation", label: "Dictation" },
 ];

@@ -9,6 +9,9 @@ export const FEATURE_IDS = [
   "triage",
   "nl_search",
   "voice_profile",
+  "brief",
+  "write",
+  "learn",
 ] as const;
 /** Prompt-pack features: `vAiFeature` minus `dictation` (dictation is transcription, it has no prompt). */
 export type FeatureId = (typeof FEATURE_IDS)[number];

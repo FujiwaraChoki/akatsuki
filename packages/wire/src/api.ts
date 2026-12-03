@@ -12,6 +12,9 @@ export type AiFeature =
   | "triage"
   | "nl_search"
   | "voice_profile"
+  | "brief"
+  | "write"
+  | "learn"
   | "dictation";
 export type StreamedAiFeature = Exclude<AiFeature, "dictation">;
 

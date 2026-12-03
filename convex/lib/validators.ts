@@ -120,6 +120,9 @@ export const vAiFeature = v.union(
   v.literal("triage"),
   v.literal("nl_search"),
   v.literal("voice_profile"),
+  v.literal("brief"),
+  v.literal("write"),
+  v.literal("learn"),
   v.literal("dictation"),
 );
 export type ThreadAction = Infer<typeof vThreadAction>;

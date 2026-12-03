@@ -1,0 +1,12 @@
+{
+  "vars": {
+    "userName": "Sam Placeholder",
+    "today": "2026-10-14",
+    "memory": null,
+    "evidence": "Sample 1\nTo: mia@example.com\n\nHi Mia,\n\nThanks for booking the venue. I will confirm the head count by Friday.\n\nSam\n\nSample 2\nTo: lee@example.net\n\nHi Lee,\n\nCould you send the studio's updated price list? We are planning the November offsite.\n\nSam"
+  },
+  "expect": {
+    "schemaValid": true,
+    "mustMention": ["mia@example.com"]
+  }
+}

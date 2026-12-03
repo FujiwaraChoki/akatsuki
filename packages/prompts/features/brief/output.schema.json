@@ -1,0 +1,54 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tldr", "points", "asks", "deadlines", "replies"],
+  "properties": {
+    "tldr": {
+      "type": "string"
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "asks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "deadlines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "due"],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "due": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "replies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "body"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

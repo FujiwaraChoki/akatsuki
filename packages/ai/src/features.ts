@@ -3,6 +3,16 @@
 import { type FeatureId, getFeature, promptVersion } from "@akatsuki/prompts";
 import type { LanguageModel } from "ai";
 import type { AaspEvent } from "./aasp.ts";
+import {
+  type Correspondent,
+  type Memory,
+  normalizeMemory,
+  type Person,
+  renderContext,
+  renderEvidence,
+  renderMemory,
+  type SentSample,
+} from "./memory.ts";
 import { createAkatsukiRegistry, MissingKeyError, type ProviderOptions } from "./providers.ts";
 import { resolveFeature } from "./resolve.ts";
 import { type EscalationHook, NO_ESCALATION, tableModel } from "./routing.ts";
@@ -340,4 +350,63 @@ export async function voiceProfile(samples: string[], ctx: FeatureContext): Prom
     profile: string;
   };
   return Array.from(out.profile).slice(0, 2048).join("");
+}
+
+// ───────────── context-aware features (§12.8, §12.9): brief, write, learn ─────────────
+
+/** Everything a feature knows about the user and the people in front of them. */
+export interface ContextInput {
+  person: Person;
+  memory?: Memory | null;
+  correspondents?: Correspondent[];
+}
+
+/** Vars for `brief`. Run them with `runFeature("brief", vars, ctx)` (it streams partial objects). */
+export function briefVars(
+  input: { thread: ThreadForTranscript; replies: boolean; now?: Date } & ContextInput,
+) {
+  return withTranscript("brief", input.thread, {
+    context: renderContext(input),
+    today: today(input.now ?? new Date(), input.thread.timezone),
+    replies: input.replies ? "yes" : "no",
+  });
+}
+
+export interface WriteInput extends ContextInput {
+  instruction: string;
+  thread?: ThreadForTranscript | null;
+  draft?: string | null;
+}
+
+/** Vars for `write`: the email body from an instruction, with the user's context. Streams text. */
+export function writeVars(input: WriteInput) {
+  const others = {
+    context: renderContext(input),
+    instruction: input.instruction,
+    draft: input.draft ?? null,
+  };
+  const transcript = input.thread
+    ? renderTranscript({ ...input.thread, maxInputChars: transcriptBudget("write", others) })
+    : null;
+  return { context: others.context, instruction: others.instruction, transcript, draft: others.draft };
+}
+
+/**
+ * Updates the memory from sent mail (`learn`). The answer is the whole memory; it is clamped, and the two
+ * bookkeeping dates are set here, never by the model.
+ */
+export async function learn(
+  input: { userName: string; timezone: string; memory: Memory | null; samples: SentSample[]; now?: Date },
+  ctx: FeatureContext,
+): Promise<Memory> {
+  const now = input.now ?? new Date();
+  const vars = {
+    userName: input.userName,
+    today: today(now, input.timezone),
+    memory: renderMemory(input.memory),
+    evidence: renderEvidence(input.samples),
+  };
+  const out = (await collectFeature(runFeature("learn", vars, ctx))).object;
+  const seenUntil = input.samples.reduce((m, s) => Math.max(m, s.date), input.memory?.seenUntil ?? 0);
+  return { ...normalizeMemory(out, input.memory ?? undefined), learnedAt: now.getTime(), seenUntil };
 }

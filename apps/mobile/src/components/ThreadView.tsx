@@ -10,21 +10,21 @@ import { useMutation, useQuery } from "convex/react";
 import * as Linking from "expo-linking";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, useWindowDimensions, View } from "react-native";
+import { Alert, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { ENV } from "../env";
 import { useInlineImages, useThreadBodies } from "../lib/bodies";
 import { worker } from "../lib/clients";
 import { errorText } from "../lib/errors";
-import { useThreadAi } from "../lib/threadAi";
+import { useThreadBrief } from "../lib/threadAi";
 import { type ActionName, useThreadActions } from "../state/actions";
 import { useKeyboard, useShortcuts } from "../state/keyboard";
 import { useMail } from "../state/mail";
 import { showToast } from "../state/toasts";
 import { useTheme } from "../theme/ThemeProvider";
+import type { BriefPanel as BriefPanelModel } from "../vm/assistant";
 import { type DocMessage, initiallyExpanded, threadDocument } from "../vm/bodyDocument";
 import { threadCodes } from "../vm/codes";
 import { displayName, formatAddress, fullDate } from "../vm/format";
-import { type ThreadAiFeature, threadForAi } from "../vm/threadAi";
 import { mailtoConfirmation } from "../vm/unsubscribe";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { CodeCards } from "./CodeCards";
@@ -167,38 +167,41 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
     [ref, actions, pane],
   );
 
-  // Summarize and Suggest replies (§12, D-408): from the bodies this screen already holds.
-  const aiInput = useCallback(
+  // The brief (§12.9): prepared when the conversation opens, from the bodies this screen already holds.
+  const briefMessages = useMemo(
     () =>
-      messages.length === 0
-        ? null
-        : threadForAi(
-            messages.map((m) => ({
-              from: m.from ?? null,
-              to: m.to,
-              cc: m.cc,
-              date: m.date,
-              snippet: m.snippet,
-            })),
-            (i) => bodies[messageIds[i]!]?.body ?? null,
-            mail.timeZone,
-          ),
-    [messages, bodies, messageIds, mail.timeZone],
+      messages.map((m) => ({
+        id: m._id as string,
+        from: m.from ?? null,
+        to: m.to,
+        cc: m.cc,
+        date: m.date,
+        snippet: m.snippet,
+        isOutbound: m.isOutbound,
+      })),
+    [messages],
   );
-  const ai = useThreadAi(aiInput);
-  const runAi = useCallback(
-    (feature: ThreadAiFeature) => {
-      void ai.run(feature).then((problem) => {
-        if (!problem) return;
-        showToast({
-          id: "thread-ai",
-          text: problem,
-          actions: [{ label: "Open AI settings", run: () => router.push("/settings/ai") }],
-        });
+  const bodyOf = useCallback((id: string) => bodies[id]?.body ?? null, [bodies]);
+  const bodiesSettled =
+    messageIds.length > 0 &&
+    messageIds.every((id) => bodies[id]?.state === "ready" || bodies[id]?.state === "error");
+  const brief = useThreadBrief({
+    threadId,
+    messages: briefMessages,
+    bodyOf,
+    bodiesSettled,
+    triage: data?.thread.triage ?? null,
+  });
+  const prepare = useCallback(() => {
+    void brief.prepare().then((problem) => {
+      if (!problem) return;
+      showToast({
+        id: "thread-ai",
+        text: problem,
+        actions: [{ label: "Open AI settings", run: () => router.push("/settings/ai") }],
       });
-    },
-    [ai],
-  );
+    });
+  }, [brief]);
 
   const latestBody = messageIds.length > 0 ? bodies[messageIds[messageIds.length - 1]!]?.body : undefined;
   const unsub = latestBody?.headers.listUnsubscribe ?? null;
@@ -274,8 +277,9 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
     "thread.unsubscribe": unsubscribe,
     "thread.expandAll": () => setExpandAll(true),
     "thread.showImages": () => setShowImagesNow(true),
-    "ai.summarize": () => runAi("summarize"),
-    "ai.instantReply": () => runAi("instant_reply"),
+    // One brief holds the summary and the replies: both keys bring it up (and run it when it is not automatic).
+    "ai.summarize": prepare,
+    "ai.instantReply": prepare,
   };
   useShortcuts("thread", commands);
 
@@ -290,20 +294,17 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
     );
 
   const menuItems: MenuItem[] = [
-    {
-      key: "summarize",
-      icon: "message" as const,
-      label: "Summarize",
-      hint: hint("ai.summarize"),
-      onPress: commands["ai.summarize"]!,
-    },
-    {
-      key: "replies",
-      icon: "reply" as const,
-      label: "Suggest replies",
-      hint: hint("ai.instantReply"),
-      onPress: commands["ai.instantReply"]!,
-    },
+    ...(brief.showPrepare
+      ? [
+          {
+            key: "prepare",
+            icon: "message" as const,
+            label: "Prepare this conversation",
+            hint: hint("ai.summarize"),
+            onPress: prepare,
+          },
+        ]
+      : []),
     {
       key: "replyAll",
       icon: "reply" as const,
@@ -488,14 +489,7 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
           ) : null}
         </View>
       ) : null}
-      <ThreadAiPanel
-        summary={ai.summary}
-        replies={ai.replies}
-        egress={{ summary: ai.egress("summarize"), replies: ai.egress("instant_reply") }}
-        onReply={(body) =>
-          threadId && router.push({ pathname: "/compose", params: { kind: "reply", threadId, body } })
-        }
-      />
+      <BriefPanel panel={brief.panel} egress={brief.egress} onHide={brief.hide} onRetry={brief.retry} />
       <CodeCards codes={codes} />
       <View style={{ flex: 1 }}>
         <ThreadBody html={html} onAttachment={openAttachment} />
@@ -511,6 +505,13 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
           </Pressable>
         ) : null}
       </View>
+      <ReplyChips
+        replies={brief.panel.replies}
+        egress={brief.egress}
+        onPick={(body) =>
+          threadId && router.push({ pathname: "/compose", params: { kind: "reply", threadId, body } })
+        }
+      />
       <Toolbar>
         <ToolbarButton
           icon={inInbox ? "archive" : "inbox"}
@@ -526,96 +527,151 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
   );
 }
 
-/** Summary and suggested replies above the conversation (results stay on this screen). */
-function ThreadAiPanel({
-  summary,
-  replies,
+/**
+ * The brief above the conversation: one line that says where the thread stands (it streams in), then what is
+ * asked of the user, deadlines and the few points that matter. No card, no fill: ink on paper with a hairline.
+ */
+function BriefPanel({
+  panel,
   egress,
-  onReply,
+  onHide,
+  onRetry,
 }: {
-  summary: ReturnType<typeof useThreadAi>["summary"];
-  replies: ReturnType<typeof useThreadAi>["replies"];
-  /** Where each feature's data went (§12.2: shown under every AI action). */
-  egress: { summary: string | null; replies: string | null };
-  onReply: (body: string) => void;
+  panel: BriefPanelModel;
+  /** Where the conversation went (§12.2: shown under every AI result). */
+  egress: string | null;
+  onHide: () => void;
+  onRetry: () => void;
 }) {
   const t = useTheme();
-  const [hidden, setHidden] = useState(false);
-  if ((summary.state === "idle" && replies.state === "idle") || hidden) return null;
+  if (!panel.visible) return null;
+  if (panel.error)
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          paddingHorizontal: t.space[2],
+          paddingBottom: t.space[1],
+        }}
+      >
+        <Txt variant="meta" tone="tertiary" accessibilityLiveRegion="polite">
+          {`Could not prepare this conversation: ${panel.error.message}`}
+          {" · "}
+        </Txt>
+        {panel.error.retryable ? (
+          <Pressable accessibilityRole="button" onPress={onRetry} hitSlop={8}>
+            <Txt variant="meta" style={{ textDecorationLine: "underline" }}>
+              Retry
+            </Txt>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  const list = (title: string, items: string[]) =>
+    items.length > 0 ? (
+      <View style={{ gap: 2 }}>
+        <Crumb>{title}</Crumb>
+        {items.map((x) => (
+          <Txt key={x} variant="body" tone="secondary">
+            {`– ${x}`}
+          </Txt>
+        ))}
+      </View>
+    ) : null;
   return (
-    <View style={{ marginHorizontal: t.space[2], marginBottom: t.space["1_5"], gap: t.space["1_5"] }}>
-      {summary.state !== "idle" ? (
-        <View
-          accessibilityLabel="Summary"
-          style={{
-            paddingHorizontal: t.space[2],
-            paddingVertical: 14,
-            gap: t.space[1],
-            borderRadius: t.radius.lg,
-            borderWidth: 1,
-            borderColor: t.colors.borderSubtle,
-          }}
+    <View
+      accessibilityLabel="Prepared by AI"
+      style={{
+        marginHorizontal: t.space[2],
+        marginBottom: t.space["1_5"],
+        paddingBottom: t.space["1_5"],
+        gap: t.space[1],
+        borderBottomWidth: 1,
+        borderBottomColor: t.colors.borderSubtle,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: t.space[1] }}>
+        <View style={{ flex: 1 }}>
+          {egress ? <EgressLine what="In short" text={egress} /> : <Crumb>In short</Crumb>}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Hide the summary"
+          onPress={onHide}
+          hitSlop={10}
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: t.space[1] }}>
-            <View style={{ flex: 1 }}>
-              {egress.summary ? <EgressLine what="Summary" text={egress.summary} /> : <Crumb>Summary</Crumb>}
-            </View>
-            <Pressable accessibilityRole="button" onPress={() => setHidden(true)} hitSlop={10}>
-              <Txt variant="meta" tone="muted">
-                Hide
-              </Txt>
-            </Pressable>
+          <Txt variant="meta" tone="muted">
+            Hide
+          </Txt>
+        </Pressable>
+      </View>
+      <View accessibilityLiveRegion="polite" style={{ gap: t.space[1] }}>
+        {panel.tldr ? (
+          <Txt variant="body">{panel.tldr}</Txt>
+        ) : panel.busy ? (
+          <View style={{ minHeight: 22, justifyContent: "center", alignItems: "flex-start" }}>
+            <Spinner />
           </View>
-          {summary.state === "running" ? (
-            <View style={{ minHeight: 40, justifyContent: "center", alignItems: "flex-start" }}>
-              <Spinner />
-            </View>
-          ) : null}
-          {summary.state === "error" ? (
-            <Txt variant="meta" tone="error">
-              {summary.message}
-            </Txt>
-          ) : null}
-          {summary.state === "done" ? (
-            <View accessibilityLiveRegion="polite" style={{ gap: t.space["0_5"] }}>
-              {summary.value.tldr ? (
-                <Txt variant="body" tone="secondary">
-                  {summary.value.tldr}
-                </Txt>
-              ) : null}
-              {summary.value.bullets.slice(0, 5).map((b) => (
-                <Txt key={b} variant="body" tone="secondary">
-                  {`– ${b}`}
-                </Txt>
-              ))}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-      {replies.state !== "idle" ? (
-        <View style={{ gap: t.space[1] }}>
-          {replies.state === "running" ? <Spinner /> : null}
-          {replies.state === "error" ? (
-            <Txt variant="meta" tone="error">
-              {replies.message}
-            </Txt>
-          ) : null}
-          {replies.state === "done" && replies.value.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: t.space[1] }}>
-              {replies.value.slice(0, 3).map((r) => (
-                <Button
-                  key={r.label}
-                  compact
-                  title={r.label}
-                  accessibilityLabel={`Reply: ${r.label}`}
-                  onPress={() => onReply(r.body)}
-                />
-              ))}
-            </View>
-          ) : null}
-          {egress.replies ? <EgressLine what="Suggested replies" text={egress.replies} /> : null}
-        </View>
-      ) : null}
+        ) : null}
+        {list("Asked of you", panel.asks)}
+        {list("Deadlines", panel.deadlines)}
+        {panel.points.length > 0 ? (
+          <View style={{ gap: 2 }}>
+            {panel.points.map((x) => (
+              <Txt key={x} variant="body" tone="secondary">
+                {`– ${x}`}
+              </Txt>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** Three replies above the toolbar. Tapping one opens the composer with it filled in; nothing is sent. */
+function ReplyChips({
+  replies,
+  egress,
+  onPick,
+}: {
+  replies: { label: string; body: string }[];
+  egress: string | null;
+  onPick: (body: string) => void;
+}) {
+  const t = useTheme();
+  if (replies.length === 0) return null;
+  return (
+    <View
+      style={{
+        paddingHorizontal: t.space[2],
+        paddingTop: t.space[1],
+        paddingBottom: t.space[1],
+        gap: 6,
+        borderTopWidth: 1,
+        borderTopColor: t.colors.borderSubtle,
+      }}
+    >
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ gap: t.space[1] }}
+        accessibilityLabel="Suggested replies"
+      >
+        {replies.map((r) => (
+          <Button
+            key={`${r.label}:${r.body.length}`}
+            compact
+            title={r.label}
+            accessibilityLabel={`Reply: ${r.label}`}
+            hint="Opens a draft with this reply. Nothing is sent"
+            onPress={() => onPick(r.body)}
+          />
+        ))}
+      </ScrollView>
+      {egress ? <EgressLine what="Suggested replies" text={egress} /> : null}
     </View>
   );
 }

@@ -470,6 +470,11 @@ export function createConvexBackend(env: AppEnv): Backend {
       const removeDevice = useMutation(api.devices.remove);
       const deleteAccount = useMutation(api.me.deleteAccount);
       const claimTriage = useMutation(api.ai.claimTriage);
+      const vaultEnroll = useMutation(api.vault.enroll);
+      const vaultApprove = useMutation(api.vault.approve);
+      const vaultSaveMemory = useMutation(api.vault.saveMemory);
+      const vaultRemoveDevice = useMutation(api.vault.removeDevice);
+      const vaultForget = useMutation(api.vault.forget);
       const setTriage = useMutation(api.ai.setTriage);
       return useMemo(
         (): Mutations => ({
@@ -509,6 +514,11 @@ export function createConvexBackend(env: AppEnv): Backend {
           removeDevice: (a) => removeDevice(a),
           deleteAccount: (a) => deleteAccount(a),
           claimTriage: (a) => claimTriage(a),
+          vaultEnroll: (a) => vaultEnroll(a),
+          vaultApprove: (a) => vaultApprove(a),
+          vaultSaveMemory: (a) => vaultSaveMemory(a),
+          vaultRemoveDevice: (a) => vaultRemoveDevice(a),
+          vaultForget: () => vaultForget({}),
           setTriage: (a) => setTriage(a),
         }),
         [
@@ -549,6 +559,11 @@ export function createConvexBackend(env: AppEnv): Backend {
           deleteAccount,
           claimTriage,
           setTriage,
+          vaultEnroll,
+          vaultApprove,
+          vaultSaveMemory,
+          vaultRemoveDevice,
+          vaultForget,
         ],
       );
     },
@@ -570,6 +585,18 @@ export function createConvexBackend(env: AppEnv): Backend {
     },
     useAiSettings() {
       return useQuery(api.ai.getSettings, {});
+    },
+    useVaultState(deviceId) {
+      return useQuery(api.vault.state, { deviceId });
+    },
+    useCorrespondents(emails) {
+      const key = emails ? [...emails].sort().join(",") : null;
+      // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by content, not identity
+      const args = useMemo(
+        () => (emails && emails.length > 0 ? { emails: [...emails].slice(0, 12) } : null),
+        [key],
+      );
+      return useQuery(api.vault.correspondents, args ?? "skip");
     },
     useBilling() {
       return useQuery(api.ee.billing.entitlement, {}) as BillingInfo | undefined;

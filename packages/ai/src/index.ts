@@ -1,6 +1,8 @@
 // @akatsuki/ai: the TypeScript AI layer (ARCHITECTURE §12). See README.md.
 export * from "./aasp.ts";
+export * from "./brief.ts";
 export * from "./features.ts";
+export * from "./memory.ts";
 export * from "./pricing.ts";
 export * from "./providers.ts";
 export * from "./resolve.ts";

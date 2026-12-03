@@ -174,6 +174,14 @@ export function createMockBackend(
       store.emit();
     },
     claimTriage: async () => [],
+    vaultEnroll: async (a) => x.vaultEnroll(a),
+    vaultApprove: async (a) => x.vaultApprove(a),
+    vaultSaveMemory: async (a) => x.vaultSaveMemory(a),
+    vaultRemoveDevice: async (a) => {
+      x.vaultDevices = x.vaultDevices.filter((d) => d.deviceId !== a.deviceId);
+      store.emit();
+    },
+    vaultForget: async () => x.vaultForget(),
     setTriage: async (a) => {
       for (const r of a.results) {
         const t = store.threads.get(r.threadId);
@@ -408,6 +416,44 @@ export function createMockBackend(
     useAiSettings() {
       useVersion();
       return x.aiSettings;
+    },
+    useVaultState(deviceId) {
+      const version = useVersion();
+      // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
+      return useMemo(() => x.vaultState(deviceId), [deviceId, version]);
+    },
+    useCorrespondents(emails) {
+      const version = useVersion();
+      const key = emails ? emails.join(",") : null;
+      // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
+      return useMemo(() => {
+        if (key === null) return undefined;
+        const wanted = [
+          ...new Set(
+            key
+              .split(",")
+              .filter(Boolean)
+              .map((e) => e.toLowerCase()),
+          ),
+        ];
+        return wanted.map((email) => {
+          let name: string | undefined;
+          let receivedCount = 0;
+          for (const t of store.threads.values())
+            for (const p of t.row.participants)
+              if (p.email.toLowerCase() === email) {
+                receivedCount++;
+                name ??= p.name ?? undefined;
+              }
+          return {
+            email,
+            ...(name ? { name } : {}),
+            sentCount: 0,
+            receivedCount,
+            vip: store.senderPrefs.get(email)?.vip ?? false,
+          };
+        });
+      }, [key, version]);
     },
     useBilling() {
       useVersion();

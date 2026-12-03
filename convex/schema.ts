@@ -556,8 +556,34 @@ export default defineSchema({
       version: v.optional(v.number()), // consent text version shown
       autoTriage: v.boolean(),
       syncVoiceProfile: v.boolean(),
+      proactive: v.optional(v.boolean()), // prepare conversations as they open (consent version ≥ 2)
     }),
     voiceProfile: v.optional(v.string()), // ≤ 2048 chars; only if consent.syncVoiceProfile
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  // ───────────── memory vault (§12.8): ciphertext only ─────────────
+  // What Akatsuki remembers about the user, encrypted on their devices with a key this deployment never sees.
+  // Each device has a hybrid post-quantum key pair (ML-KEM-768 + X25519); the vault key is wrapped once per
+  // approved device.
+  vaultDevices: defineTable({
+    userId: v.string(),
+    deviceId: v.string(),
+    name: v.string(),
+    publicKey: v.string(), // base64, packages/vault `DeviceKeys.publicKey`
+    keyId: v.optional(v.string()), // the vault key generation `wrappedKey` belongs to
+    wrappedKey: v.optional(v.string()), // base64; absent while the device waits for approval
+    createdAt: v.number(),
+    approvedAt: v.optional(v.number()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_device", ["userId", "deviceId"]),
+
+  vaultMemory: defineTable({
+    userId: v.string(),
+    keyId: v.string(),
+    blob: v.string(), // base64 XChaCha20-Poly1305 ciphertext of the Memory JSON
+    rev: v.number(),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
 

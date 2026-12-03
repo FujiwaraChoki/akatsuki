@@ -224,6 +224,8 @@ const USER_TABLES = [
   "scheduledSends",
   "aiSettings",
   "aiUsage",
+  "vaultDevices",
+  "vaultMemory",
   "profiles",
   "billing",
 ] as const satisfies readonly TableNames[];
@@ -284,6 +286,16 @@ async function userBatch(ctx: MutationCtx, table: (typeof USER_TABLES)[number], 
       return await ctx.db
         .query("aiUsage")
         .withIndex("by_user_period", (q) => q.eq("userId", userId))
+        .take(n);
+    case "vaultDevices":
+      return await ctx.db
+        .query("vaultDevices")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .take(n);
+    case "vaultMemory":
+      return await ctx.db
+        .query("vaultMemory")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
         .take(n);
     case "profiles":
       return await ctx.db

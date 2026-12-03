@@ -92,7 +92,7 @@ fn settings(kind: AiProviderKind, base: String, auto_triage: bool) -> AiSettings
             key_on_devices: vec![],
         }],
         routes: vec![AiRoute { feature: AiRouteFeature::DEFAULT, profile_id: "p1".into(), model: None, enabled: true }],
-        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage, sync_voice_profile: false },
+        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage, sync_voice_profile: false, proactive: None },
         ..AiSettings::default()
     }
 }

@@ -11,6 +11,9 @@ export const AI_FEATURES = [
   "triage",
   "nl_search",
   "voice_profile",
+  "brief",
+  "write",
+  "learn",
   "dictation",
 ] as const;
 /** `vAiFeature` (convex/lib/validators.ts). */

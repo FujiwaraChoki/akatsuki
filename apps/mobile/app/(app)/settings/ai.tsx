@@ -23,8 +23,9 @@ import { useMail } from "../../../src/state/mail";
 import { showToast } from "../../../src/state/toasts";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import {
-  CONSENT_VERSION,
   canTranscribe,
+  consentAfterToggle,
+  consentOutdated,
   consentText,
   defaultModel,
   defaultProfile,
@@ -41,6 +42,7 @@ import {
   newDraft,
   PROVIDER_CHOICES,
   type ProfileDraft,
+  proactiveOn,
   profileFromDraft,
   providerChoice,
   removeProfile,
@@ -293,12 +295,11 @@ export default function AiSettingsScreen() {
   }, [settings.profiles, editing]);
 
   const consented = settings.consent.grantedAt !== undefined;
+  const outdated = consentOutdated(settings.consent);
   const setConsent = (on: boolean) => {
-    const { grantedAt: _g, version: _v, ...rest } = settings.consent;
-    const consent = on
-      ? { ...rest, grantedAt: Date.now(), version: CONSENT_VERSION }
-      : { ...rest, autoTriage: false };
-    save({ consent }).catch((err) => showToast({ id: "ai-consent", text: errorText(err), tone: "error" }));
+    save({ consent: consentAfterToggle(settings.consent, on, Date.now()) }).catch((err) =>
+      showToast({ id: "ai-consent", text: errorText(err), tone: "error" }),
+    );
   };
 
   return (
@@ -315,10 +316,39 @@ export default function AiSettingsScreen() {
         >
           <Row
             title="Allow AI features"
-            detail="Summaries, suggested replies, writing help and smart search. Each runs only when you use it."
+            detail="Prepared conversations, writing help, a memory of how you write, and smart search."
             right={
               <Toggle accessibilityLabel="Allow AI features" value={consented} onValueChange={setConsent} />
             }
+          />
+          {outdated ? (
+            <View style={{ padding: t.space[2], gap: t.space[1] }}>
+              <Txt variant="meta" tone="secondary">
+                New: Akatsuki can prepare each conversation as you open it and remember how you write. Read
+                the note below, then allow it.
+              </Txt>
+              <Button title="Allow" variant="primary" onPress={() => setConsent(true)} />
+            </View>
+          ) : null}
+          <Row
+            title="Prepare conversations as I open them"
+            detail="A summary, what is asked of you and three replies, without tapping anything. Newsletters and other automatic mail are skipped."
+            right={
+              <Toggle
+                accessibilityLabel="Prepare conversations as I open them"
+                value={proactiveOn(settings.consent)}
+                disabled={!consented || outdated}
+                onValueChange={(v) => {
+                  save({ consent: { ...settings.consent, proactive: v } }).catch(() => {});
+                }}
+              />
+            }
+          />
+          <Row
+            title="Memory"
+            detail="What Akatsuki remembers about you. End-to-end encrypted."
+            onPress={() => router.push("/settings/memory")}
+            accessibilityHint="Opens what Akatsuki remembers about you"
           />
           <Row
             title="Sort new mail automatically"

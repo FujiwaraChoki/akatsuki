@@ -1439,7 +1439,7 @@ mod tests {
                 model: None,
                 enabled: true,
             }],
-            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false },
+            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
             ..AiSettings::default()
         };
         assert!(trusted_ai_settings(Some(managed(None))).is_some());
@@ -1620,7 +1620,7 @@ mod tests {
                 model: None,
                 enabled: true,
             }],
-            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false },
+            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
             ..AiSettings::default()
         });
         assert_eq!(b.ai_egress(AiFeature::Summarize).as_deref(), Some("Stays on this device"));

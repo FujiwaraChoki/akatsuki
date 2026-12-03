@@ -102,6 +102,8 @@ export const zAiConsent = z.strictObject({
   version: z.number().int().nonnegative().optional(),
   autoTriage: z.boolean(),
   syncVoiceProfile: z.boolean(),
+  /** Prepare conversations as they are opened (the `brief` feature). Unset means on, from consent version 2. */
+  proactive: z.boolean().optional(),
 });
 
 export const zAiSettings = z
@@ -206,6 +208,9 @@ const EGRESS_WHAT: Record<EgressFeature, string> = {
   triage: "the headers and snippets of new mail",
   nl_search: "your search and your label and split names",
   voice_profile: "samples of your sent mail",
+  brief: "the conversation you open and what Akatsuki remembers about you",
+  write: "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you",
+  learn: "samples of your sent mail and what Akatsuki remembers about you",
   dictation: "your recording",
 };
 

@@ -5,23 +5,23 @@
 // (D-009); `keyOnDevices` only lists device ids. Then one route per feature (or the default) with an optional
 // model override, and the egress label under each row. Test connection runs from this device.
 import { Button, errorMessage, useToast } from "@akatsuki/ui";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { keyStore } from "../../ai/keyStore.ts";
 import { useAiModule } from "../../ai/module.ts";
-import { visibleText } from "../../ai/thread.ts";
-import { type AiFeatureId, useAi, useAiStream } from "../../ai/useAi.ts";
-import { localVoice, setLocalVoice } from "../../ai/voice.ts";
-import { useBackend, useBodies } from "../../backend/context.tsx";
+import { type AiFeatureId, useAi } from "../../ai/useAi.ts";
+import { useBackend } from "../../backend/context.tsx";
 import type { AiSettingsView, MeView } from "../../backend/types.ts";
 import { deviceId } from "../../lib/ids.ts";
 import { type TestResult, testConnection } from "../aiTest.ts";
 import { Row, Section, Switch } from "../ui.tsx";
+import { MemorySection } from "./Memory.tsx";
 
 type Profile = AiSettingsView["profiles"][number];
 type Route = AiSettingsView["routes"][number];
 type Kind = Profile["kind"];
 
-export const CONSENT_VERSION = 1;
+/** 2: conversations are prepared as they are opened, and a memory is built from sent mail (§12.8, §12.9). */
+export const CONSENT_VERSION = 2;
 
 const KINDS: { kind: Kind; label: string; hint: string; needsKey: boolean; needsModel: boolean }[] = [
   {
@@ -78,14 +78,12 @@ const KINDS: { kind: Kind; label: string; hint: string; needsKey: boolean; needs
 const kindInfo = (k: Kind) => KINDS.find((x) => x.kind === k)!;
 
 const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
-  { id: "summarize", label: "Summaries" },
-  { id: "instant_reply", label: "Suggested replies" },
-  { id: "compose", label: "Write with AI" },
+  { id: "brief", label: "Conversation briefs" },
+  { id: "write", label: "Write with AI" },
   { id: "rewrite", label: "Rewrite" },
-  { id: "extract_actions", label: "Extract actions" },
   { id: "nl_search", label: "Search with AI" },
   { id: "triage", label: "Auto-triage" },
-  { id: "voice_profile", label: "Writing style" },
+  { id: "learn", label: "Memory" },
   { id: "dictation", label: "Dictation" },
 ];
 
@@ -143,17 +141,21 @@ export function AiSection(_props: { me: MeView }) {
         {!consented ? (
           <div className="ak-settings__consent">
             <p>
-              AI features send only what each one needs, to the provider you pick: a thread for a summary,
-              your draft for a rewrite, headers and previews for auto-triage. With Ollama or another local
-              endpoint nothing leaves this computer. Akatsuki AI (Pro) uses zero-data-retention routing and
-              nothing is stored or used for training; dictation through Akatsuki goes to OpenAI, which may
-              keep audio up to 30 days for abuse monitoring. Each action shows where its data goes.
+              With AI on, Akatsuki prepares each conversation as you open it: a summary, what is asked of you
+              and three replies in your style. The conversation goes to the provider you pick; newsletters and
+              other automated mail are skipped. It also builds a memory of who you are, how you write and who
+              you write to from mail you sent. That memory is encrypted on your devices before it syncs, so
+              Akatsuki's servers cannot read it, and you can read, edit or erase it below. Your draft is sent
+              for a rewrite, headers and previews for auto-triage. With Ollama or another local endpoint
+              nothing leaves this computer. Akatsuki AI (Pro) uses zero-data-retention routing and nothing is
+              stored or used for training; dictation through Akatsuki goes to OpenAI, which may keep audio up
+              to 30 days for abuse monitoring. Each action shows where its data goes.
             </p>
             <Button
               variant="primary"
               onClick={() =>
                 void save({
-                  consent: { ...s.consent, grantedAt: Date.now(), version: CONSENT_VERSION },
+                  consent: { ...s.consent, grantedAt: Date.now(), version: CONSENT_VERSION, proactive: true },
                 }).then((ok) => ok && toast({ title: "AI features are on." }))
               }
             >
@@ -168,6 +170,18 @@ export function AiSection(_props: { me: MeView }) {
                 checked
                 onChange={() =>
                   void save({ consent: { autoTriage: false, syncVoiceProfile: s.consent.syncVoiceProfile } })
+                }
+              />
+            </Row>
+            <Row
+              label="Prepare conversations as I open them"
+              hint="A summary, what is asked of you and three replies, ready when you open a conversation. Each one you open is sent to your AI provider. Off: press Shift S to prepare one."
+            >
+              <Switch
+                label="Prepare conversations as I open them"
+                checked={(s.consent.version ?? 0) >= CONSENT_VERSION && s.consent.proactive !== false}
+                onChange={(proactive) =>
+                  void save({ consent: { ...s.consent, version: CONSENT_VERSION, proactive } })
                 }
               />
             </Row>
@@ -268,7 +282,7 @@ export function AiSection(_props: { me: MeView }) {
         </Section>
       )}
 
-      {consented && <VoiceSection onSync={(patch) => save(patch)} />}
+      {consented && <MemorySection ai={ai} />}
     </>
   );
 }
@@ -605,101 +619,5 @@ function RoutesTable({ onSave }: { onSave: (routes: Route[]) => void }) {
         })}
       </tbody>
     </table>
-  );
-}
-
-function VoiceSection({
-  onSync,
-}: {
-  onSync: (patch: { voiceProfile?: string | null; consent?: AiSettingsView["consent"] }) => Promise<boolean>;
-}) {
-  const ai = useAi();
-  const backend = useBackend();
-  const loader = useBodies();
-  const sent = backend.useThreadList({ labelKey: "sys:sent" });
-  const stream = useAiStream(ai);
-  const { toast } = useToast();
-  const s = ai.settings;
-  const [text, setText] = useState(() => s.voiceProfile ?? localVoice() ?? "");
-  const [building, setBuilding] = useState(false);
-  const out = stream.state.object as { profile?: string } | null;
-  useEffect(() => {
-    if (stream.state.status === "done" && out?.profile) setText(out.profile);
-  }, [stream.state.status, out?.profile]);
-  const sentIds = useMemo(() => sent.rows.slice(0, 10).map((r) => r._id), [sent.rows]);
-
-  const build = async () => {
-    setBuilding(true);
-    try {
-      const samples: string[] = [];
-      for (const id of sentIds) {
-        const t = await backend.fetchThread(id);
-        const mine = t && [...t.messages].reverse().find((x) => x.isOutbound && !x.isDraft);
-        if (!mine) continue;
-        const body =
-          loader.cache.peek(mine._id) ?? (await backend.worker.getMessage(mine._id).catch(() => undefined));
-        const v = visibleText(body, mine);
-        if (v.trim()) samples.push(v.slice(0, 4000));
-      }
-      if (samples.length === 0) return toast({ title: "No sent mail to learn from yet." });
-      const textVar = samples.map((x, i) => `Sample ${i + 1}:\n${x.trim()}`).join("\n\n");
-      await stream.start("voice_profile", { samples: textVar });
-    } catch (e) {
-      toast({ title: errorMessage(e), tone: "error" });
-    } finally {
-      setBuilding(false);
-    }
-  };
-  const save = async () => {
-    const v = text.trim().slice(0, 2048);
-    setLocalVoice(v || null);
-    if (s.consent.syncVoiceProfile) await onSync({ voiceProfile: v || null });
-    toast({ title: "Writing style saved." });
-  };
-  return (
-    <Section
-      title="Your writing style"
-      description="Used by suggested replies and Write with AI. Describes style only, never quotes your mail. Kept on this device unless you sync it."
-    >
-      <textarea
-        className="ak-textarea"
-        rows={4}
-        aria-label="Writing style"
-        value={text}
-        maxLength={2048}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="Short, friendly sentences. Signs off with “Best”."
-      />
-      <Row
-        label="Sync to my other devices"
-        hint="Stores this description (not your mail) in your Akatsuki account."
-      >
-        <Switch
-          label="Sync writing style"
-          checked={s.consent.syncVoiceProfile}
-          onChange={(syncVoiceProfile) =>
-            void onSync({
-              consent: { ...s.consent, syncVoiceProfile },
-              ...(!syncVoiceProfile && { voiceProfile: null }),
-              ...(syncVoiceProfile && text.trim() && { voiceProfile: text.trim().slice(0, 2048) }),
-            })
-          }
-        />
-      </Row>
-      <div className="ak-settings__actions">
-        <Button variant="primary" size="sm" onClick={() => void save()}>
-          Save
-        </Button>
-        <Button
-          size="sm"
-          loading={building || stream.state.status === "running"}
-          disabled={ai.status("voice_profile") !== "ready" || sentIds.length === 0}
-          onClick={() => void build()}
-        >
-          Learn from my sent mail
-        </Button>
-      </div>
-      <p className="ak-egress">{ai.egress("voice_profile") ?? ""}</p>
-    </Section>
   );
 }

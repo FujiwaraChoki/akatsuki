@@ -530,13 +530,19 @@ pub enum AiFeature {
     NlSearch,
     /// Build a voice profile from sent mail.
     VoiceProfile,
+    /// The automatic thread brief: summary, asks, deadlines and three replies.
+    Brief,
+    /// Write an email body with the user's context.
+    Write,
+    /// Update the user's memory from sent mail.
+    Learn,
     /// Speech to text.
     Dictation,
 }
 
 impl AiFeature {
     /// All features in contract order.
-    pub const ALL: [AiFeature; 9] = [
+    pub const ALL: [AiFeature; 12] = [
         AiFeature::Summarize,
         AiFeature::InstantReply,
         AiFeature::Compose,
@@ -545,6 +551,9 @@ impl AiFeature {
         AiFeature::Triage,
         AiFeature::NlSearch,
         AiFeature::VoiceProfile,
+        AiFeature::Brief,
+        AiFeature::Write,
+        AiFeature::Learn,
         AiFeature::Dictation,
     ];
 
@@ -559,6 +568,9 @@ impl AiFeature {
             AiFeature::Triage => "triage",
             AiFeature::NlSearch => "nl_search",
             AiFeature::VoiceProfile => "voice_profile",
+            AiFeature::Brief => "brief",
+            AiFeature::Write => "write",
+            AiFeature::Learn => "learn",
             AiFeature::Dictation => "dictation",
         }
     }

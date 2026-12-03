@@ -13,8 +13,9 @@ export interface KvStore<T> {
 const DB_NAME = "akatsuki";
 // 2: part 2 adds the device's compose store (§10.1 "the device's local compose store") and the AI output
 // cache (§16.2, keyed by feature, input hash, prompt version and model).
-const DB_VERSION = 2;
-export const STORES = ["bodies", "outbox", "drafts", "ai"] as const;
+// 3: thread briefs (§12.9), one per conversation.
+const DB_VERSION = 3;
+export const STORES = ["bodies", "outbox", "drafts", "ai", "briefs"] as const;
 export type StoreName = (typeof STORES)[number];
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -94,7 +95,20 @@ export const KEYS_DB_NAME = "akatsuki-keys";
  * Deletes the whole database (sign-out wipes bodies, the outbox, local drafts and the AI cache, §16.1) and the
  * BYO key database (D-285).
  */
+const wipeHooks = new Set<() => void>();
+/** In-memory state that must go with the databases on sign-out (device keys, briefs). */
+export function onLocalWipe(hook: () => void): void {
+  wipeHooks.add(hook);
+}
+
 export async function wipeLocalData(): Promise<void> {
+  for (const hook of wipeHooks) {
+    try {
+      hook();
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     localStorage.removeItem("ak:voice-profile");
   } catch {

@@ -4,6 +4,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
+import { resetBriefs } from "../src/ai/Brief.tsx";
+import { setKeyStore } from "../src/ai/keyStore.ts";
+import { resetDeviceIdentity } from "../src/ai/memory.ts";
 import { App } from "../src/app/App.tsx";
 import { createMockBackend } from "../src/backend/mock/index.tsx";
 import { setDraftStore } from "../src/compose/Composer.tsx";
@@ -46,6 +49,9 @@ const keyIn = (el: Element, k: string, init: KeyboardEventInit = {}) =>
   });
 
 beforeEach(() => {
+  resetDeviceIdentity();
+  resetBriefs();
+  setKeyStore(null);
   composer.reset();
   resetSendFlow();
   setDraftStore(memoryStore());
@@ -264,26 +270,146 @@ describe("settings", () => {
 });
 
 describe("AI", () => {
-  it("nothing runs before consent; then Akatsuki AI summarizes with its egress label", async () => {
-    const { user } = setup("/settings/ai");
+  const PROFILE = "11111111-1111-4111-8111-111111111111";
+  const aiOn = (backend: ReturnType<typeof setup>["backend"], consent: Record<string, unknown> = {}) =>
+    act(() => {
+      backend.store.extras.saveAi({
+        profiles: [
+          { profileId: PROFILE, label: "Akatsuki AI", kind: "akatsuki", models: {}, keyOnDevices: [] },
+        ],
+        routes: [{ feature: "default", profileId: PROFILE, enabled: true }],
+        consent: { grantedAt: 1, version: 2, autoTriage: false, syncVoiceProfile: false, ...consent },
+      });
+    });
+  /** Marks every conversation the way triage would. */
+  const triageAll = (backend: ReturnType<typeof setup>["backend"], category: string, needsReply: boolean) =>
+    act(() => {
+      for (const t of backend.store.threads.values()) {
+        t.row = { ...t.row, triage: { category, needsReply } as never };
+        // The newest message is someone else's, so there is something to answer.
+        const last = t.messages[t.messages.length - 1];
+        if (last) t.messages[t.messages.length - 1] = { ...last, isOutbound: false };
+      }
+      backend.store.emit();
+    });
+  const briefs = (backend: ReturnType<typeof setup>["backend"]) =>
+    backend.store.extras.aiRequests.filter((r) => r.feature === "brief");
+  const TLDR = "They want your review of the attached notes before Friday's meeting.";
+
+  it("nothing runs before consent; after it, opening a conversation prepares it and a reply fills the draft", async () => {
+    const { user, backend } = setup("/settings/ai");
     await user.click(await screen.findByRole("button", { name: "Turn on AI features" }));
     await user.click(await screen.findByRole("button", { name: "Use Akatsuki AI" }));
     await screen.findByText("Akatsuki AI added.");
+    expect(backend.store.extras.aiSettings?.consent).toMatchObject({ version: 2, proactive: true });
+    expect(briefs(backend)).toHaveLength(0);
     key("Escape");
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    triageAll(backend, "important", true);
+    key("Enter");
+    await screen.findByRole("article");
+    // No button: the brief is there by itself, with where the data went.
+    expect(await screen.findByText(TLDR, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByText("Asked of you")).toBeTruthy();
+    expect(screen.getByText(/Brief · Akatsuki · Not stored/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Prepare/ })).toBeNull();
+    // One request, carrying who the user is.
+    expect(briefs(backend)).toHaveLength(1);
+    expect(String(briefs(backend)[0]!.vars.context)).toMatch(/^Name: /);
+    expect(briefs(backend)[0]!.vars.replies).toBe("yes");
+    // 2 puts the second reply in the draft; nothing is sent.
+    await screen.findByRole("button", { name: /Need more time/ });
+    key("2");
+    const reply = await screen.findByRole("dialog", { name: "Reply" });
+    await waitFor(() =>
+      expect((within(reply).getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+        "Thanks. Could we push this to early next week? I need a bit more time.",
+      ),
+    );
+    expect(backend.store.extras.sends).toHaveLength(0);
+  });
+
+  it("a newsletter is not sent anywhere", async () => {
+    const { backend } = setup("/inbox");
+    aiOn(backend);
+    triageAll(backend, "newsletters", false);
     await screen.findByRole("listbox", { name: /Inbox conversations/ });
     key("Enter");
     await screen.findByRole("article");
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    expect(briefs(backend)).toHaveLength(0);
+    expect(screen.queryByText(TLDR)).toBeNull();
+  });
+
+  it("with automatic preparation off, Prepare (or Shift S) runs the same brief on request", async () => {
+    const { backend } = setup("/inbox");
+    aiOn(backend, { proactive: false });
+    triageAll(backend, "important", true);
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    await screen.findByRole("article");
+    expect(await screen.findByRole("button", { name: /Prepare/ })).toBeTruthy();
     expect(
       (await screen.findAllByText("Sent to Akatsuki for processing, not stored")).length,
     ).toBeGreaterThan(0);
+    await act(() => new Promise((r) => setTimeout(r, 300)));
+    expect(briefs(backend)).toHaveLength(0);
     key("S", { shiftKey: true });
-    expect(
-      await screen.findByText(
-        "They want your review of the attached notes before Friday's meeting.",
-        {},
-        { timeout: 4000 },
+    expect(await screen.findByText(TLDR, {}, { timeout: 4000 })).toBeTruthy();
+    expect(briefs(backend)).toHaveLength(1);
+  });
+
+  it("someone who consented before is asked once, in place, before conversations are prepared", async () => {
+    const { user, backend } = setup("/inbox");
+    aiOn(backend, { version: 1 });
+    triageAll(backend, "important", true);
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    await screen.findByRole("article");
+    await screen.findByText(/Akatsuki can prepare each conversation as you open it/);
+    expect(briefs(backend)).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Turn on" }));
+    expect(await screen.findByText(TLDR, {}, { timeout: 4000 })).toBeTruthy();
+    expect(backend.store.extras.aiSettings?.consent).toMatchObject({ version: 2, proactive: true });
+  });
+
+  it("memory: what Akatsuki remembers is editable, leaves the device only encrypted, and can be forgotten", async () => {
+    const { user, backend } = setup("/settings/ai");
+    aiOn(backend);
+    const about = (await screen.findByLabelText("About you")) as HTMLTextAreaElement;
+    // In the background it has already learned from the sent mail (once), from samples of the user's own text.
+    await waitFor(() => expect(about.value).toBe("Works with a small team; writes in English."), {
+      timeout: 4000,
+    });
+    const learned = backend.store.extras.aiRequests.filter((r) => r.feature === "learn");
+    expect(learned).toHaveLength(1);
+    expect(String(learned[0]!.vars.evidence)).toMatch(/^Sample 1\nTo: /);
+    await user.clear(about);
+    await user.type(about, "Runs operations at a design studio.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Memory saved.");
+    const x = backend.store.extras;
+    await waitFor(() => expect(x.vaultMemory).not.toBeNull());
+    // The server holds a public key, a wrapped key and ciphertext: no word of the memory.
+    const server = JSON.stringify([x.vaultMemory, x.vaultDevices]);
+    expect(server).not.toContain("operations");
+    expect(server).not.toContain("design studio");
+    expect(x.vaultDevices).toHaveLength(1);
+    expect(x.vaultDevices[0]!.wrappedKey).toBeTruthy();
+    // It reads back through the key on this device.
+    await waitFor(() =>
+      expect((screen.getByLabelText("About you") as HTMLTextAreaElement).value).toBe(
+        "Runs operations at a design studio.",
       ),
-    ).toBeTruthy();
+    );
+    await user.click(screen.getByRole("button", { name: "Show recovery code" }));
+    expect(screen.getByTestId("recovery-code").textContent).toMatch(/^([0-9A-Z]{5}-){10}[0-9A-Z]{5}$/);
+    await user.click(screen.getByRole("button", { name: "Forget everything" }));
+    await user.click(screen.getByRole("button", { name: "Forget on every device" }));
+    await screen.findByText("Akatsuki forgot everything about you.");
+    expect(x.vaultMemory).toBeNull();
+    expect(x.vaultDevices).toHaveLength(0);
+    await waitFor(() => expect((screen.getByLabelText("About you") as HTMLTextAreaElement).value).toBe(""));
   });
 
   it("without consent the thread says nothing about AI until asked, then offers the settings link", async () => {

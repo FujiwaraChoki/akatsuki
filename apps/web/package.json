@@ -21,6 +21,7 @@
     "@akatsuki/shortcuts": "workspace:*",
     "@akatsuki/tokens": "workspace:*",
     "@akatsuki/ui": "workspace:*",
+    "@akatsuki/vault": "workspace:*",
     "@akatsuki/wire": "workspace:*",
     "@convex-dev/better-auth": "0.12.5",
     "ai": "7.0.145",

@@ -1,0 +1,10 @@
+{
+  "id": "learn",
+  "version": 1,
+  "tier": "default",
+  "mode": "object",
+  "stream": false,
+  "maxInputChars": 80000,
+  "maxOutputTokens": 4000,
+  "effort": "medium"
+}

@@ -55,6 +55,7 @@ import type * as snippets from "../snippets.js";
 import type * as splits from "../splits.js";
 import type * as sync from "../sync.js";
 import type * as timers from "../timers.js";
+import type * as vault from "../vault.js";
 import type * as worker from "../worker.js";
 
 import type {
@@ -111,6 +112,7 @@ declare const fullApi: ApiFromModules<{
   splits: typeof splits;
   sync: typeof sync;
   timers: typeof timers;
+  vault: typeof vault;
   worker: typeof worker;
 }>;
 

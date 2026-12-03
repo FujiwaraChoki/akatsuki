@@ -27,10 +27,10 @@ import {
 } from "react";
 import { dictationSupported, useDictation } from "../ai/dictation.ts";
 import { EgressNote } from "../ai/Egress.tsx";
+import { correspondentsFor, otherAddresses, useMemory } from "../ai/memory.ts";
 import { loadAi } from "../ai/module.ts";
 import { ensureBodies, threadForAi, visibleText } from "../ai/thread.ts";
 import { type UseAi, useAi, useAiStream } from "../ai/useAi.ts";
-import { voiceFor } from "../ai/voice.ts";
 import { useBackend, useBodies } from "../backend/context.tsx";
 import type { IdentityView, MailAccountView, MessageMeta, MeView } from "../backend/types.ts";
 import { IconChevronDown, IconClose, IconDots, IconPaperclip } from "../components/Icons.tsx";
@@ -106,6 +106,8 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
   const m = backend.useMutations();
   const { toast, dismiss } = useToast();
   const ai = useAi();
+  // What Akatsuki remembers about the user and the recipients goes into every draft it writes (§12.8).
+  const mem = useMemory(ai);
   const state = useComposer();
   const prefs = me.profile.prefs;
   const tz = me.profile.timezone;
@@ -142,6 +144,9 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const aiInputRef = useRef<HTMLInputElement>(null);
   const stream = useAiStream(ai);
+  const recipients = otherAddresses([...d.to, ...d.cc], mem.person.addresses);
+  const known = backend.useCorrespondents(recipients.length > 0 ? recipients.map((r) => r.email) : null);
+  const voice = mem.memory?.voice || ai.settings.voiceProfile || null;
   const aiTarget = useRef<{ kind: "write" | "rewrite"; start: number; end: number; before: string } | null>(
     null,
   );
@@ -461,15 +466,16 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     const detail = d.threadId ? await backend.fetchThread(d.threadId as never) : null;
     if (detail) await ensureBodies(loader, detail);
     const mod = ai.ai ?? (await loadAi());
-    const vars = mod.composeVars({
+    const vars = mod.writeVars({
       instruction: text,
-      userName: me.name ?? me.email,
       thread: detail ? threadForAi(detail, loader, tz) : null,
       draft: d.body.trim() ? d.body : null,
-      voice: voiceFor(ai.settings),
+      person: mem.person.name ? mem.person : { ...mem.person, name: me.name ?? me.email },
+      memory: mem.memory,
+      correspondents: correspondentsFor(recipients, known),
     });
     aiTarget.current = { kind: "write", start: 0, end: d.body.length, before: d.body };
-    void stream.start("compose", vars);
+    void stream.start("write", vars);
   };
   const runRewrite = (style: "shorter" | "friendlier" | "formal" | "fix") => {
     const el = bodyRef.current;
@@ -479,7 +485,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     const text = d.body.slice(start, end);
     if (!text.trim()) return;
     aiTarget.current = { kind: "rewrite", start, end, before: d.body };
-    void stream.start("rewrite", { text, style, voice: voiceFor(ai.settings) });
+    void stream.start("rewrite", { text, style, voice });
   };
   // From the palette: the body is what the rewrite changes, so it has the keyboard afterwards.
   const rewriteFromCommand = (style: "shorter" | "friendlier" | "formal" | "fix") => {
@@ -817,13 +823,13 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
                 size="sm"
                 variant="secondary"
                 onClick={() => void runWrite()}
-                disabled={ai.status("compose") !== "ready"}
+                disabled={ai.status("write") !== "ready"}
               >
                 Write
               </Button>
             )}
           </div>
-          <EgressNote ai={ai} feature="compose" />
+          <EgressNote ai={ai} feature="write" />
         </div>
       )}
 

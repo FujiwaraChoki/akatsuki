@@ -10,8 +10,9 @@ Part 1: sign-in, onboarding, the mail shell, lists, threads, search, keyboard, p
 undo. Part 2 plugs into `src/app/extensions.ts` (registered by `src/features/index.ts`): compose with autosave,
 undo-send and send later, attachments, snippets, contacts, identities and signatures; reminders and follow-ups;
 sender actions (unsubscribe, block); settings (accounts, identities, mail, appearance, shortcuts, notifications,
-split inbox, rules, snippets, senders, AI, billing, devices and sessions, your data); AI (summaries, suggested
-replies, write in my voice, rewrite, extract actions, search with AI, dictation, triage labels).
+split inbox, rules, snippets, senders, AI, billing, devices and sessions, your data); AI (each conversation prepared as it
+opens: summary, asks, deadlines and three replies that fill the draft; an end-to-end encrypted memory of who the
+user is and how they write; write and rewrite with that context; search with AI, dictation, triage labels).
 
 ## Run it
 

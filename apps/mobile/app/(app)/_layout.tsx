@@ -10,6 +10,7 @@ import { Button, Spinner, Txt } from "../../src/components/ui";
 import { authClient } from "../../src/lib/auth";
 import { convex } from "../../src/lib/clients";
 import { appVersion, deviceName, getDeviceId } from "../../src/lib/device";
+import { MemoryProvider } from "../../src/lib/memory";
 import {
   addResponseListener,
   installNotificationHandler,
@@ -131,10 +132,13 @@ function Shell() {
   return (
     <ThemeProvider pref={mail.prefs?.theme}>
       <KeyboardProvider keymap={mail.prefs?.keymap ?? "superhuman"}>
-        <SessionEffects />
-        <GlobalKeys />
-        <FailureWatcher />
-        <ShellStack />
+        {/* What Akatsuki remembers about the user (§12.8): one decrypted copy for every screen. */}
+        <MemoryProvider>
+          <SessionEffects />
+          <GlobalKeys />
+          <FailureWatcher />
+          <ShellStack />
+        </MemoryProvider>
       </KeyboardProvider>
     </ThemeProvider>
   );
@@ -148,6 +152,7 @@ function ShellStack() {
       <Stack.Screen name="thread/[threadId]" />
       <Stack.Screen name="reminders" />
       <Stack.Screen name="settings/ai" />
+      <Stack.Screen name="settings/memory" />
       <Stack.Screen name="settings/shortcuts" />
       <Stack.Screen name="settings/labels" />
       <Stack.Screen name="settings/snippets" />

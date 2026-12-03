@@ -3,6 +3,7 @@
 // Same semantics as the contract (§4.2, §7.2, §8, §10): CAS on draft versions, a `cancelled` tombstone when
 // Undo beats `/v1/send`, `too_late` once a send is due. Every value is invented.
 import { SYS, type ThreadAction } from "@akatsuki/mail-model";
+import type { VaultBackend, VaultStateView } from "@akatsuki/vault/sync";
 import type {
   AaspEvent,
   AdoptResponse,
@@ -102,6 +103,18 @@ export class MockExtras {
   devices: DeviceView[] = [];
   sessions: SessionInfo[] = [];
   aiSettings: AiSettingsView | null = null;
+  /** The memory vault (convex/vault.ts): public keys, wrapped keys and one opaque blob. */
+  vaultDevices: {
+    deviceId: string;
+    name: string;
+    publicKey: string;
+    keyId?: string;
+    wrappedKey?: string;
+    createdAt: number;
+  }[] = [];
+  vaultMemory: { keyId: string; blob: string; rev: number; updatedAt: number } | null = null;
+  /** Every feature request the canned apps/api saw (tests assert on what left the device). */
+  aiRequests: { feature: string; vars: Record<string, unknown> }[] = [];
   billing: BillingInfo;
   plan: MockPlan;
   blocked = new Set<string>();
@@ -511,6 +524,90 @@ export class MockExtras {
     this.emit();
   }
 
+  // ───────────── vault (same rules as convex/vault.ts) ─────────────
+
+  private vaultKeyId(): string | null {
+    if (this.vaultMemory) return this.vaultMemory.keyId;
+    return this.vaultDevices.find((d) => d.wrappedKey && d.keyId)?.keyId ?? null;
+  }
+
+  vaultState(deviceId: string): VaultStateView {
+    const keyId = this.vaultKeyId();
+    return {
+      keyId,
+      devices: this.vaultDevices.map((d) => {
+        const approved = !!d.wrappedKey && keyId !== null && d.keyId === keyId;
+        return {
+          deviceId: d.deviceId,
+          name: d.name,
+          publicKey: d.publicKey,
+          approved,
+          ...(approved && d.deviceId === deviceId ? { wrappedKey: d.wrappedKey } : {}),
+          createdAt: d.createdAt,
+        };
+      }),
+      memory: this.vaultMemory
+        ? { blob: this.vaultMemory.blob, rev: this.vaultMemory.rev, updatedAt: this.vaultMemory.updatedAt }
+        : null,
+    };
+  }
+
+  vaultEnroll(a: Parameters<VaultBackend["enroll"]>[0]) {
+    const current = this.vaultKeyId();
+    if (a.wrappedKey !== undefined) {
+      if (a.reset) {
+        this.vaultMemory = null;
+        this.vaultDevices = this.vaultDevices.map((d) =>
+          d.deviceId === a.deviceId ? d : { ...d, keyId: undefined, wrappedKey: undefined },
+        );
+      } else if (current !== null && current !== a.keyId) throw err("version_conflict");
+    }
+    const existing = this.vaultDevices.find((d) => d.deviceId === a.deviceId);
+    const holds = a.wrappedKey !== undefined ? { keyId: a.keyId, wrappedKey: a.wrappedKey } : null;
+    if (existing) {
+      const same = existing.publicKey === a.publicKey;
+      Object.assign(existing, { name: a.name, publicKey: a.publicKey });
+      if (holds) Object.assign(existing, holds);
+      else if (!same) Object.assign(existing, { keyId: undefined, wrappedKey: undefined });
+    } else
+      this.vaultDevices.push({
+        deviceId: a.deviceId,
+        name: a.name,
+        publicKey: a.publicKey,
+        createdAt: this.store.now(),
+        ...(holds ?? {}),
+      });
+    this.emit();
+  }
+
+  vaultApprove(a: Parameters<VaultBackend["approve"]>[0]) {
+    const current = this.vaultKeyId();
+    const from = this.vaultDevices.find((d) => d.deviceId === a.fromDeviceId);
+    if (!from?.wrappedKey || from.keyId !== current || a.keyId !== current) throw err("invalid_action");
+    const target = this.vaultDevices.find((d) => d.deviceId === a.deviceId);
+    if (!target) throw err("not_found");
+    if (target.publicKey !== a.publicKey) throw err("version_conflict");
+    Object.assign(target, { keyId: a.keyId, wrappedKey: a.wrappedKey });
+    this.emit();
+  }
+
+  vaultSaveMemory(a: Parameters<VaultBackend["saveMemory"]>[0]) {
+    const current = this.vaultKeyId();
+    const me = this.vaultDevices.find((d) => d.deviceId === a.deviceId);
+    if (!me?.wrappedKey || me.keyId !== current || a.keyId !== current) throw err("invalid_action");
+    const rev = this.vaultMemory?.rev ?? 0;
+    if (a.baseRev !== rev) return { ok: false, rev };
+    this.vaultMemory = { keyId: a.keyId, blob: a.blob, rev: rev + 1, updatedAt: this.store.now() };
+    this.emit();
+    return { ok: true, rev: rev + 1 };
+  }
+
+  vaultForget() {
+    this.vaultMemory = null;
+    this.vaultDevices = [];
+    this.emit();
+  }
+
   // ───────────── apps/api (canned) ─────────────
 
   api(): ApiService {
@@ -555,6 +652,7 @@ export class MockExtras {
         ? "anthropic/claude-haiku-5.5"
         : "anthropic/claude-sonnet-5.5";
     if (!this.billing.entitlement.managedAi) throw err("not_entitled");
+    this.aiRequests.push({ feature, vars });
     yield { event: "meta", data: { feature, model, promptVersion: 1 } };
     const usage = { inputTokens: 420, outputTokens: 80 };
     const text = (s: string) => s;
@@ -577,7 +675,7 @@ export class MockExtras {
 }
 
 function cannedText(feature: StreamedAiFeature, vars: Record<string, unknown>): string | null {
-  if (feature === "compose") {
+  if (feature === "compose" || feature === "write") {
     const instruction = String(vars.instruction ?? "").toLowerCase();
     if (instruction.includes("decline"))
       return "Thanks for thinking of me. I can't take this on right now, but I'd be glad to help next quarter.";
@@ -645,6 +743,34 @@ function cannedObject(feature: StreamedAiFeature, vars: Record<string, unknown>)
     }
     case "triage":
       return { items: [] };
+    case "brief":
+      return {
+        tldr: "They want your review of the attached notes before Friday's meeting.",
+        points: ["The draft agenda is ready.", "Meeting moved to 10:00."],
+        asks: ["Review the notes and reply with comments."],
+        deadlines: [{ text: "Comments before the meeting", due: "Friday" }],
+        replies:
+          vars.replies === "yes"
+            ? [
+                { label: "Sounds good", body: "Sounds good, thanks. I'll take a look before Friday." },
+                {
+                  label: "Need more time",
+                  body: "Thanks. Could we push this to early next week? I need a bit more time.",
+                },
+                {
+                  label: "Call?",
+                  body: "Happy to discuss. Do you have 15 minutes tomorrow for a quick call?",
+                },
+              ]
+            : [],
+      };
+    case "learn":
+      return {
+        about: "Works with a small team; writes in English.",
+        voice: "Short, warm sentences. Greets by first name. Signs off with 'Best'.",
+        people: [],
+        facts: [],
+      };
     case "voice_profile":
       return { profile: "Short, warm sentences. Greets by first name. Signs off with 'Best'." };
   }

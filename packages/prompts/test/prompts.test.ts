@@ -42,6 +42,9 @@ describe("prompt pack files", () => {
       triage: "fast",
       nl_search: "fast",
       voice_profile: "default",
+      brief: "fast",
+      write: "default",
+      learn: "default",
     });
     expect(getFeature("compose").meta.mode).toBe("text");
     expect(getFeature("rewrite").meta.mode).toBe("text");

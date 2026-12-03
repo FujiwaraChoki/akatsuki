@@ -607,6 +607,8 @@ pub struct AiConsent {
     pub auto_triage: bool,
     /// Sync the voice profile to Convex.
     pub sync_voice_profile: bool,
+    /// Prepare conversations as they open (web and mobile; kept so a desktop save does not drop it).
+    pub proactive: Option<bool>,
 }
 
 /// `AiSettingsView`: `aiSettings` minus `userId`. The same model as

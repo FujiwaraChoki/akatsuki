@@ -33,6 +33,7 @@ const vConsentIn = v.object({
   version: v.optional(v.number()),
   autoTriage: v.boolean(),
   syncVoiceProfile: v.boolean(),
+  proactive: v.optional(v.boolean()),
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

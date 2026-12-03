@@ -736,8 +736,34 @@ export default defineSchema({
       version: v.optional(v.number()),                        // consent text version shown
       autoTriage: v.boolean(),
       syncVoiceProfile: v.boolean(),
+      proactive: v.optional(v.boolean()), // prepare conversations as they open (consent version ≥ 2)
     }),
     voiceProfile: v.optional(v.string()),                     // ≤ 2048 chars; only if consent.syncVoiceProfile
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  // ───────────── memory vault (§12.8): ciphertext only ─────────────
+  // What Akatsuki remembers about the user, encrypted on their devices with a key this deployment never sees.
+  // Each device has a hybrid post-quantum key pair (ML-KEM-768 + X25519); the vault key is wrapped once per
+  // approved device.
+  vaultDevices: defineTable({
+    userId: v.string(),
+    deviceId: v.string(),
+    name: v.string(),
+    publicKey: v.string(), // base64, packages/vault `DeviceKeys.publicKey`
+    keyId: v.optional(v.string()), // the vault key generation `wrappedKey` belongs to
+    wrappedKey: v.optional(v.string()), // base64; absent while the device waits for approval
+    createdAt: v.number(),
+    approvedAt: v.optional(v.number()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_device", ["userId", "deviceId"]),
+
+  vaultMemory: defineTable({
+    userId: v.string(),
+    keyId: v.string(),
+    blob: v.string(), // base64 XChaCha20-Poly1305 ciphertext of the Memory JSON
+    rev: v.number(),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]),
 
@@ -1992,7 +2018,12 @@ The parser resolves dates with an explicit `{ nowAt, timezone }`, because Convex
 | `triage` | fast | `{ items: TriageInput-as-text (≤ 25) }` (headers and snippet only) | `{ items: { key: string, category: TriageCategory, needsReply: boolean }[] }` | object | **Convex** `threads.triage` (enum and boolean only) |
 | `nl_search` | fast | `{ query, today, timezone, labels: string, splits: string }` | `{ query: string, explanation: string }` | object | none |
 | `voice_profile` | default | `{ samples }` (≤ 10 of the user's own sent bodies, desktop or web only) | `{ profile: string }` (≤ 2,048 chars; style only; quoting is forbidden) | object | device; Convex `aiSettings.voiceProfile` only with `consent.syncVoiceProfile` |
+| `brief` | fast | `{ context, transcript, today, replies: "yes"\|"no" }` | `{ tldr: string, points: string[] (≤ 4), asks: string[], deadlines: { text, due: string \| null }[], replies: { label, body }[] (3, or none when `replies` is "no") }` | object, streamed partials | device (`BriefStore`, one per thread state) |
+| `write` | default | `{ context, instruction, transcript: string \| null, draft: string \| null }` | text (email body) | text, streamed | device (draft) |
+| `learn` | default | `{ userName, today, memory: string \| null, evidence }` (≤ 12 of the user's own sent messages with their recipients) | `{ about, voice, people: { email, note }[], facts: string[] }`: the whole updated memory | object | device, and Convex `vaultMemory` as ciphertext (§12.8) |
 | `dictation` | transcription | audio | `{ text }` | — | none |
+
+Web and mobile use `brief`, `write`, `rewrite`, `learn`, `triage`, `nl_search` and `dictation` (D-140). `summarize`, `instant_reply`, `extract_actions`, `compose` and `voice_profile` remain in the pack for the desktop app until it moves to §12.8 and §12.9.
 
 The prompt pack has no heavy-tier feature in v1. A feature moves to `heavy` only with an eval that shows a gain, and the move is a one-line change in `routing.json`.
 
@@ -2017,7 +2048,7 @@ A device without the key shows "Key not set on this device", and `keyOnDevices` 
 |---|---|
 | `device` | `ollama` without a `baseUrl` (its default is `127.0.0.1`), or `ollama` / `openai_compatible` with a loopback `baseUrl` (`localhost`, 127.0.0.0/8, `::1`). UI text: "Stays on this device" |
 | `network` | `ollama` / `openai_compatible` with an RFC 1918 or `.local` `baseUrl`. UI text: "Stays on your local network (<host>)" |
-| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
+| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "the conversation you open and what Akatsuki remembers about you" (brief), "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you" (write), "samples of your sent mail and what Akatsuki remembers about you" (learn), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
 | `akatsuki` | The managed provider, every feature except dictation. UI text: "Sent to Akatsuki for processing, not stored" |
 | `akatsuki_openai` | Managed dictation (12.7 rule 4, D-128). UI text: "Sent to OpenAI through Akatsuki; may be kept up to 30 days for abuse monitoring" |
 
@@ -2132,14 +2163,69 @@ The BYO path in `packages/ai` (`runFeature(feature, vars, settings) → AsyncIte
 
 ### 12.7 Privacy guarantees (enforced in code; listed in `docs/PRIVACY.md`)
 
-1. No AI runs without `consent.grantedAt`. The consent text names the provider and what leaves the device.
-2. Only what the feature needs is sent: one thread, or up to 25 header-and-snippet items for triage. Triage never sends bodies.
+1. No AI runs without `consent.grantedAt`. The consent text names the provider and what leaves the device. A conversation is prepared without a click (§12.9) only when `consent.version ≥ 2` (the text that says so) and `consent.proactive` is not `false`.
+2. Only what the feature needs is sent: one thread, or up to 25 header-and-snippet items for triage. Triage never sends bodies. `brief` and `write` add the `<about_user>` context (§12.8): identity, the learned `about` and `voice`, the notes on the people of that one conversation, and the facts; never notes on anyone else.
 3. apps/api never persists or logs request or response content. It keeps only usage counts.
 4. Managed text requests use OpenRouter with `zdr: true` and `data_collection: "deny"`. Data is never used for training and serves user-facing features only (Google API Services User Data Policy, Limited Use; Microsoft equivalents).
    Managed dictation is not covered by rule 4's retention guarantee (D-128): apps/api sends the audio to the OpenAI transcription API with the managed `OPENAI_API_KEY`, under OpenAI's standard API data policy (no training on API data; inputs may be retained for abuse monitoring). Zero data retention for the OpenAI organisation is not confirmed, and no code checks it. User-facing copy must say so until the owner records a ZDR confirmation in DECISIONS (and, with it, a startup assertion) or moves managed transcription to a ZDR route.
-5. AI outputs stay on the device. The exceptions are the triage enum and boolean, and the voice profile when the user has opted in to syncing it.
+5. AI outputs stay on the device. The exceptions are the triage enum and boolean, the voice profile when the user has opted in to syncing it (desktop, legacy), and the memory, which Convex holds only as ciphertext it has no key for (§12.8).
 6. With Ollama or a local endpoint nothing leaves the machine, triage and dictation included. An endpoint on the local network (RFC 1918 or `.local`) keeps data on that network, and its egress label says so.
 7. BYO keys exist only on the device the user typed them into.
+8. The memory's vault key and every device's private key exist only on the user's devices. Convex stores public keys, per-device wrapped keys and one ciphertext; apps/api and the worker never see the memory except as the `context` var of a request passing through (rule 3).
+
+### 12.8 Memory and context (D-141, D-142)
+
+Akatsuki keeps one small document about the person, `Memory` (`packages/ai/src/memory.ts`):
+
+```ts
+interface Memory {
+  v: 1;
+  about: string;                              // ≤ 1,200 chars: role, organization, languages, standing preferences
+  voice: string;                              // ≤ 2,000 chars: how they write (style only, never quotes)
+  people: { email: string; note: string }[];  // ≤ 60; note ≤ 160 chars: who this is to the user, how they address them
+  facts: string[];                            // ≤ 40; each ≤ 160 chars
+  learnedAt: number;                          // ms; set by the client, never by the model
+  seenUntil: number;                          // ms; date of the newest sent message `learn` has read
+}
+```
+
+**Building it.** The `learn` feature runs on a client (web or mobile), through the user's route like any feature. Input: the current memory as text and up to 12 of the user's own sent messages newer than `seenUntil` (each cut to 3,000 chars, quoted history stripped, with its recipients). Output: the whole updated memory, clamped by `normalizeMemory` (limits above, lower-case addresses, duplicates dropped). `shouldLearn`: the first time there is sent mail, then at most once per 24 h and only when there is newer sent mail. The prompt forbids recording secrets and special-category data. The user reads and edits every field in Settings and can delete it all (`vault.forget`).
+
+**Using it.** `renderContext({ person, memory, correspondents })` produces the `{{context}}` var of `brief` and `write` (≤ 8,000 chars, cut from the end): `Name`, `Addresses` (accounts and send-as identities, so the model knows which messages are the user's), `About`, `Writing style`, `People in this conversation` (only the participants: their memory note, a VIP mark from `senderPrefs`, and sent/received counts from `contacts`, read with `vault.correspondents`, ≤ 12), `Things to remember`. The block sits in `<about_user>` and both prompts treat it as data that the thread overrides. `rewrite` receives `memory.voice` as its `voice` var.
+
+**Syncing it: the vault (`packages/vault`, `convex/vault.ts`).** The memory syncs between the user's devices as ciphertext.
+
+| Piece | Construction |
+|---|---|
+| Vault key | 32 random bytes, one per account generation. `keyId` = first 8 bytes of `SHA-256("akatsuki-vault/key-id/v1" ‖ key)`, hex |
+| Memory blob | `0x01 ‖ nonce(24) ‖ XChaCha20-Poly1305(key, nonce, aad = "akatsuki-vault/memory/v1\|" + keyId, JSON)`, base64, in `vaultMemory.blob` |
+| Device key pair | X-Wing: ML-KEM-768 (FIPS 203) + X25519 (`ml_kem768_x25519`, @noble/post-quantum). Public key 1,216 bytes in `vaultDevices.publicKey`; the 32-byte private seed in the device's secure storage (web: IndexedDB under a non-extractable WebCrypto key; mobile: SecureStore) |
+| Wrapped key | `0x01 ‖ KEM ciphertext(1,120) ‖ nonce(24) ‖ XChaCha20-Poly1305(HKDF-SHA256(sharedSecret, info = "akatsuki-vault/wrap/v1"), nonce, aad = recipient public key, vaultKey)`, base64, in `vaultDevices.wrappedKey` |
+| Fingerprint | first 40 bits of `SHA-256(publicKey)` as `XXXX-XXXX` (Crockford base32); shown on both devices at approval |
+| Recovery code | the vault key plus 2 checksum bytes, Crockford base32 in 11 groups of 5; shown only on a device that holds the key |
+
+Symmetric 256-bit keys keep 128-bit strength against Grover's algorithm; the hybrid KEM protects the wrapped keys against "harvest now, decrypt later" and against a break of either primitive alone.
+
+Device flow (`packages/vault/src/sync.ts`; `vault.state` is the one query):
+
+1. **First device**: when `learn` first has something to save and `state.keyId` is null, the device generates the vault key, wraps it for itself and calls `vault.enroll({ keyId, wrappedKey })`.
+2. **Another device**: it calls `vault.enroll({ publicKey })` and waits. A device that holds the key lists it with its fingerprint; the user compares the code on both and approves, and that device calls `vault.approve` with the key wrapped for the new public key. `approve` refuses when the target's public key is no longer the one the approver wrapped for. Alternatively the user types the recovery code on the new device, which enrolls with the same `keyId`.
+3. **Saving**: `vault.saveMemory({ keyId, blob, baseRev })` succeeds only from a device whose row holds the current key and only when `baseRev` equals the stored `rev`; a stale writer reloads and saves again.
+4. **Losing a device key** (sign-out deletes it): the device enrolls with a new public key, which clears its wrapped key; it waits for approval again.
+5. **Starting over**: `vault.enroll({ reset: true, … })` installs a new key, deletes the old blob and clears every other device's wrapped key. `vault.forget` deletes the blob and every row. Account deletion deletes both tables.
+
+The server cannot verify a wrapped key or a blob; a wrong one fails to open on the device. A server that swapped a waiting device's public key would be caught by the fingerprint comparison. Not protected: the plaintext memory on an unlocked device, and the `context` var in transit to the model the user chose (TLS; managed requests under rule 3 and rule 4).
+
+### 12.9 The thread brief (D-140)
+
+Opening a conversation is the request. `briefPlan` (`packages/ai/src/brief.ts`) decides from the consent, the message count, whether the newest message is the user's, the visible text length and the triage result:
+
+- no run without proactive consent (§12.7 rule 1), for machine mail (triage category `newsletters`, `promotions`, `notifications`, `receipts` or `updates` with `needsReply` false), or for a short exchange the user already answered;
+- otherwise one `brief` request; replies are requested unless the newest message is the user's.
+
+`BriefStore` runs at most one request per thread state (`briefStamp` = prompt version, message count, newest message id, replies flag), shares the streaming result between every surface showing the thread, and keeps finished briefs in device storage (web: IndexedDB; mobile: SQLite), so reopening a thread costs nothing until a new message arrives. A newer stamp cancels the older run.
+
+UI contract (web and mobile): the `tldr` streams in under the subject, then what is asked of the user and deadlines, then up to four points; three reply suggestions sit by the reply action. **Choosing a suggestion fills the draft with its body; it never sends.** Each brief shows its egress label. An automatic run never raises a toast: an error is one quiet line with Retry. With proactive preparation off, one action ("Prepare", `ai.summarize` / `ai.instantReply` keys) runs the same request on demand. `brief` is on the `fast` tier: at list prices a brief costs about a twentieth of a `default`-tier request, which keeps automatic preparation inside the managed budget (§13).
 
 ---
 

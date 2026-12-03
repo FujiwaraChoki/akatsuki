@@ -44,7 +44,7 @@ fn settings(kind: AiProviderKind, base_url: &str, model: Option<&str>) -> AiSett
             key_on_devices: vec!["dev1".into()],
         }],
         routes: vec![AiRoute { feature: AiRouteFeature::DEFAULT, profile_id: "p1".into(), model: None, enabled: true }],
-        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false },
+        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
         ..Default::default()
     }
 }

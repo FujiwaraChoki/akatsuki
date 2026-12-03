@@ -57,6 +57,8 @@ describe("schema", () => {
         "readReceipts",
         "aiSettings",
         "aiUsage",
+        "vaultDevices",
+        "vaultMemory",
         "billing",
         "authRateLimits",
         "authHandoffs",

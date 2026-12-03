@@ -131,7 +131,6 @@ export function useAiEnv() {
     loaded: view !== undefined,
     managedAi,
     userName,
-    voice: settings.voiceProfile ?? null,
     quickStatus,
     check,
     egress,
@@ -144,11 +143,11 @@ export function useAiEnv() {
 export type AiEnv = ReturnType<typeof useAiEnv>;
 
 /**
- * Runs a text feature (compose, rewrite) and calls `onText` with the text so far on every delta. Resolves to the
+ * Runs a text feature (write, rewrite) and calls `onText` with the text so far on every delta. Resolves to the
  * final text; an `error` event or a provider failure rejects with `AiFeatureError`.
  */
 export async function streamTextFeature(
-  feature: "compose" | "rewrite",
+  feature: "write" | "rewrite",
   vars: Record<string, unknown>,
   ctx: FeatureContext,
   onText: (text: string) => void,

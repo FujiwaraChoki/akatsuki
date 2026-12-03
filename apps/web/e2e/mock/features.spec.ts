@@ -135,7 +135,9 @@ test("settings: read receipts need the warning, the keymap switches, splits can 
   await expect(page.getByRole("tab", { name: /Receipts/ })).toBeVisible();
 });
 
-test("AI: consent, Akatsuki AI, then a summary with its egress label", async ({ page }) => {
+test("AI: consent, Akatsuki AI, then a conversation is prepared and a suggestion fills the reply", async ({
+  page,
+}) => {
   await onboard(page);
   await page.goto("/settings/ai");
   await page.getByRole("button", { name: "Turn on AI features" }).click();
@@ -146,14 +148,15 @@ test("AI: consent, Akatsuki AI, then a summary with its egress label", async ({ 
   );
   await page.keyboard.press("Escape");
   await expect(page).toHaveURL(/\/inbox$/);
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("article")).toBeVisible();
-  await expect(page.getByText("Sent to Akatsuki for processing, not stored").first()).toBeVisible();
-  await page.keyboard.press("Shift+S");
+  // A conversation whose newest message is someone else's: the brief appears without a key press.
+  await page
+    .getByRole("option", { name: /Jun Tanaka/ })
+    .first()
+    .click();
+  await expect(page.getByRole("article").first()).toBeVisible();
   await expect(
     page.getByText("They want your review of the attached notes before Friday's meeting."),
   ).toBeVisible();
-  await page.keyboard.press("Shift+R");
   await page.getByRole("button", { name: /Sounds good/ }).click();
   await expect(page.getByRole("dialog", { name: "Reply" }).getByLabel("Message")).toHaveValue(
     /I'll take a look/,

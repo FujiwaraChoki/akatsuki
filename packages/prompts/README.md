@@ -25,8 +25,9 @@ fixtures/render/<id>.<name>.json    generated goldens: {feature, name, version, 
 pack.json                           generated bundle of everything above (system prompts already composed)
 ```
 
-Feature ids: `summarize`, `instant_reply`, `compose` ("write in my voice"), `rewrite`, `extract_actions`,
-`triage`, `nl_search`, `voice_profile`. `dictation` is transcription and has no prompt.
+Feature ids: `brief` (the automatic thread brief, §12.9), `write`, `learn` (the memory, §12.8), `rewrite`,
+`triage`, `nl_search`, and for the desktop app until it is ported: `summarize`, `instant_reply`, `compose`,
+`extract_actions`, `voice_profile`. `dictation` is transcription and has no prompt.
 
 ## meta.json
 

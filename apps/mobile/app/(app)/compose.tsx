@@ -4,7 +4,7 @@
 // with the user's dictation route; snippets insert from a picker or by typing `;shortcut` (D-295). Every AI
 // surface shows where its data goes.
 
-import { AiFeatureError, composeVars } from "@akatsuki/ai";
+import { AiFeatureError, writeVars } from "@akatsuki/ai";
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { applySnippet, snippetForTrigger, snippetTrigger } from "@akatsuki/mail-model/snippets";
@@ -46,11 +46,13 @@ import { kvDelete, kvGet } from "../../src/lib/db";
 import { getDeviceId } from "../../src/lib/device";
 import { errorText } from "../../src/lib/errors";
 import { newClientId } from "../../src/lib/ids";
+import { useMemory } from "../../src/lib/memory";
 import { useKeyboard, useShortcuts } from "../../src/state/keyboard";
 import { useMail } from "../../src/state/mail";
 import { composeKey, saveLocalCompose, startSend, toDraftContent } from "../../src/state/sendQueue";
 import { showToast } from "../../src/state/toasts";
 import { useTheme } from "../../src/theme/ThemeProvider";
+import { correspondentsFor, personOf, threadPeople } from "../../src/vm/assistant";
 import {
   AUTOSAVE_MS,
   addAttachment,
@@ -184,6 +186,7 @@ export default function Compose() {
   const selection = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const [cursorAt, setCursorAt] = useState(0);
   const ai = useAiEnv();
+  const memory = useMemory();
   const snippets = useQuery(api.snippets.list, mail.entitled ? {} : "skip") as SnippetRow[] | undefined;
   const markSnippetUsed = useMutation(api.snippets.markUsed);
   const deviceId = useRef<string | null>(null);
@@ -477,7 +480,7 @@ export default function Compose() {
 
   const runAiEdit = useCallback(
     async (
-      feature: "compose" | "rewrite",
+      feature: "write" | "rewrite",
       edit: AiEdit,
       vars: () => Promise<Record<string, unknown>>,
     ): Promise<void> => {
@@ -527,29 +530,51 @@ export default function Compose() {
     const msgs = detail.messages.filter((m) => !m.isDraft);
     const persist = mail.prefs?.cacheBodiesOnDevice ?? true;
     const bodies = await Promise.all(msgs.map((m) => cachedBody(m._id as string, persist).catch(() => null)));
-    return threadForAi(
-      msgs.map((m) => ({ from: m.from ?? null, to: m.to, cc: m.cc, date: m.date, snippet: m.snippet })),
-      (i) => bodies[i] ?? null,
-      mail.timeZone,
-    );
-  }, [mail.prefs?.cacheBodiesOnDevice, mail.timeZone]);
+    return {
+      thread: threadForAi(
+        msgs.map((m) => ({ from: m.from ?? null, to: m.to, cc: m.cc, date: m.date, snippet: m.snippet })),
+        (i) => bodies[i] ?? null,
+        mail.timeZone,
+      ),
+      people: threadPeople(msgs, mail.selfEmails),
+    };
+  }, [mail.prefs?.cacheBodiesOnDevice, mail.timeZone, mail.selfEmails]);
+
+  /** The people the message is for, with what the account knows about them (the `<about_user>` block, §12.8). */
+  const correspondents = useCallback(
+    async (threadPeopleList: { name?: string | null; email: string }[] | null) => {
+      const s = stateRef.current;
+      const people =
+        threadPeopleList && threadPeopleList.length > 0
+          ? threadPeopleList
+          : threadPeople([{ to: [...(s?.to ?? []), ...(s?.cc ?? [])] }], mail.selfEmails);
+      if (people.length === 0 || !convex) return [];
+      const rows = await convex
+        .query(api.vault.correspondents, { emails: people.map((p) => p.email) })
+        .catch(() => null);
+      return correspondentsFor(people, rows);
+    },
+    [mail.selfEmails],
+  );
 
   const write = useCallback(
     (instruction: string) => {
       const s = stateRef.current;
       if (!s) return;
       setSheet(null);
-      void runAiEdit("compose", writeEdit(s.text), async () =>
-        composeVars({
+      void runAiEdit("write", writeEdit(s.text), async () => {
+        const reply = await replyTranscript();
+        return writeVars({
           instruction,
-          userName: ai.userName,
-          thread: await replyTranscript(),
+          thread: reply?.thread ?? null,
           draft: s.text.trim() ? s.text : null,
-          voice: ai.voice,
-        }),
-      );
+          person: personOf(ai.userName, mail.selfEmails),
+          memory: memory.memory,
+          correspondents: await correspondents(reply?.people ?? null),
+        });
+      });
     },
-    [runAiEdit, ai.userName, ai.voice, replyTranscript],
+    [runAiEdit, ai.userName, mail.selfEmails, memory.memory, replyTranscript, correspondents],
   );
 
   const rewrite = useCallback(
@@ -562,10 +587,10 @@ export default function Compose() {
       void runAiEdit("rewrite", rewriteEdit(s.text, range), async () => ({
         text: range.text,
         style,
-        voice: ai.voice,
+        voice: memory.memory?.voice || null,
       }));
     },
-    [runAiEdit, ai.voice],
+    [runAiEdit, memory.memory?.voice],
   );
 
   const stopAi = useCallback(() => {
@@ -899,7 +924,7 @@ export default function Compose() {
             <Spinner />
             <Txt variant="meta" tone="secondary" style={{ flex: 1 }} numberOfLines={2}>
               {aiRun.edit.kind === "write" ? "Writing…" : "Rewriting…"}{" "}
-              {ai.egress(aiRun.edit.kind === "write" ? "compose" : "rewrite") ?? ""}
+              {ai.egress(aiRun.edit.kind === "write" ? "write" : "rewrite") ?? ""}
             </Txt>
             <Button title="Stop" variant="ghost" compact onPress={stopAi} />
           </View>
@@ -1018,7 +1043,7 @@ export default function Compose() {
           rewriteScope={
             selection.current.end > selection.current.start ? "the selected text" : "your message"
           }
-          egress={{ compose: ai.egress("compose"), rewrite: ai.egress("rewrite") }}
+          egress={{ compose: ai.egress("write"), rewrite: ai.egress("rewrite") }}
           onWrite={write}
           onRewrite={rewrite}
           onClose={() => setSheet(null)}

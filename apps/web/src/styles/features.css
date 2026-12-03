@@ -1304,6 +1304,45 @@ fieldset.ak-thread__reply {
   display: block;
   margin-top: var(--space-1);
 }
+.ak-ai__preparing {
+  margin: var(--space-1) 0;
+}
+/* Memory (settings): the device code and recovery code in mono, lists with a quiet Remove. */
+.ak-memory__code {
+  color: var(--fg-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-app-meta-size);
+  user-select: all;
+}
+p.ak-memory__code {
+  margin: var(--space-1) 0;
+}
+.ak-memory__code--block {
+  display: block;
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.ak-memory__list {
+  margin: var(--space-0-5) 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.ak-memory__list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-0-5) 0;
+  border-bottom: 1px solid var(--ak-stroke);
+  font-size: var(--text-app-meta-size);
+  line-height: var(--text-app-meta-line-height);
+}
+.ak-memory__item {
+  color: var(--ak-fg-70);
+}
+.ak-memory__who {
+  color: var(--fg-text);
+}
 .ak-ai__error {
   display: flex;
   flex-wrap: wrap;

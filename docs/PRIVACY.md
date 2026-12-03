@@ -5,7 +5,7 @@
 > service is not open to the public yet. Before launch this draft will be reviewed, completed (for example
 > with data locations, legal bases and retention periods for backups) and dated.
 
-Last updated: 20 October 2026 (draft).
+Last updated: 3 December 2026 (draft).
 
 Akatsuki is an email client. Reading your email is the whole point of the product, so we owe you a plain
 account of where your mail goes, who can see it and what we keep. This page describes the hosted service
@@ -26,6 +26,10 @@ account of where your mail goes, who can see it and what we keep. This page desc
   provider. With managed AI on Pro, requests pass through our stateless AI service, which stores and logs
   nothing. Managed text features use zero-data-retention routing. **Managed dictation is the exception**: the
   audio is sent to OpenAI, which may keep it for up to 30 days for abuse monitoring (details below).
+- **What Akatsuki remembers about you is encrypted with keys only your devices hold.** With AI on, Akatsuki
+  builds a short memory from mail you sent (your role, how you write, who your people are) so that summaries
+  and drafts fit you. It syncs between your devices end-to-end encrypted, with post-quantum key exchange. We
+  cannot read it. You can read, edit and delete it in Settings.
 - **We do not use your mail to train models**, and we do not let our AI providers do so.
 
 ## Who is responsible
@@ -61,10 +65,15 @@ in sync between your devices. It stores:
 - **Billing state**: your Stripe customer id, subscription status and trial dates. No card details.
 - **AI**: your AI settings (which provider and model for which feature, but **never your API keys**), your
   consent record, usage counts for managed AI, the category and "needs reply" flag that auto-triage assigns
-  to a thread, and, only if you opt in to syncing it, a short description of your writing style.
+  to a thread, and, only if you opted in to syncing it in an earlier version, a short description of your
+  writing style.
+- **Your AI memory, as ciphertext**: one encrypted record of what Akatsuki remembers about you (see "AI
+  memory" below), each of your devices' public keys, and a copy of the memory key wrapped for each device you
+  approved. We hold no key that opens any of it.
 
-Convex **never** stores message bodies, attachments, AI prompts or AI outputs (other than the triage label
-and the opt-in style profile above).
+Convex **never** stores message bodies, attachments, AI prompts or AI outputs in a form we can read. The
+only AI outputs it can read are the triage label and the older opt-in style profile above; the AI memory is
+stored encrypted with keys that exist only on your devices.
 
 ### The sync service (our server)
 
@@ -102,21 +111,54 @@ text, prompts, AI output, tokens or search queries.
 ## AI features
 
 AI in Akatsuki is optional. No AI feature runs until you have given consent, and the consent screen names the
-provider and what leaves your device. Every AI action shows one of three labels: "Stays on this device",
-"Leaves this device" or "Sent to Akatsuki for processing, not stored".
+provider and what leaves your device. Every AI result shows where its data went: "Stays on this device",
+"Stays on your local network", "Leaves this device" (with the provider's name), "Sent to Akatsuki for
+processing, not stored", or, for managed dictation, that it is sent to OpenAI.
 
-Only what a feature needs is sent: the one thread you run it on, or, for auto-triage, up to 25 items made of
-headers and snippets. Triage never sends message bodies.
+**Conversations are prepared when you open them.** With AI on, opening a conversation that needs an answer or
+is long sends that one conversation to the AI you chose, without a further click, and brings back a one-line
+summary, what is asked of you and three replies you can pick from. A reply you pick fills your draft; nothing
+is sent until you send it. Newsletters, receipts and other automated mail are not prepared, and neither is a
+short exchange you already answered. You can turn this off in Settings ("Prepare conversations as I open
+them"); AI then runs only when you ask.
+
+Only what a feature needs is sent: the one conversation in front of you, the text you are writing, or, for
+auto-triage, up to 25 items made of headers and snippets. Triage never sends message bodies. Requests that
+summarize or write for you also carry the relevant part of your AI memory (below): who you are, how you
+write, and notes about the people in that one conversation. Notes about other people are not sent.
 
 | Where AI runs | What leaves your device | Who can see it |
 |---|---|---|
 | **Local model** (Ollama, LM Studio, a local Whisper server, any endpoint on your machine or network) | Nothing | Only you |
 | **Your own provider key** (OpenRouter, Anthropic, OpenAI, Google, Vercel AI Gateway, any OpenAI-compatible endpoint) | The thread or text the feature runs on, sent directly from your device | That provider, under its terms with you. Akatsuki never sees the request or your key. |
-| **Managed AI on Pro, text features** (summaries, replies, writing, rewrite, action items, search, triage) | The thread or text the feature runs on, sent to our API service | Our API service passes it to OpenRouter with zero data retention required and data collection denied, so it is routed only to model providers that do not keep or train on it. Nothing is stored or logged by Akatsuki. |
+| **Managed AI on Pro, text features** (preparing conversations, writing, rewrite, memory, search, triage) | The thread or text the feature runs on, sent to our API service | Our API service passes it to OpenRouter with zero data retention required and data collection denied, so it is routed only to model providers that do not keep or train on it. Nothing is stored or logged by Akatsuki. |
 | **Managed dictation on Pro** | Your audio recording, sent to our API service | Our API service passes it to **OpenAI's transcription API under OpenAI's standard API data policy**. OpenAI does not train on API data, but **may retain inputs for up to 30 days** for abuse monitoring. Akatsuki has not confirmed zero data retention with OpenAI. To keep audio on your machine, choose a local Whisper endpoint for dictation. |
 
-AI results stay on your device. The only AI outputs that reach our database are the auto-triage category and
-"needs reply" flag, and your writing-style profile if you choose to sync it.
+AI results stay on your device. The only AI outputs that reach our database in readable form are the
+auto-triage category and "needs reply" flag (and the writing-style profile of anyone who opted in to syncing
+it in an earlier version). Your AI memory reaches our database only as ciphertext.
+
+### AI memory
+
+So that a summary knows which messages are yours and a draft sounds like you, Akatsuki keeps a small memory:
+a paragraph about you as a correspondent, a description of your writing style, short notes on the people you
+write to (at most 60) and a few standing facts (at most 40).
+
+- **Where it comes from.** From mail you sent: about once a day, when there is new sent mail, up to 12 of
+  your recent sent messages go to the AI you chose, which returns the updated memory. It is told not to record
+  passwords, codes, account numbers, health, religion, politics, sexuality or private conflicts.
+- **You control it.** Settings shows everything in it. You can edit or remove any part, update it on demand,
+  or delete all of it ("Forget everything"), which also deletes the encrypted copy and every key on our side.
+- **How it is protected.** The memory is encrypted on your device with XChaCha20-Poly1305 under a random
+  256-bit key before it is synced. That key reaches each of your devices wrapped with a hybrid post-quantum
+  key exchange (ML-KEM-768, the NIST FIPS 203 standard, combined with X25519), so data recorded today stays
+  protected against a future quantum computer. A new device gets the key only when you approve it on a device
+  that has it, after comparing a short code shown on both, or when you type your recovery code. The recovery
+  code is the key itself: we never see it and cannot restore it. If you lose every device and the code, the
+  memory cannot be recovered; Akatsuki builds a new one from your sent mail.
+- **Who can read it.** Your devices, and the AI provider you chose, for the moment it processes a request
+  that includes part of it. Not us: our database holds ciphertext, and our API service passes requests
+  through without storing or logging them.
 
 **Google and Microsoft user data.** Akatsuki's use of information received from Google APIs adheres to the
 [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy),

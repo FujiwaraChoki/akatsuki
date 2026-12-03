@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["context", "instruction", "transcript", "draft"],
+  "properties": {
+    "context": {
+      "type": "string",
+      "maxLength": 8000,
+      "minLength": 1
+    },
+    "instruction": {
+      "type": "string",
+      "maxLength": 4000,
+      "minLength": 1
+    },
+    "transcript": {
+      "type": ["string", "null"],
+      "maxLength": 120000
+    },
+    "draft": {
+      "type": ["string", "null"],
+      "maxLength": 40000
+    }
+  }
+}

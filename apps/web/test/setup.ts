@@ -20,6 +20,12 @@ afterEach(() => {
 });
 
 if (hasDom) {
+  // jsdom's user agent names the host OS ("darwin" on a Mac), which would make the app expect ⌘ where the
+  // tests press Ctrl. Pin it so the suite behaves the same on every machine.
+  Object.defineProperty(window.navigator, "userAgent", {
+    configurable: true,
+    get: () => "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) jsdom",
+  });
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: (query: string) => ({

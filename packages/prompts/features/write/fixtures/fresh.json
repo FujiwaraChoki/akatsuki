@@ -1,0 +1,12 @@
+{
+  "vars": {
+    "context": "Name: Sam Placeholder\nAddresses: sam@example.org\nAbout: Operations lead at a small design studio. Writes in English.\nWriting style: Opens with 'Hi <first name>,'. Two or three short sentences. Signs 'Sam'. No emoji.\nPeople in this conversation:\n- mia@example.com: Mia, books venues for the studio's events. Sam writes to her often and informally.",
+    "instruction": "Ask Mia whether the venue has a projector and step-free access",
+    "transcript": null,
+    "draft": null
+  },
+  "expect": {
+    "schemaValid": true,
+    "mustMention": ["projector"]
+  }
+}

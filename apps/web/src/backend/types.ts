@@ -2,6 +2,7 @@
 // the sync worker, production) and `mock/` (in memory, for Vitest, Playwright and offline demos). The UI
 // never imports Convex or the worker client directly, so every screen runs against both (D-262).
 import type { ThreadAction } from "@akatsuki/mail-model";
+import type { VaultBackend, VaultStateView } from "@akatsuki/vault/sync";
 import type {
   AaspEvent,
   AdoptResponse,
@@ -259,6 +260,12 @@ export interface Mutations {
   removeDevice(a: { deviceId: string }): Promise<unknown>;
   deleteAccount(a: { confirm: "DELETE" }): Promise<unknown>;
   claimTriage(a: { deviceId: string; limit: number }): Promise<TriageInputRow[]>;
+  // The memory vault (§12.8, convex/vault.ts): ciphertext and public keys only.
+  vaultEnroll: VaultBackend["enroll"];
+  vaultApprove: VaultBackend["approve"];
+  vaultSaveMemory: VaultBackend["saveMemory"];
+  vaultRemoveDevice(a: { deviceId: string }): Promise<unknown>;
+  vaultForget(): Promise<unknown>;
   setTriage(a: {
     results: {
       threadId: ThreadId;
@@ -269,6 +276,17 @@ export interface Mutations {
     }[];
   }): Promise<unknown>;
 }
+
+/** `vault.correspondents`: what the account knows about the people of one conversation. */
+export interface CorrespondentView {
+  email: string;
+  name?: string;
+  sentCount: number;
+  receivedCount: number;
+  vip: boolean;
+}
+
+export type { VaultStateView };
 
 /** `ai.saveSettings` arguments (§4.2); every field optional, `voiceProfile: null` clears it. */
 export interface AiSettingsPatch {
@@ -388,6 +406,10 @@ export interface Backend {
   useDevices(): DeviceView[] | undefined;
   /** `null` until the row exists: treat as no profiles, no routes, no consent (D-353). */
   useAiSettings(): AiSettingsView | null | undefined;
+  /** `vault.state` for this device (its own wrapped key included). */
+  useVaultState(deviceId: string): VaultStateView | undefined;
+  /** `vault.correspondents` (at most 12 addresses); `null` = nothing to load. */
+  useCorrespondents(emails: readonly string[] | null): CorrespondentView[] | undefined;
   useBilling(): BillingInfo | undefined;
   useSends(
     states?: ("scheduled" | "due" | "sending" | "failed" | "unknown")[],
