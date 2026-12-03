@@ -1,6 +1,7 @@
 // Pure string renderers for the demo inbox. The server uses them for the static first paint
 // (which is also the no-JS version) and the client uses the same functions after every action,
 // so the two can never disagree.
+import { avatarIndex } from "@akatsuki/tokens";
 import { glyphHtml } from "./glyphs";
 import { EMPTY_VIEWS, type Split, THREADS, type Thread, VIEWS, type ViewId } from "./inbox-fixture";
 
@@ -56,6 +57,25 @@ export function icon(name: keyof typeof P | string, cls = ""): string {
 }
 
 export const kbd = (k: string, cls = ""): string => `<kbd class="kbd ${cls}">${glyphHtml(k)}</kbd>`;
+
+// ───────────── avatars (D-147: the product's one colour, a hue per address shared with every app) ─────────────
+
+/** Up to two initials: first and last word of the name ("Hana Mori" → "HM"). */
+export function initials(name: string): string {
+  const words = name
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const picked = words.length >= 2 ? [words[0]!, words[words.length - 1]!] : [words[0] ?? "?"];
+  return picked
+    .map((w) => Array.from(w)[0] ?? "")
+    .join("")
+    .toUpperCase();
+}
+
+export function avatarHtml(name: string, email: string, cls = ""): string {
+  return `<span class="av av-${avatarIndex(email)} ${cls}" aria-hidden="true">${esc(initials(name))}</span>`;
+}
 
 // ───────────── selectors ─────────────
 
@@ -127,6 +147,7 @@ function row(t: TState, sel: boolean, picked: boolean): string {
     : "";
   return `<li role="option" id="ir-${t.id}" class="${cls}" data-id="${t.id}" aria-selected="${sel}" aria-label="${esc(rowLabel(t))}">
 <span class="ir-dot" aria-hidden="true">${picked ? icon("check") : ""}</span>
+${avatarHtml(t.from, t.addr, "ir-av")}
 <span class="ir-from">${esc(t.from)}</span>
 <span class="ir-text"><span class="ir-subj">${esc(t.subject)}</span><span class="ir-sep"> — </span><span class="ir-snip">${esc(t.snippet)}</span></span>
 <span class="ir-meta">${meta}</span>
@@ -175,7 +196,7 @@ export function paneHtml(s: InboxState): string {
     s.view === "inbox" ? `Inbox · ${t.split}` : (VIEWS.find((v) => v.id === s.view)?.label ?? s.view);
   return `<p class="rp-crumb">${esc(crumb)}</p>
 <p class="rp-subj">${esc(t.subject)}</p>
-<p class="rp-from">${esc(t.from)} · to me · ${esc(t.time)}</p>
 <div class="rp-sum"><p class="rp-sum-label">Summary · llama3.3<span class="rp-sum-where"> · on this device</span></p><p class="rp-sum-text${streaming ? " is-streaming" : ""}">${esc(shown)}</p></div>
+<div class="rp-head">${avatarHtml(t.from, t.addr, "rp-av")}<span class="rp-who"><span class="rp-name">${esc(t.from)}</span><span class="rp-to">to me</span></span><span class="rp-time">${esc(t.time)}</span></div>
 <div class="rp-body">${t.body.map((p) => `<p>${esc(p)}</p>`).join("")}</div>`;
 }

@@ -161,10 +161,18 @@ export function initInbox(root: HTMLElement) {
     for (const b of $$("[data-view]", root)) b.classList.toggle("is-active", b.dataset.view === s.view);
   }
 
+  // The pill says what just happened for four seconds, then goes (D-148).
+  let echoSeq = 0;
   function status(text: string) {
     statusEl.textContent = text;
     statusEl.classList.add("is-echo");
     liveEl.textContent = text;
+    const token = ++echoSeq;
+    after(4000, () => {
+      if (token !== echoSeq || replying) return;
+      statusEl.textContent = "";
+      statusEl.classList.remove("is-echo");
+    });
   }
 
   // ───────────── measured timing, shown in the status bar ─────────────
@@ -480,7 +488,7 @@ export function initInbox(root: HTMLElement) {
   function stopReply() {
     replying = false;
     replyEl.classList.remove("is-active");
-    replyText.textContent = "Reply…";
+    replyText.textContent = "Reply";
   }
   replyEl.addEventListener("click", () => {
     tally.clicks++;

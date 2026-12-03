@@ -11,6 +11,7 @@ import {
   splitCount,
 } from "@/lib/inbox-render";
 import { keysFor, SHORTCUTS, sequenceCaps } from "@/lib/shortcuts";
+import { Av } from "./Av";
 import { Kbd, Mod, ModText } from "./Kbd";
 
 const Icon = ({ name, className = "" }: { name: string; className?: string }) => (
@@ -84,7 +85,9 @@ export function InboxDemo() {
             <ul className="ib-accts">
               {ACCOUNTS.map((a) => (
                 <li key={a.addr}>
-                  <span className="ib-tile">{a.letter}</span>
+                  <span className="ib-tile">
+                    <Av name={a.letter} email={a.addr} />
+                  </span>
                   <span className="ib-addr">{a.addr}</span>
                   <span className="ib-kind">{a.kind}</span>
                 </li>
@@ -189,21 +192,25 @@ export function InboxDemo() {
           <section className="ib-pane" aria-label="Reading pane">
             {/* biome-ignore lint/security/noDangerouslySetInnerHtml: the demo's first paint, rendered at build time from the typed fixture by the same pure renderer the client uses */}
             <div className="ib-pane-in" data-pane dangerouslySetInnerHTML={{ __html: paneHtml(s) }} />
-            <div className="rp-reply" data-reply>
-              <span data-reply-text>Reply…</span>
-              <Kbd>R</Kbd>
+            {/* Reply, Reply all, Forward right under the message, each with its key (D-148). */}
+            <div className="rp-replies" data-reply>
+              <button type="button" className="rp-btn" tabIndex={-1}>
+                <span data-reply-text>Reply</span> <Kbd>R</Kbd>
+              </button>
+              <button type="button" className="rp-btn" tabIndex={-1}>
+                Reply all <Kbd>A</Kbd>
+              </button>
+              <button type="button" className="rp-btn" tabIndex={-1}>
+                Forward <Kbd>F</Kbd>
+              </button>
             </div>
           </section>
 
-          <div className="ib-status">
-            <span className="ib-status-l" data-status>
-              Important · {splitCount(s, "Important")} conversations
-            </span>
+          {/* No status bar (D-148): a pill at the bottom centre, only while something just happened. Here it
+              also shows the keys pressed, so the self-playing demo reads. */}
+          <div className="ib-pill">
             <span className="ib-hud" aria-hidden="true" data-hud />
-            <span className="ib-sync">
-              <i aria-hidden="true" />
-              Synced · 3 accounts
-            </span>
+            <span className="ib-status-l" data-status />
           </div>
 
           <div className="ib-sheet" data-isheet hidden>

@@ -2,6 +2,8 @@
 // open over its bottom-right corner, as it would be in the app. Each model names where it runs in
 // plain words, never with a provider logo. src/client/picker.ts adds keys, the first-view
 // step-through and the streamed summary. On phones the picker attaches to the summary's bottom edge.
+
+import { Av } from "./Av";
 import { Kbd } from "./Kbd";
 
 const CHECK =
@@ -72,7 +74,6 @@ export function ModelPicker() {
           <p className="mp-time">08:30</p>
         </div>
         <p className="mp-subj">Quick question about the contract</p>
-        <p className="mp-from">Amara Okafor · to me</p>
         <div className="mp-sum">
           <p className="mlabel">
             Summary · <span data-mp-by>{m.short}</span>
@@ -83,14 +84,28 @@ export function ModelPicker() {
             ))}
           </div>
         </div>
+        <div className="mp-msg">
+          <Av name="Amara Okafor" email="amara@okafor.law" className="mp-av" />
+          <span className="mp-who">
+            <span className="mp-name">Amara Okafor</span>
+            <span className="mp-to">to me</span>
+          </span>
+        </div>
         <div className="mp-body">
           {BODY.map((l) => (
             <p key={l}>{l}</p>
           ))}
         </div>
         <div className="mp-reply" aria-hidden="true">
-          <span>Reply…</span>
-          <Kbd>R</Kbd>
+          <span className="mp-btn">
+            Reply <Kbd>R</Kbd>
+          </span>
+          <span className="mp-btn">
+            Reply all <Kbd>A</Kbd>
+          </span>
+          <span className="mp-btn">
+            Forward <Kbd>F</Kbd>
+          </span>
         </div>
       </article>
       <div className="mp">
