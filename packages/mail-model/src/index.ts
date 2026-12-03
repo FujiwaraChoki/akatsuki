@@ -3,6 +3,7 @@
 export * from "./actions.ts";
 export * from "./aggregates.ts";
 export * from "./applyOps.ts";
+export * from "./codes.ts";
 export * from "./labelKeys.ts";
 export * from "./query/index.ts";
 export * from "./rules.ts";

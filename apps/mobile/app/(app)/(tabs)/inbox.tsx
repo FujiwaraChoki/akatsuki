@@ -8,19 +8,20 @@ import { usePaginatedQuery, useQuery } from "convex/react";
 import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
-import { EmptyState } from "../../src/components/EmptyState";
-import { Header, HeaderButton } from "../../src/components/Header";
-import { Icon } from "../../src/components/Icon";
-import { ThreadList } from "../../src/components/ThreadList";
-import { Button, Screen, Spinner, Txt } from "../../src/components/ui";
-import { convex, worker } from "../../src/lib/clients";
-import { kvGet, kvSet } from "../../src/lib/db";
-import { prefetchInbox } from "../../src/lib/prefetch";
-import { signOutEverywhereOnDevice } from "../../src/lib/session";
-import { useMail } from "../../src/state/mail";
-import { useTheme } from "../../src/theme/ThemeProvider";
-import { planStatus } from "../../src/vm/plan";
-import { countKeys, cycleTab, mailboxById, splitTabs, type ThreadRowLike } from "../../src/vm/threadList";
+import { EmptyState } from "../../../src/components/EmptyState";
+import { Header, HeaderButton } from "../../../src/components/Header";
+import { ReadingSplit } from "../../../src/components/ReadingSplit";
+import { ThreadList } from "../../../src/components/ThreadList";
+import { Button, Screen, Spinner, Txt } from "../../../src/components/ui";
+import { convex, worker } from "../../../src/lib/clients";
+import { kvGet, kvSet } from "../../../src/lib/db";
+import { prefetchInbox } from "../../../src/lib/prefetch";
+import { signOutEverywhereOnDevice } from "../../../src/lib/session";
+import { useMail } from "../../../src/state/mail";
+import { useHideTabBar } from "../../../src/state/tabBar";
+import { useTheme } from "../../../src/theme/ThemeProvider";
+import { planStatus } from "../../../src/vm/plan";
+import { countKeys, cycleTab, mailboxById, splitTabs, type ThreadRowLike } from "../../../src/vm/threadList";
 
 const PAGE = 30; // mobile page size (§1.5)
 
@@ -53,7 +54,7 @@ function NotEntitled() {
       <Txt variant="meta" tone="muted" style={{ textAlign: "center", maxWidth: 320 }}>
         Signed in as {mail.me?.email}.
       </Txt>
-      <Button title="Settings" onPress={() => router.push("/settings")} />
+      <Button title="Settings" onPress={() => router.navigate("/settings")} />
       <Button
         title="Sign out"
         variant="ghost"
@@ -87,6 +88,7 @@ export default function Inbox() {
   });
   const liveReady = list.status !== "LoadingFirstPage";
   const rows = useCachedFirstPage(labelKey, list.results as ThreadRowLike[], liveReady);
+  const order = useMemo(() => rows.map((r) => r._id as string), [rows]);
   const [refreshing, setRefreshing] = useState(false);
   const [selecting, setSelecting] = useState(false);
 
@@ -109,30 +111,7 @@ export default function Inbox() {
     if (list.status === "CanLoadMore") list.loadMore(PAGE);
   }, [list]);
 
-  // Spec §4.1: search and compose as icons in the header; the command palette is a long press on search (and
-  // ⌘K on a keyboard), so every command stays reachable without a keyboard.
-  const headerRight = (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Search"
-        accessibilityHint="Long press for the command palette"
-        onPress={() => router.push("/search")}
-        onLongPress={() => router.push({ pathname: "/palette", params: { scopes: "list" } })}
-        hitSlop={8}
-        style={({ pressed }) => ({
-          minWidth: 44,
-          minHeight: 44,
-          alignItems: "center",
-          justifyContent: "center",
-          opacity: pressed ? 0.55 : 1,
-        })}
-      >
-        <Icon name="search" />
-      </Pressable>
-      <HeaderButton label="Compose" icon="compose" onPress={() => router.push("/compose")} />
-    </>
-  );
+  useHideTabBar(selecting);
 
   if (mail.me === undefined)
     return (
@@ -146,21 +125,20 @@ export default function Inbox() {
   if (!mail.entitled)
     return (
       <Screen>
-        <Header
-          title="Akatsuki"
-          right={<HeaderButton label="Settings" onPress={() => router.push("/settings")} />}
-        />
+        <Header variant="large" title="Akatsuki" />
         <NotEntitled />
       </Screen>
     );
 
+  // Splits as quiet words under the title: ink for the one you are in, muted for the rest, a count only when
+  // there is something unread. No underline, no hairline.
   const splitBar =
     tabs.length > 1 ? (
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: t.space[2], gap: 22 }}
-        style={{ flexGrow: 0, borderBottomWidth: 1, borderBottomColor: t.colors.borderSubtle }}
+        contentContainerStyle={{ paddingHorizontal: 20, gap: 20 }}
+        style={{ flexGrow: 0, marginBottom: t.space[1] }}
         accessibilityRole="tablist"
       >
         {tabs.map((x) => {
@@ -172,21 +150,24 @@ export default function Inbox() {
               accessibilityState={{ selected: on }}
               accessibilityLabel={x.count ? `${x.title}, ${x.count} unread` : x.title}
               onPress={() => setTab(x.key)}
-              style={{
-                minHeight: 40,
-                justifyContent: "center",
-                borderBottomWidth: 2,
-                borderBottomColor: on ? t.colors.foreground : "transparent",
+              hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+              style={({ pressed }) => ({
+                minHeight: 36,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 6,
-              }}
+                gap: 5,
+                opacity: pressed ? 0.55 : 1,
+              })}
             >
-              <Txt variant="body" tone={on ? "text" : "muted"} style={on ? t.text.bodyStrong : null}>
+              <Txt variant={on ? "bodyStrong" : "body"} tone={on ? "text" : "muted"}>
                 {x.title}
               </Txt>
               {x.count ? (
-                <Txt variant="code" tone="muted">
+                <Txt
+                  variant="caption"
+                  tone={on ? "secondary" : "muted"}
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
                   {x.count}
                 </Txt>
               ) : null}
@@ -203,7 +184,7 @@ export default function Inbox() {
       </View>
     ) : mail.accounts.length === 0 ? (
       <EmptyState title="Connect a mailbox" body="Add Gmail, Outlook or any IMAP account to start.">
-        <Button title="Connect a mailbox" variant="primary" onPress={() => router.push("/settings")} />
+        <Button title="Connect a mailbox" variant="primary" onPress={() => router.navigate("/settings")} />
       </EmptyState>
     ) : (
       <EmptyState
@@ -214,33 +195,41 @@ export default function Inbox() {
     );
 
   return (
-    <Screen>
-      <Header
-        variant="bar"
-        title={title}
-        onTitlePress={() => router.push("/mailboxes")}
-        right={selecting ? null : headerRight}
-      />
-      {splitBar}
-      <View style={{ flex: 1 }}>
-        <ThreadList
-          rows={rows}
-          viewLabelKey={labelKey}
-          onEndReached={loadMore}
-          empty={empty}
-          refreshing={refreshing}
-          onRefresh={refresh}
-          onSelectingChange={setSelecting}
-          extraShortcuts={
-            tabs.length > 1
-              ? {
-                  "split.next": () => setTab(cycleTab(tabs, activeTab, 1)),
-                  "split.prev": () => setTab(cycleTab(tabs, activeTab, -1)),
-                }
-              : {}
+    <ReadingSplit owner="inbox" order={order}>
+      <Screen>
+        <Header
+          variant="large"
+          title={title}
+          onTitlePress={() => router.push("/mailboxes")}
+          onTitleLongPress={() => router.push({ pathname: "/palette", params: { scopes: "list" } })}
+          titleHint="Choose a mailbox. Long press for the command palette"
+          right={
+            selecting ? null : (
+              <HeaderButton label="Compose" icon="compose" onPress={() => router.push("/compose")} />
+            )
           }
         />
-      </View>
-    </Screen>
+        {splitBar}
+        <View style={{ flex: 1 }}>
+          <ThreadList
+            rows={rows}
+            viewLabelKey={labelKey}
+            onEndReached={loadMore}
+            empty={empty}
+            refreshing={refreshing}
+            onRefresh={refresh}
+            onSelectingChange={setSelecting}
+            extraShortcuts={
+              tabs.length > 1
+                ? {
+                    "split.next": () => setTab(cycleTab(tabs, activeTab, 1)),
+                    "split.prev": () => setTab(cycleTab(tabs, activeTab, -1)),
+                  }
+                : {}
+            }
+          />
+        </View>
+      </Screen>
+    </ReadingSplit>
   );
 }

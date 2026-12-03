@@ -14,6 +14,7 @@ import { Txt } from "../src/components/ui";
 import { ENV } from "../src/env";
 import { authClient } from "../src/lib/auth";
 import { convex } from "../src/lib/clients";
+import { FoldProvider } from "../src/lib/fold";
 import { useSecureFailure } from "../src/lib/secure";
 import { FONT_SOURCES } from "../src/theme/fonts";
 import { ThemeProvider, useTheme } from "../src/theme/ThemeProvider";
@@ -92,8 +93,11 @@ export default function RootLayout() {
               client={convex}
               authClient={authClient as unknown as BetterAuthClientProp}
             >
-              <AppStack />
-              <ToastHost />
+              {/* Window coordinates of the iPhone Duo's fold, for toasts and sheets (src/lib/fold.tsx). */}
+              <FoldProvider style={{ flex: 1 }}>
+                <AppStack />
+                <ToastHost />
+              </FoldProvider>
             </ConvexBetterAuthProvider>
           ) : (
             <NotConfigured missing={ENV.missing} />

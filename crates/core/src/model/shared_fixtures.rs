@@ -103,3 +103,18 @@ fn rules_cases() {
     }
     assert!(cases(&fx).len() >= 30);
 }
+
+#[test]
+fn verification_codes() {
+    let fx = fixture("verification-codes.json");
+    for case in cases(&fx) {
+        let name = case["name"].as_str().unwrap();
+        let got = super::codes::find_verification_code(
+            case["subject"].as_str(),
+            case["text"].as_str(),
+            case["html"].as_str(),
+        );
+        assert_eq!(got.as_deref(), case["expected"].as_str(), "{name}");
+    }
+    assert!(cases(&fx).len() >= 20);
+}

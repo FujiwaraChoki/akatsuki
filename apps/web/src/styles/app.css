@@ -1304,6 +1304,42 @@ button.ak-message__head:hover .ak-message__date {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* The "Copy code" card above a verification email (CodeCard.tsx); same layout as desktop and mobile. */
+.ak-codecard {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: 0 0 var(--space-2);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--ak-surface);
+}
+.ak-codecard__text {
+  flex: 1;
+  min-width: 0;
+}
+.ak-codecard__label {
+  margin: 0 0 2px;
+  color: var(--ak-fg-70);
+  font-size: var(--text-app-meta-size);
+}
+.ak-codecard__code {
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg-text);
+  font-family: var(--text-app-code-font);
+  font-size: 24px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: all;
+}
+.ak-codecard__copy {
+  flex: none;
+  background: var(--background);
+}
 .ak-images-banner {
   display: flex;
   flex-wrap: wrap;

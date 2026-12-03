@@ -98,7 +98,7 @@ export default function Mailboxes() {
           right={hint("settings.open")}
           onPress={() => {
             router.back();
-            router.push("/settings");
+            router.navigate("/settings");
           }}
         />
         <Row

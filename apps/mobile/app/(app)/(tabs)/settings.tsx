@@ -225,7 +225,7 @@ export default function Settings() {
       .catch(() => setPermission("unavailable"));
   }, []);
 
-  useShortcuts("list", { "nav.back": () => router.back() });
+  useShortcuts("list", { "nav.back": () => router.navigate("/inbox") });
 
   const patch = (p: Parameters<typeof updatePrefs>[0]["patch"]) =>
     updatePrefs({ patch: p }).catch((err) => showToast({ id: "prefs", text: errorText(err), tone: "error" }));
@@ -357,7 +357,7 @@ export default function Settings() {
 
   return (
     <Screen>
-      <Header title="Settings" onBack={() => router.back()} />
+      <Header variant="large" title="Settings" />
       <ScrollView contentContainerStyle={{ paddingBottom: t.space[8] }}>
         <Section title="Account">
           <Row

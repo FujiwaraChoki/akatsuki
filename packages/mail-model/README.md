@@ -65,6 +65,14 @@ exactly what a rule may see (sender, participants, label keys, triage, bulk, lis
 
 `threadKeysFromMessages`, `threadAggregates` (newest 200 messages), `threadSearchText`, `CAPS` (§1.6), `truncate`.
 
+### Verification codes (`codes.ts`, also `@akatsuki/mail-model/codes`)
+
+`findVerificationCode({subject, text, html})` → the one-time code to paste (`"282543"`, `"KXQ-7R2"`) or `null`,
+for the readers' "Copy code" card. Conservative: the message must read like a verification email and the code
+must sit within 8 words of a keyword ("code", "OTP", "PIN", "Sicherheitscode"); promo, zip and dress codes,
+years, phone numbers and amounts are skipped. `text` is preferred, `html` is the fallback (`htmlToText`).
+Rust twin: `crates/core::model::codes`.
+
 ### Search grammar (`query/`, §11.1, D-094)
 
 `parseQuery(q, { nowAt, timezone })` → `{ ast, errors }` and `normalizeQuery(ast, timezone)`; `QueryAst`,
@@ -98,6 +106,7 @@ the optimistic layer when the server result lands. `viewContains(view, visible, 
 | `fixtures/apply-ops.json` `inverses` | `inverseAction` (effect, inverse, restored state) | `crates/core::model::apply_ops` tests |
 | `fixtures/rules.json` | `matchRule` | `crates/core::model::shared_fixtures` |
 | `fixtures/query.json` | `parseQuery`, `normalizeQuery` | `crates/search::query` |
+| `fixtures/verification-codes.json` | `test/codes.test.ts` (`findVerificationCode`) | `crates/core::model::shared_fixtures` |
 
 `convex/test/fixtures.test.ts` runs the same files through `convex/lib/model.ts` / `query.ts`, which are now
 re-exports of this package. When a behaviour changes, change both implementations and the fixture together.

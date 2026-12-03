@@ -1,0 +1,166 @@
+{
+  "description": "findVerificationCode (packages/mail-model/src/codes.ts, crates/core/src/model/codes.rs). Each case gives subject, text and html (null when absent) and the code expected, or null.",
+  "cases": [
+    {
+      "name": "Microsoft security code",
+      "subject": "Personal Microsoft account security code",
+      "text": "Microsoft account\n\nPersonal Microsoft account security code\n\nPlease use the following security code for the Microsoft account sa*****@example.com.\n\nSecurity code: 282543\n\nIf you don't recognize the Microsoft account sa*****@example.com, you can click here to remove your email address from that account.\n\nThanks,\nThe Microsoft account team",
+      "html": null,
+      "expected": "282543"
+    },
+    {
+      "name": "Code in the subject",
+      "subject": "481920 is your Instagram code",
+      "text": "Hi sami,\n\nSomeone tried to log in to your Instagram account. If this was you, please use the following code to confirm your identity:\n\n481920\n\nIf this wasn't you, please reset your password.",
+      "html": null,
+      "expected": "481920"
+    },
+    {
+      "name": "Google G- prefix",
+      "subject": "G-723104 is your Google verification code",
+      "text": null,
+      "html": null,
+      "expected": "723104"
+    },
+    {
+      "name": "Apple spaced groups",
+      "subject": "Your Apple Account Code",
+      "text": "Your Apple Account code is: 382 915. Don't share it with anyone.",
+      "html": null,
+      "expected": "382915"
+    },
+    {
+      "name": "Slack alphanumeric with dash",
+      "subject": "Slack confirmation code: KXQ-7R2",
+      "text": "Confirm your email address. Your confirmation code is below. Enter it in your open browser window and we'll help you get signed in.\n\nKXQ-7R2",
+      "html": null,
+      "expected": "KXQ-7R2"
+    },
+    {
+      "name": "Dashed digits",
+      "subject": "Verify your email",
+      "text": "Your verification code is 284-551. It expires in 10 minutes.",
+      "html": null,
+      "expected": "284551"
+    },
+    {
+      "name": "German Bestätigungscode",
+      "subject": "Ihr Bestätigungscode",
+      "text": "Hallo,\n\nIhr Bestätigungscode lautet: 9071\n\nDer Code ist 15 Minuten gültig.",
+      "html": null,
+      "expected": "9071"
+    },
+    {
+      "name": "HTML only, digits in separate cells",
+      "subject": "Sign in to Linear",
+      "text": null,
+      "html": "<html><head><title>Code 999999</title><style>.c{color:#123456}</style></head><body><p>Your login code:</p><table><tr><td>2</td><td>8</td><td>2</td><td>5</td><td>4</td><td>3</td></tr></table><p>&copy; 2026 Linear</p></body></html>",
+      "expected": "282543"
+    },
+    {
+      "name": "HTML only, entities and spans",
+      "subject": "Your one-time passcode",
+      "text": null,
+      "html": "<div>Your one-time passcode is&nbsp;<strong><span>61</span><span>4209</span></strong>.</div><!-- 111111 code -->",
+      "expected": "614209"
+    },
+    {
+      "name": "Plain text wins over HTML",
+      "subject": "Verification code",
+      "text": "Your code: 135790",
+      "html": "<p>Your code: <b>246802</b></p>",
+      "expected": "135790"
+    },
+    {
+      "name": "Empty text falls back to HTML",
+      "subject": "Verification code",
+      "text": "   ",
+      "html": "<p>Your code: <b>246802</b></p>",
+      "expected": "246802"
+    },
+    {
+      "name": "Nearest candidate wins",
+      "subject": "Sign-in request",
+      "text": "Order 44718823 support line. Hi! Use code 552190 to sign in.",
+      "html": null,
+      "expected": "552190"
+    },
+    {
+      "name": "Year is not a code",
+      "subject": "Verify your account",
+      "text": "Thanks for signing up. Enter the code we sent to your phone.\n\nCopyright 2026 Example Inc.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Promo code is not a verification code",
+      "subject": "Confirm your spot: 20% off inside",
+      "text": "Use promo code SAVE2026 at checkout. Sign in to see more deals.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "No verification intent",
+      "subject": "Weekly newsletter",
+      "text": "The dress code for Friday is casual. Room 4521.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Postcode is not a keyword",
+      "subject": "Confirm your address",
+      "text": "We have your postcode as 10115. Please confirm it is correct.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Code too far from its keyword",
+      "subject": "Welcome! Please verify your email",
+      "text": "Click the button below to verify your email address and get started with your new account today. Reference 774412.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Phone number is not a code",
+      "subject": "Your login code",
+      "text": "Questions about your code? Call 555-1234.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Currency amount is not a code",
+      "subject": "Confirm your payment code",
+      "text": "Payment code: $1299.00 was charged.",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "Lower-case word is not a code",
+      "subject": "Your verification code",
+      "text": "Your verification code is below:\nabc123x",
+      "html": null,
+      "expected": null
+    },
+    {
+      "name": "OTP keyword",
+      "subject": "Bank alert",
+      "text": "Your OTP for login is 83920571. Do not share it.",
+      "html": null,
+      "expected": "83920571"
+    },
+    {
+      "name": "Year right after the keyword still counts",
+      "subject": "Your sign-in code",
+      "text": "Code: 2048",
+      "html": null,
+      "expected": "2048"
+    },
+    {
+      "name": "Nothing at all",
+      "subject": null,
+      "text": null,
+      "html": null,
+      "expected": null
+    }
+  ]
+}

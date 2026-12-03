@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use akatsuki_core::model::ListUnsubscribe;
+use akatsuki_core::model::{ListUnsubscribe, find_verification_code};
 use akatsuki_core::wire::worker::AttachmentMeta;
 use akatsuki_mime::{
     MimeError, RemoteImagePolicy, SANITIZER_VERSION, SanitizeOptions, html_to_text, parse_message, part_content,
@@ -35,6 +35,9 @@ pub struct Rendered {
     pub inline_images: HashMap<String, (String, Vec<u8>)>,
     /// `List-Unsubscribe`.
     pub list_unsubscribe: Option<ListUnsubscribe>,
+    /// The one-time code of a sign-in or verification email, found once here for the reader's
+    /// "Copy code" card.
+    pub verification_code: Option<String>,
     /// [`SANITIZER_VERSION`] used.
     pub sanitizer_version: u32,
 }
@@ -63,8 +66,11 @@ pub fn render_raw(raw: &[u8]) -> Result<Rendered, MimeError> {
             inline_images.insert(a.part_id.clone(), (part.mime_type, part.bytes));
         }
     }
+    let html = sanitized.as_ref().map(|s| s.html.clone());
+    let subject = Some(parsed.subject.as_str()).filter(|s| !s.trim().is_empty());
+    let verification_code = find_verification_code(subject, text.as_deref(), html.as_deref());
     Ok(Rendered {
-        html: sanitized.as_ref().map(|s| s.html.clone()),
+        html,
         text,
         layout,
         attachments: parsed.attachments.iter().filter(|a| !a.inline).cloned().collect(),
@@ -72,6 +78,7 @@ pub fn render_raw(raw: &[u8]) -> Result<Rendered, MimeError> {
         trackers: sanitized.as_ref().map_or(0, |s| s.trackers_removed),
         inline_images,
         list_unsubscribe: parsed.list_unsubscribe,
+        verification_code,
         sanitizer_version: SANITIZER_VERSION,
     })
 }
@@ -96,5 +103,13 @@ mod tests {
         assert!(r.html.is_none());
         assert_eq!(r.layout.blocks.len(), 1);
         assert!(!r.layout.quoted.is_empty());
+        assert_eq!(r.verification_code, None, "ordinary mail has no code");
+    }
+
+    #[test]
+    fn finds_the_verification_code_once() {
+        let raw = b"From: Acme <no-reply@acme.example>\r\nSubject: Your Acme sign-in code\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi,\r\n\r\nYour verification code is 282543. It expires in 10 minutes.\r\n";
+        let r = render_raw(raw).unwrap();
+        assert_eq!(r.verification_code.as_deref(), Some("282543"));
     }
 }

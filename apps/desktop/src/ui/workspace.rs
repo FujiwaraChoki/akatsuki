@@ -8,8 +8,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, Subscription,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
+    Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use jiff::tz::TimeZone;
 
@@ -163,6 +163,16 @@ pub struct ThreadView {
     pub show_quoted: HashSet<String>,
     /// Bodies.
     pub bodies: HashMap<String, Result<Arc<Rendered>, String>>,
+}
+
+impl ThreadView {
+    /// The verification code of the newest message that has one (bodies loaded so far).
+    pub fn newest_code(&self) -> Option<&str> {
+        self.messages.iter().rev().find_map(|m| match self.bodies.get(m.id.as_str()) {
+            Some(Ok(r)) => r.verification_code.as_deref(),
+            _ => None,
+        })
+    }
 }
 
 /// Search beyond the local index for the list on screen (§11.2).
@@ -501,6 +511,18 @@ impl Workspace {
         if changed {
             cx.notify();
         }
+    }
+
+    /// The verification code of the open conversation's newest message that has one.
+    pub(crate) fn open_code(&self) -> Option<String> {
+        let t = self.thread.as_ref().filter(|t| self.vm.open.as_deref() == Some(t.id.as_str()))?;
+        t.newest_code().map(str::to_owned)
+    }
+
+    /// Copies a verification code and says so in the status bar.
+    pub(crate) fn copy_code(&mut self, code: &str, cx: &mut Context<'_, Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
+        self.toast("Code copied", false, cx);
     }
 
     pub(crate) fn toast(&mut self, text: impl Into<String>, undo: bool, cx: &mut Context<'_, Self>) {
@@ -848,6 +870,7 @@ impl Workspace {
             failures: !self.failures.is_empty(),
             local_drafts: store.local_drafts().is_ok_and(|d| !d.is_empty()),
             ai_undo: self.compose.as_ref().is_some_and(|c| c.ai_undo.is_some()),
+            verification_code: self.open_code().is_some(),
         }
     }
 

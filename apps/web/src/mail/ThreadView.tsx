@@ -3,7 +3,7 @@
 // First Light (SPEC §3.1.5, D-137): the serif subject with its chips inline, then only the newest message (and
 // any unread ones before it) in full. Earlier messages wait behind one quiet "N earlier messages" line; opened,
 // they are one-line rows separated by hairlines. No crumb, no from-line, no cards, no avatars.
-import { SYS } from "@akatsuki/mail-model";
+import { findVerificationCode, SYS } from "@akatsuki/mail-model";
 import { Badge, Heading, Spinner } from "@akatsuki/ui";
 import { splitQuoted } from "@akatsuki/wire";
 import { useEffect, useMemo, useState } from "react";
@@ -17,6 +17,7 @@ import { displayName, fileSize, fullDate, messageWhen } from "../lib/format.ts";
 import { useTheme } from "../lib/theme.ts";
 import type { BodyLoader, BodyState } from "./bodyCache.ts";
 import { isPlainLooking, prepareHtml, textParagraphs } from "./bodyHtml.ts";
+import { CodeCard } from "./CodeCard.tsx";
 import { MessageFrame } from "./MessageFrame.tsx";
 
 /** Body states for the messages of a thread; starts (or joins) the thread's body stream. */
@@ -151,6 +152,7 @@ export function ThreadView({
           <li key={m._id}>
             <MessageView
               meta={m}
+              subject={thread.subject}
               state={bodies.get(m._id) ?? { status: "loading" }}
               expanded={m === last || expanded.has(m._id)}
               collapsible={m !== last}
@@ -196,6 +198,8 @@ function defaultExpanded(messages: MessageMeta[]): Set<string> {
 
 interface MessageViewProps {
   meta: MessageMeta;
+  /** The thread's subject: verification emails often carry the code there. */
+  subject: string;
   state: BodyState;
   expanded: boolean;
   /** The newest message is always open: its header is not a toggle. */
@@ -210,6 +214,7 @@ interface MessageViewProps {
 
 function MessageView({
   meta,
+  subject,
   state,
   expanded,
   collapsible,
@@ -256,6 +261,7 @@ function MessageView({
         <div className="ak-message__body">
           <Body
             meta={meta}
+            subject={subject}
             state={state}
             prefs={prefs}
             showImages={showImages}
@@ -270,6 +276,7 @@ function MessageView({
 
 function Body({
   meta,
+  subject,
   state,
   prefs,
   showImages,
@@ -277,6 +284,7 @@ function Body({
   onRetry,
 }: {
   meta: MessageMeta;
+  subject: string;
   state: BodyState;
   prefs: Prefs;
   showImages: boolean;
@@ -295,6 +303,7 @@ function Body({
   return (
     <ReadyBody
       meta={meta}
+      subject={subject}
       body={state.body}
       prefs={prefs}
       showImages={showImages}
@@ -305,12 +314,14 @@ function Body({
 
 function ReadyBody({
   meta,
+  subject,
   body,
   prefs,
   showImages,
   onShowImages,
 }: {
   meta: MessageMeta;
+  subject: string;
   body: MessageBody;
   prefs: Prefs;
   showImages: boolean;
@@ -330,6 +341,11 @@ function ReadyBody({
     [body.html, body.quoted.htmlStart],
   );
   const html = split ? (showQuoted ? `${split.visible}${split.quoted}` : split.visible) : null;
+  // Only the new part of the message: a code quoted from an earlier email is stale.
+  const code = useMemo(() => {
+    const text = body.text ? splitQuoted(body.text, body.quoted.textStart).visible : null;
+    return findVerificationCode({ subject, text, html: split?.visible ?? null });
+  }, [subject, body.text, body.quoted.textStart, split]);
   const prepared = useMemo(
     () => (html !== null ? prepareHtml(html, { showImages: allowImages, syncOrigin, cidImages }) : null),
     [html, allowImages, syncOrigin, cidImages],
@@ -365,6 +381,7 @@ function ReadyBody({
   const plainLooking = useMemo(() => (prepared ? isPlainLooking(prepared.html) : false), [prepared]);
   return (
     <>
+      {code && <CodeCard code={code} />}
       {blocked > 0 && !allowImages && (
         // One quiet line, no tinted box (SPEC §3.1.5).
         <p className="ak-images-banner" role="note">

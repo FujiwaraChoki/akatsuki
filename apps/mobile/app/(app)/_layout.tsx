@@ -36,8 +36,8 @@ function GlobalKeys() {
       router.push({ pathname: "/palette", params: { scopes: keyboard.activeScopes().join(",") } }),
     "help.shortcuts": () => router.push("/settings/shortcuts"),
     "compose.new": () => router.push("/compose"),
-    "search.open": () => router.push("/search"),
-    "settings.open": () => router.push("/settings"),
+    "search.open": () => router.navigate("/search"),
+    "settings.open": () => router.navigate("/settings"),
     undo: () => {
       undoLast();
     },
@@ -58,8 +58,8 @@ function GlobalKeys() {
     "sends.scheduled": () => router.push("/scheduled"),
     "compose.continueDraft": () => go("go.drafts"),
     // The search screen registers its own handlers for these; from elsewhere they open it.
-    "search.ai": () => router.push("/search"),
-    "search.fullMailbox": () => router.push("/search"),
+    "search.ai": () => router.navigate("/search"),
+    "search.fullMailbox": () => router.navigate("/search"),
   });
   return null;
 }
@@ -144,11 +144,9 @@ function ShellStack() {
   const t = useTheme();
   return (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.colors.background } }}>
-      <Stack.Screen name="inbox" />
+      <Stack.Screen name="(tabs)" />
       <Stack.Screen name="thread/[threadId]" />
-      <Stack.Screen name="search" options={{ animation: "fade" }} />
       <Stack.Screen name="reminders" />
-      <Stack.Screen name="settings/index" />
       <Stack.Screen name="settings/ai" />
       <Stack.Screen name="settings/shortcuts" />
       <Stack.Screen name="settings/labels" />

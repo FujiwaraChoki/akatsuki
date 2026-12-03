@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useOverlayFrame } from "../lib/fold";
 import { useTheme } from "../theme/ThemeProvider";
 import {
   INSTRUCTION_MAX,
@@ -38,6 +39,7 @@ export function ComposeAiSheet({
 }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const frame = useOverlayFrame();
   const [instruction, setInstruction] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const submit = () => {
@@ -58,6 +60,9 @@ export function ComposeAiSheet({
           backgroundColor: t.colors.background,
           borderTopLeftRadius: t.radius.xl,
           borderTopRightRadius: t.radius.xl,
+          // Clear of the vertical bar rail, and beside the fold on an open iPhone Duo.
+          marginLeft: frame.left,
+          marginRight: frame.right,
           padding: t.space[2],
           paddingBottom: insets.bottom + t.space[2],
           gap: t.space["1_5"],

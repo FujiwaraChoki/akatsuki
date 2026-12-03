@@ -11,6 +11,7 @@ import * as haptics from "../lib/haptics";
 import { type ActionName, type ThreadRef, useThreadActions } from "../state/actions";
 import { useKeyboard, useShortcuts } from "../state/keyboard";
 import { useMail } from "../state/mail";
+import { useReading } from "../state/reading";
 import { setPickerTargets } from "../state/targets";
 import { showToast } from "../state/toasts";
 import { useTheme } from "../theme/ThemeProvider";
@@ -124,6 +125,10 @@ export function ThreadList({
   const [selection, setSelection] = useState<Selection>(EMPTY_SELECTION);
   const [more, setMore] = useState(false);
   const selecting = isSelecting(selection);
+  // Under a ReadingSplit a row opens into the pane beside the list when the window is wide.
+  const reading = useReading();
+  const open = reading?.open ?? openThread;
+  const activeId = reading?.activeId ?? null;
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000);
@@ -235,7 +240,7 @@ export function ThreadList({
   useShortcuts("list", {
     "nav.next": () => move(1),
     "nav.prev": () => move(-1),
-    "nav.open": onSelected((r) => (selecting ? onToggle(r._id) : openThread(r._id))),
+    "nav.open": onSelected((r) => (selecting ? onToggle(r._id) : open(r._id))),
     "nav.back": () => {
       if (selecting) clear();
     },
@@ -367,13 +372,14 @@ export function ThreadList({
         ref={listRef}
         data={models}
         keyExtractor={(m) => m.id}
-        extraData={[cursor, selection]}
+        extraData={[cursor, selection, activeId]}
         renderItem={({ item, index }) => (
           <ThreadRow
             model={item}
             sides={sides[index]!}
             selected={index === cursor}
-            onOpen={openThread}
+            active={item.id === activeId}
+            onOpen={open}
             onSwipe={onSwipe}
             onLongPress={onLongPress}
             selecting={selecting}

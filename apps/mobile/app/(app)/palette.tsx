@@ -12,6 +12,7 @@ import { FlatList, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NO_OUTLINE, Txt } from "../../src/components/ui";
 import { errorText } from "../../src/lib/errors";
+import { useOverlayFrame } from "../../src/lib/fold";
 import { newClientId } from "../../src/lib/ids";
 import { signOutEverywhereOnDevice } from "../../src/lib/session";
 import { useThreadActions } from "../../src/state/actions";
@@ -36,6 +37,7 @@ type Mode = "commands" | "labels" | "label" | "move";
 export default function Palette() {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const frame = useOverlayFrame();
   const mail = useMail();
   const keyboard = useKeyboard();
   const actions = useThreadActions();
@@ -123,7 +125,7 @@ export default function Palette() {
     if (rest.startsWith("theme.")) return void patch({ theme: rest.slice(6) as "system" | "light" | "dark" });
     if (rest.startsWith("density."))
       return void patch({ density: rest.slice(8) as "compact" | "comfortable" });
-    if (rest === "settings") return router.push("/settings");
+    if (rest === "settings") return router.navigate("/settings");
     if (rest === "settings.ai") return router.push("/settings/ai");
     if (rest === "settings.shortcuts") return router.push("/settings/shortcuts");
     if (rest === "settings.snippets") return router.push("/settings/snippets");
@@ -216,7 +218,9 @@ export default function Palette() {
       style={{
         flex: 1,
         paddingTop: insets.top + t.space[4],
-        paddingHorizontal: t.space[2],
+        // Clear of the vertical bar rail; on an open iPhone Duo, on the page beside the fold.
+        paddingLeft: frame.left + t.space[2],
+        paddingRight: frame.right + t.space[2],
         backgroundColor: t.colors.scrimLight,
       }}
     >

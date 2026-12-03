@@ -6,6 +6,7 @@ import { router } from "expo-router";
 import { useMemo, useState } from "react";
 import { FlatList, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useOverlayFrame } from "../lib/fold";
 import { useTheme } from "../theme/ThemeProvider";
 import { SheetModal } from "./SheetModal";
 import { Button, Txt } from "./ui";
@@ -30,6 +31,7 @@ export function SnippetSheet({
 }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const frame = useOverlayFrame();
   const [q, setQ] = useState("");
   const rows = useMemo(() => rankSnippets(snippets ?? [], q), [snippets, q]);
   return (
@@ -46,6 +48,9 @@ export function SnippetSheet({
           backgroundColor: t.colors.background,
           borderTopLeftRadius: t.radius.xl,
           borderTopRightRadius: t.radius.xl,
+          // Clear of the vertical bar rail, and beside the fold on an open iPhone Duo.
+          marginLeft: frame.left,
+          marginRight: frame.right,
           paddingTop: t.space[2],
           paddingBottom: insets.bottom + t.space[1],
         }}

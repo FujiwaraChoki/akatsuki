@@ -10,18 +10,21 @@ import { usePaginatedQuery, useQuery } from "convex/react";
 import { router } from "expo-router";
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, TextInput, View } from "react-native";
-import { EgressLine } from "../../src/components/Egress";
-import { EmptyState } from "../../src/components/EmptyState";
-import { HeaderButton } from "../../src/components/Header";
-import { openThread, ThreadList } from "../../src/components/ThreadList";
-import { Button, Chip, NO_OUTLINE, Row, Screen, Spinner, Txt } from "../../src/components/ui";
-import { aiStatusText, useAiEnv } from "../../src/lib/ai";
-import { worker } from "../../src/lib/clients";
-import { errorText } from "../../src/lib/errors";
-import { useShortcuts } from "../../src/state/keyboard";
-import { useMail } from "../../src/state/mail";
-import { useTheme } from "../../src/theme/ThemeProvider";
-import { displayName } from "../../src/vm/format";
+import { EgressLine } from "../../../src/components/Egress";
+import { EmptyState } from "../../../src/components/EmptyState";
+import { Header } from "../../../src/components/Header";
+import { Icon } from "../../../src/components/Icon";
+import { ReadingSplit } from "../../../src/components/ReadingSplit";
+import { ThreadList } from "../../../src/components/ThreadList";
+import { Button, Chip, NO_OUTLINE, Row, Screen, Spinner, Txt } from "../../../src/components/ui";
+import { aiStatusText, useAiEnv } from "../../../src/lib/ai";
+import { worker } from "../../../src/lib/clients";
+import { errorText } from "../../../src/lib/errors";
+import { useShortcuts } from "../../../src/state/keyboard";
+import { useMail } from "../../../src/state/mail";
+import { useReading } from "../../../src/state/reading";
+import { useTheme } from "../../../src/theme/ThemeProvider";
+import { displayName } from "../../../src/vm/format";
 import {
   insertOperator,
   OPERATOR_HINTS,
@@ -29,17 +32,18 @@ import {
   searchModel,
   searchNow,
   unsupportedNotice,
-} from "../../src/vm/search";
-import type { ThreadRowLike } from "../../src/vm/threadList";
+} from "../../../src/vm/search";
+import type { ThreadRowLike } from "../../../src/vm/threadList";
 
 function ProviderHit({ threadId }: { threadId: string }) {
+  const reading = useReading();
   const r = useQuery(api.mail.getThread, { threadId: threadId as Id<"threads"> });
   if (!r) return null;
   return (
     <Row
       title={r.thread.subject || "(no subject)"}
       detail={displayName(r.thread.lastFrom)}
-      onPress={() => openThread(threadId)}
+      onPress={() => reading?.open(threadId)}
     />
   );
 }
@@ -110,6 +114,11 @@ export default function Search() {
     { initialNumItems: 30 },
   );
 
+  const order = useMemo(
+    () => [...results.results.map((r) => r._id as string), ...provider.ids],
+    [results.results, provider.ids],
+  );
+
   // `unsupported` and the AST come with every page; read them from the latest page result.
   const unsupported =
     useQuery(
@@ -142,7 +151,10 @@ export default function Search() {
   useShortcuts("search", {
     "search.ai": () => void askAi(),
     "search.fullMailbox": () => void searchFullMailbox(),
-    "search.close": () => router.back(),
+    "search.close": () => {
+      input.current?.blur();
+      router.navigate("/inbox");
+    },
     "search.submit": () => {
       setQuery(text);
       input.current?.blur();
@@ -234,88 +246,88 @@ export default function Search() {
   );
 
   return (
-    <Screen>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: t.space[1],
-          paddingHorizontal: t.space[2],
-          paddingVertical: t.space[1],
-        }}
-      >
-        <TextInput
-          ref={input}
-          accessibilityLabel="Search mail"
-          value={text}
-          onChangeText={(v) => {
-            setText(v);
-            if (nl.state !== "busy") setNl({ state: "idle" });
-          }}
-          onSubmitEditing={() => setQuery(text)}
-          placeholder="Search: from:ana is:unread budget"
-          placeholderTextColor={t.colors.muted}
-          selectionColor={t.colors.dawn}
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          clearButtonMode="while-editing"
-          maxLength={600}
-          style={[
-            t.text.reading,
-            {
-              flex: 1,
+    <ReadingSplit owner="search" order={order}>
+      <Screen>
+        <Header variant="large" title="Search" />
+        <View style={{ paddingHorizontal: t.space[2], paddingBottom: t.space["1_5"] }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: t.space[1],
               minHeight: 44,
-              color: t.colors.text,
-              paddingHorizontal: t.space["1_5"],
-              borderRadius: t.radius.md,
+              paddingLeft: t.space["1_5"],
+              borderRadius: t.radius.full,
               backgroundColor: t.colors.surface,
-            },
-            NO_OUTLINE,
-          ]}
-        />
-        <HeaderButton label="Cancel" onPress={() => router.back()} />
-      </View>
-      {model.empty ? (
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: t.space["0_5"],
-            paddingHorizontal: t.space[2],
-          }}
-        >
-          {OPERATOR_HINTS.map((h) => (
-            <Chip
-              key={h.label}
-              mono
-              label={h.label}
-              onPress={() => setText((q) => insertOperator(q, h.insert))}
-            />
-          ))}
-        </View>
-      ) : (
-        <View style={{ flex: 1 }}>
-          <ThreadList
-            rows={results.results as ThreadRowLike[]}
-            viewLabelKey="all"
-            header={header}
-            onEndReached={() => {
-              if (results.status === "CanLoadMore") results.loadMore(30);
             }}
-            empty={
-              results.status === "LoadingFirstPage" ? (
-                <View style={{ padding: t.space[4], alignItems: "center" }}>
-                  <Spinner />
-                </View>
-              ) : (
-                <EmptyState title="No results" body="Try fewer words, or search the full mailbox." />
-              )
-            }
-          />
+          >
+            <Icon name="search" size={17} color={t.colors.muted} />
+            <TextInput
+              ref={input}
+              accessibilityLabel="Search mail"
+              value={text}
+              onChangeText={(v) => {
+                setText(v);
+                if (nl.state !== "busy") setNl({ state: "idle" });
+              }}
+              onSubmitEditing={() => setQuery(text)}
+              placeholder="People, subjects, from:ana is:unread"
+              placeholderTextColor={t.colors.muted}
+              selectionColor={t.colors.dawn}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="search"
+              clearButtonMode="while-editing"
+              maxLength={600}
+              style={[
+                t.text.reading,
+                { flex: 1, minHeight: 44, color: t.colors.text, paddingRight: t.space["1_5"] },
+                NO_OUTLINE,
+              ]}
+            />
+          </View>
         </View>
-      )}
-    </Screen>
+        {model.empty ? (
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              gap: t.space["0_5"],
+              paddingHorizontal: t.space[2],
+              paddingTop: t.space[1],
+            }}
+          >
+            {OPERATOR_HINTS.map((h) => (
+              <Chip
+                key={h.label}
+                mono
+                label={h.label}
+                onPress={() => setText((q) => insertOperator(q, h.insert))}
+              />
+            ))}
+          </View>
+        ) : (
+          <View style={{ flex: 1 }}>
+            <ThreadList
+              rows={results.results as ThreadRowLike[]}
+              viewLabelKey="all"
+              header={header}
+              onEndReached={() => {
+                if (results.status === "CanLoadMore") results.loadMore(30);
+              }}
+              empty={
+                results.status === "LoadingFirstPage" ? (
+                  <View style={{ padding: t.space[4], alignItems: "center" }}>
+                    <Spinner />
+                  </View>
+                ) : (
+                  <EmptyState title="No results" body="Try fewer words, or search the full mailbox." />
+                )
+              }
+            />
+          </View>
+        )}
+      </Screen>
+    </ReadingSplit>
   );
 }

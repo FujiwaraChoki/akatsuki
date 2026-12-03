@@ -46,6 +46,8 @@ pub mod ids {
     pub const GO_SPLIT_PREFIX: &str = "go.split:";
     /// Switch account filter: `go.account:<accountId>` (empty = all accounts).
     pub const GO_ACCOUNT_PREFIX: &str = "go.account:";
+    /// Copy the open conversation's verification code (the reader's "Copy code" card).
+    pub const COPY_CODE: &str = "reader.copyCode";
 }
 
 /// One palette row.
@@ -96,6 +98,8 @@ pub struct PaletteContext {
     pub local_drafts: bool,
     /// The composer has AI changes to undo.
     pub ai_undo: bool,
+    /// The open conversation has a verification code to copy.
+    pub verification_code: bool,
 }
 
 /// Whether a palette shortcut of `scope` applies in this context, as its key would before the palette opened
@@ -157,6 +161,12 @@ pub fn palette_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             if ctx.ai_undo {
                 items.push(row(ids::AI_UNDO, "Undo the AI change", "Compose", None, false));
             }
+        }
+        if ctx.thread_open && ctx.verification_code {
+            items.push(PaletteItem {
+                keywords: vec!["otp".into(), "one-time".into(), "2fa".into(), "passcode".into()],
+                ..row(ids::COPY_CODE, "Copy verification code", "Conversation", None, false)
+            });
         }
         for (key, name) in &ctx.splits {
             items.push(row(
@@ -321,6 +331,19 @@ mod tests {
         assert!(composing.iter().any(|i| i.id == sc::OPS_RETRY));
         assert!(composing.iter().any(|i| i.id == ids::SETTINGS_SNIPPETS));
         assert!(composing.iter().any(|i| i.id == sc::LABELS_CREATE));
+    }
+
+    #[test]
+    fn copy_code_is_offered_only_when_the_open_conversation_has_one() {
+        let without = palette_items(&ctx());
+        assert!(without.iter().all(|i| i.id != ids::COPY_CODE));
+        let with = palette_items(&PaletteContext { verification_code: true, ..ctx() });
+        let row = with.iter().find(|i| i.id == ids::COPY_CODE).expect("listed");
+        assert_eq!(row.label, "Copy verification code");
+        assert_eq!(row.hint, None, "no default key");
+        assert_eq!(filter(with.clone(), "otp")[0].id, ids::COPY_CODE);
+        let closed = palette_items(&PaletteContext { verification_code: true, thread_open: false, ..ctx() });
+        assert!(closed.iter().all(|i| i.id != ids::COPY_CODE));
     }
 
     #[test]

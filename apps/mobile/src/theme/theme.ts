@@ -197,6 +197,8 @@ export interface Theme {
     empty: TextStyleSpec;
     /** The sign-in headline (`text.brand.title` at the mobile size). */
     display: TextStyleSpec;
+    /** Tab roots' large title (Inbox, Search, Settings): Instrument Serif 36. */
+    large: TextStyleSpec;
   };
 }
 
@@ -230,6 +232,7 @@ export function makeTheme(mode: ThemeMode): Theme {
       heading: textStyle("heading"),
       empty: textStyle("empty"),
       display: { ...textStyle("heading"), fontSize: 40, lineHeight: 40, letterSpacing: -0.8 },
+      large: { ...textStyle("heading"), fontSize: 36, lineHeight: 42, letterSpacing: -0.5 },
     },
   };
 }

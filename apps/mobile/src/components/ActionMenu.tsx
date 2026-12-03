@@ -3,6 +3,7 @@
 
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useOverlayFrame } from "../lib/fold";
 import { useTheme } from "../theme/ThemeProvider";
 import { Icon, type IconName } from "./Icon";
 import { SheetModal } from "./SheetModal";
@@ -31,6 +32,7 @@ export function ActionMenu({
 }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const frame = useOverlayFrame();
   return (
     <SheetModal visible={visible} transparent fade onRequestClose={onClose} statusBarTranslucent>
       <Pressable
@@ -42,8 +44,8 @@ export function ActionMenu({
         accessibilityViewIsModal
         style={{
           position: "absolute",
-          left: 0,
-          right: 0,
+          left: frame.left,
+          right: frame.right,
           bottom: 0,
           maxHeight: "75%",
           backgroundColor: t.colors.background,

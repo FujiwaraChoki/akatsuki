@@ -4,12 +4,14 @@
 //! - [`apply_ops`]: visible state as a pure function of synced state and pending actions (§5.1).
 //! - [`rules`]: split and filter rule matching on metadata (§3.4).
 //! - [`aggregates`]: thread-level label keys derived from message keys (§4.4 step 3).
+//! - [`codes`]: the verification code in a sign-in email, for the reader's "Copy code" button.
 //!
 //! The TypeScript twin is `packages/mail-model` (interim: `convex/lib/model.ts`, D-126). Both run the
 //! fixtures in `packages/mail-model/fixtures/*.json`.
 
 pub mod aggregates;
 pub mod apply_ops;
+pub mod codes;
 pub mod label_key;
 pub mod rules;
 #[cfg(test)]
@@ -18,6 +20,7 @@ mod shared_fixtures;
 use serde::{Deserialize, Serialize};
 
 pub use apply_ops::{ApplyContext, Visible, apply_action, apply_ops};
+pub use codes::find_verification_code;
 pub use label_key::{LabelKey, LabelKeyError, SplitKey, SysKey, is_label_key, parse_label_key};
 
 /// An email address with an optional display name (`vAddr`). `email` is lowercased and trimmed

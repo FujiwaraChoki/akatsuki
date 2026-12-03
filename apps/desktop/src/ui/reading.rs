@@ -8,7 +8,7 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_shortcuts::ids as sc;
 
 use super::body;
-use super::widgets::{chip, crumb, icon, keys, pill, triage_label};
+use super::widgets::{Kind, chip, crumb, icon, keys, label, pill, triage_label};
 use super::workspace::Workspace;
 use crate::keys::caps;
 use crate::theme::{fonts, styles};
@@ -173,6 +173,39 @@ impl Workspace {
         )
     }
 
+    /// The "Copy code" card at the top of a verification email (like Gmail's): a quiet surface with
+    /// a sentence-case label, the code in mono and a hairline button.
+    fn code_card(&self, i: usize, code: &str, cx: &mut Context<'_, Self>) -> AnyElement {
+        let t = self.theme;
+        let copy = code.to_owned();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(akatsuki_tokens::radius::LG))
+            .bg(t.surface)
+            .child(
+                div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(2.)).child(label(&t, "Verification code")).child(
+                    div()
+                        .font_family(fonts::MONO)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(22.))
+                        .line_height(px(30.))
+                        .text_color(t.fg)
+                        .truncate()
+                        .child(code.to_owned()),
+                ),
+            )
+            .child(
+                pill(&t, ("copy-code", i), "Copy code", Kind::Secondary)
+                    .bg(t.bg)
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_code(&copy, cx))),
+            )
+            .into_any_element()
+    }
+
     /// The reader pane with nothing open (three-pane layout).
     pub(crate) fn render_no_thread(&mut self, _cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
@@ -333,6 +366,9 @@ impl Workspace {
                     None => msg = msg.child(div().text_color(t.muted).child("Loading…")),
                     Some(Err(e)) => msg = msg.child(div().text_color(t.accent_text).child(format!("! {e}"))),
                     Some(Ok(r)) => {
+                        if let Some(code) = &r.verification_code {
+                            msg = msg.child(self.code_card(i, code, cx));
+                        }
                         // Notices are one tertiary line (§3.1.5).
                         let mut notice: Vec<String> = Vec::new();
                         if r.remote_images > 0 {

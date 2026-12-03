@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { type AiEnv, type AiStatus, aiStatusText } from "../lib/ai";
 import { transcribeRecording } from "../lib/dictation";
 import { errorText } from "../lib/errors";
+import { useOverlayFrame } from "../lib/fold";
 import * as haptics from "../lib/haptics";
 import { deleteRecording } from "../lib/recordingFile";
 import { useTheme } from "../theme/ThemeProvider";
@@ -44,6 +45,7 @@ export function DictationSheet({
 }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const frame = useOverlayFrame();
   const recorder = useAudioRecorder(OPTIONS);
   const [phase, dispatch] = useReducer(dictationReducer, { kind: "ready" });
   const [status, setStatus] = useState<AiStatus>("loading");
@@ -169,6 +171,9 @@ export function DictationSheet({
           backgroundColor: t.colors.background,
           borderTopLeftRadius: t.radius.xl,
           borderTopRightRadius: t.radius.xl,
+          // Clear of the vertical bar rail, and beside the fold on an open iPhone Duo.
+          marginLeft: frame.left,
+          marginRight: frame.right,
           padding: t.space[2],
           paddingBottom: insets.bottom + t.space[2],
           gap: t.space["1_5"],

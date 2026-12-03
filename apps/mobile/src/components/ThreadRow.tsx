@@ -37,12 +37,14 @@ const SWIPE_ICON: Record<SwipeActionId, IconName> = {
 };
 
 /** Height of a row (spec §2.2 `layout.rowHeightTouch`). */
-export const ROW_HEIGHT = 64;
+export const ROW_HEIGHT = 72;
 
 export interface ThreadRowProps {
   model: ThreadRowModel;
   sides: SwipeSides;
   selected: boolean;
+  /** Open in the reading pane beside the list (wide windows). */
+  active?: boolean;
   onOpen: (id: string) => void;
   onSwipe: (id: string, action: SwipeAction) => void;
   onLongPress?: (id: string) => void;
@@ -57,6 +59,7 @@ function ThreadRowImpl({
   model,
   sides,
   selected,
+  active = false,
   onOpen,
   onSwipe,
   onLongPress,
@@ -152,15 +155,7 @@ function ThreadRowImpl({
   }));
 
   return (
-    <View
-      onLayout={onLayout}
-      style={{
-        backgroundColor: t.colors.background,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: t.colors.borderSubtle,
-        marginLeft: 0,
-      }}
-    >
+    <View onLayout={onLayout} style={{ backgroundColor: t.colors.background }}>
       <View
         style={[StyleSheet.absoluteFill, { flexDirection: "row" }]}
         accessibilityElementsHidden
@@ -239,7 +234,7 @@ function ThreadRowImpl({
             onLongPress={onLongPress ? () => onLongPress(model.id) : undefined}
             delayLongPress={350}
             accessibilityRole={selecting ? "checkbox" : "button"}
-            accessibilityState={selecting ? { checked } : undefined}
+            accessibilityState={selecting ? { checked } : active ? { selected: true } : undefined}
             accessibilityLabel={model.accessibilityLabel}
             accessibilityHint={selecting ? "Adds or removes it from the selection" : "Opens the conversation"}
             accessibilityActions={
@@ -254,9 +249,14 @@ function ThreadRowImpl({
               height: ROW_HEIGHT,
               flexDirection: "row",
               alignItems: "center",
-              paddingRight: t.space[2],
-              paddingLeft: 10,
-              backgroundColor: checked || pressed || selected ? t.colors.surfaceStrong : t.colors.background,
+              paddingRight: 20,
+              paddingLeft: 6,
+              backgroundColor:
+                checked || pressed || selected
+                  ? t.colors.surfaceStrong
+                  : active
+                    ? t.colors.surface
+                    : t.colors.background,
             })}
           >
             {selecting ? (
@@ -279,7 +279,7 @@ function ThreadRowImpl({
                 </View>
               </View>
             ) : (
-              <View style={{ width: 14, alignItems: "flex-start", alignSelf: "flex-start", paddingTop: 20 }}>
+              <View style={{ width: 14, alignItems: "center", alignSelf: "flex-start", paddingTop: 23 }}>
                 {model.unread ? (
                   <View
                     style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.colors.foreground }}
@@ -287,7 +287,7 @@ function ThreadRowImpl({
                 ) : null}
               </View>
             )}
-            <View style={{ flex: 1, gap: 2, opacity: model.pending ? 0.8 : 1 }}>
+            <View style={{ flex: 1, gap: 3, opacity: model.pending ? 0.8 : 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Txt
                   variant={model.unread ? "unread" : "body"}
@@ -316,6 +316,17 @@ function ThreadRowImpl({
                 ) : null}
               </Txt>
             </View>
+            {/* A hairline under the text column only, so the list reads as type, not a grid. */}
+            <View
+              style={{
+                position: "absolute",
+                left: 20,
+                right: 0,
+                bottom: 0,
+                height: StyleSheet.hairlineWidth,
+                backgroundColor: t.colors.borderSubtle,
+              }}
+            />
           </Pressable>
         </Animated.View>
       </GestureDetector>

@@ -23,6 +23,10 @@
       "types": "./src/optimistic.ts",
       "default": "./src/optimistic.ts"
     },
+    "./codes": {
+      "types": "./src/codes.ts",
+      "default": "./src/codes.ts"
+    },
     "./snippets": {
       "types": "./src/snippets.ts",
       "default": "./src/snippets.ts"

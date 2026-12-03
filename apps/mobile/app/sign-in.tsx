@@ -16,8 +16,10 @@ import { Dot, DotHeadline, Horizon } from "../src/components/Brand";
 import { Button, Field, Screen, Txt } from "../src/components/ui";
 import { ENV } from "../src/env";
 import { authClient, sendMagicLink, sendOtp, signInSocial, verifyOtp } from "../src/lib/auth";
+import { useFold } from "../src/lib/fold";
 import { useTheme } from "../src/theme/ThemeProvider";
 import { isEmail } from "../src/vm/compose";
+import { overlayFrame } from "../src/vm/split";
 
 type Step = { kind: "email" } | { kind: "link_sent" } | { kind: "otp" };
 
@@ -26,7 +28,10 @@ const PROVIDER_TITLES = { google: "Continue with Google", microsoft: "Continue w
 
 export default function SignIn() {
   const t = useTheme();
-  const { height } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
+  // On an open iPhone Duo the form sits on the right-hand page, never across the fold.
+  const fold = useFold();
+  const page = overlayFrame(width, { left: 0, right: 0 }, fold).left;
   const session = authClient!.useSession();
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -91,7 +96,10 @@ export default function SignIn() {
     <Screen edges={["top", "bottom", "left", "right"]}>
       {/* The horizon (spec §2.10): static, behind the footer. */}
       <Horizon style={{ top: Math.round(height * 0.78) - 64 }} />
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={{ flex: 1, marginLeft: page }}
+      >
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{

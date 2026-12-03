@@ -69,6 +69,10 @@ impl Workspace {
             cmd::SETTINGS_LABELS => self.open_settings(SettingsTab::Labels, window, cx),
             cmd::SETTINGS_SNIPPETS => self.open_settings(SettingsTab::Snippets, window, cx),
             _ if !self.signed_in() => return false,
+            cmd::COPY_CODE => match self.open_code() {
+                Some(code) => self.copy_code(&code, cx),
+                None => self.toast("No verification code in this conversation", false, cx),
+            },
             sc::COMPOSE_SEND_LATER if self.compose.is_some() => {
                 self.open_palette(Overlay::Picker(PickerKind::SendLater), window, cx)
             }

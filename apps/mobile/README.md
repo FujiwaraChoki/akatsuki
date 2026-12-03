@@ -58,9 +58,26 @@ Without the variables the app shows which ones are missing instead of starting.
 ## Look (First Light, D-469 to D-472)
 
 Ink on paper, hairlines, red only for the brand dot, carets, recording, errors, the sign-in
-button and the long-swipe Trash layer. Icons come from the shared stroke set through `node scripts/icons.mjs`
-(`src/components/_generated/iconData.ts`, checked by `test/icons.test.ts`). Toasts, sheets and swipes respect the
-system's reduced-motion setting.
+button and the long-swipe Trash layer. Navigation is a system tab bar at the bottom (`expo-router/native-tabs`:
+Inbox, Settings, and Search as its own trailing button; Liquid Glass on iOS 26+, in the vertical bar rail on a
+folded iPhone Duo or in landscape on iOS 27), each tab root under a large Instrument Serif title. Icons come from
+the shared stroke set through `node scripts/icons.mjs` (`src/components/_generated/iconData.ts`, checked by
+`test/icons.test.ts`). Toasts, sheets and swipes respect the system's reduced-motion setting.
+
+## iPhone Duo, iPad and foldables
+
+- Wide windows (an open iPhone Duo, iPad, Android foldables; `src/vm/split.ts`) show the list beside the open
+  conversation (`src/components/ReadingSplit.tsx`, Inbox and Search). On a Duo the two panes meet at the fold
+  reported by UIKit reserved regions (`react-native-reserved-regions`, iOS 27.1 SDK), so nothing sits in the crease;
+  elsewhere the list takes about a third behind a hairline. Archive, trash, spam, snooze or move from the pane and it
+  shows the next conversation, like the keyboard flow.
+- Folding keeps your place: the list is the same element in both layouts, a conversation open in the pane is pushed
+  full screen when the Duo closes, and comes back into the pane when it opens (`app/(app)/thread/[threadId].tsx`).
+- Toasts, menus, sheets, the command palette and the sign-in form clear the 84pt vertical bar rail and, on an open
+  Duo, sit on the right-hand page (`useOverlayFrame` in `src/lib/fold.tsx`). System sheets move off the fold on their
+  own.
+- Test in Xcode 27.1+ Device Hub with the iPhone Duo simulator: folded, open, partly open (book), landscape, and
+  folding with a conversation open.
 
 ## Checks
 
