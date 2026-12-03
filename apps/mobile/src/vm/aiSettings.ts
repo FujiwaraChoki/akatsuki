@@ -347,7 +347,7 @@ export function connectionTest(profile: AiProfile): ConnectionTest {
 
 /** The features a user can route to a provider of their own choosing, in settings order (web's table). */
 export const FEATURE_ROWS: readonly { feature: AiFeature; label: string }[] = [
-  { feature: "brief", label: "Prepared conversations" },
+  { feature: "thread_brief", label: "Prepared conversations" },
   { feature: "write", label: "Write with AI" },
   { feature: "rewrite", label: "Rewrite" },
   { feature: "nl_search", label: "Search with AI" },

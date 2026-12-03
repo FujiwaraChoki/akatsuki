@@ -217,7 +217,7 @@
       "profile": {
         "kind": "anthropic"
       },
-      "feature": "brief",
+      "feature": "thread_brief",
       "egress": "provider",
       "text": "Leaves this device: the conversation you open and what Akatsuki remembers about you, sent to api.anthropic.com"
     },

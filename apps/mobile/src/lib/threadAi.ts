@@ -49,7 +49,7 @@ export function useThreadBrief(input: ThreadBriefInput) {
   const [hidden, setHidden] = useState(false);
   const [asked, setAsked] = useState(false);
 
-  const ready = ai.loaded && ai.quickStatus("brief") === "ready";
+  const ready = ai.loaded && ai.quickStatus("thread_brief") === "ready";
   const fromSelf = lastFromSelf(messages, mail.selfEmails);
   const textChars = useMemo(
     () => messages.reduce((n, m) => n + visibleText(bodyOf(m.id), m.snippet).length, 0),
@@ -100,7 +100,7 @@ export function useThreadBrief(input: ThreadBriefInput) {
           memory: cur.memory,
           correspondents: correspondentsFor(cur.people, cur.rows),
         });
-        yield* runFeature("brief", vars, await context(signal));
+        yield* runFeature("thread_brief", vars, await context(signal));
       })(),
     [replies, userName, timeZone, selfEmails, context],
   );
@@ -116,7 +116,7 @@ export function useThreadBrief(input: ThreadBriefInput) {
     if (mode.kind === "auto" || state.status === "running" || state.status === "done") return null;
     let status: Awaited<ReturnType<typeof ai.check>>;
     try {
-      status = await ai.check("brief");
+      status = await ai.check("thread_brief");
     } catch (e) {
       return errorText(e);
     }
@@ -135,7 +135,7 @@ export function useThreadBrief(input: ThreadBriefInput) {
     /** "Prepare this conversation" belongs in the More menu. */
     showPrepare: showPrepareItem(mode),
     panel: briefPanel(state, { hidden }),
-    egress: ai.egress("brief"),
+    egress: ai.egress("thread_brief"),
     hide: () => setHidden(true),
     prepare,
     retry,

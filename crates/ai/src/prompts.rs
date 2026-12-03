@@ -45,7 +45,7 @@ pub const PROMPT_FEATURES: [AiFeature; 11] = [
     AiFeature::Triage,
     AiFeature::NlSearch,
     AiFeature::VoiceProfile,
-    AiFeature::Brief,
+    AiFeature::ThreadBrief,
     AiFeature::Write,
     AiFeature::Learn,
 ];

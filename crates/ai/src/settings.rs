@@ -282,7 +282,7 @@ fn egress_what(feature: AiRouteFeature) -> &'static str {
         AiRouteFeature::Default(_) => "the mail you run AI on",
         AiRouteFeature::Feature(f) => match f {
             AiFeature::Summarize | AiFeature::InstantReply | AiFeature::ExtractActions => "the thread you run this on",
-            AiFeature::Brief => "the conversation you open and what Akatsuki remembers about you",
+            AiFeature::ThreadBrief => "the conversation you open and what Akatsuki remembers about you",
             AiFeature::Write => "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you",
             AiFeature::Learn => "samples of your sent mail and what Akatsuki remembers about you",
             AiFeature::Compose => "your instruction, your draft and the thread you reply to",

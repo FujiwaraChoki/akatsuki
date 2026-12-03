@@ -156,7 +156,7 @@ describe("brief", () => {
     const b = briefVars({ thread, replies: true, person, memory, now: new Date(Date.UTC(2026, 9, 14, 9)) });
     expect(b.today).toBe("2026-10-14");
     expect(b.replies).toBe("yes");
-    expect(validateVars("brief", b).ok).toBe(true);
+    expect(validateVars("thread_brief", b).ok).toBe(true);
     const w = writeVars({ instruction: "yes, 14 people", thread, person });
     expect(w.draft).toBeNull();
     expect(validateVars("write", w).ok).toBe(true);

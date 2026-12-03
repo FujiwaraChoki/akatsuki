@@ -293,7 +293,7 @@ describe("AI", () => {
       backend.store.emit();
     });
   const briefs = (backend: ReturnType<typeof setup>["backend"]) =>
-    backend.store.extras.aiRequests.filter((r) => r.feature === "brief");
+    backend.store.extras.aiRequests.filter((r) => r.feature === "thread_brief");
   const TLDR = "They want your review of the attached notes before Friday's meeting.";
 
   it("nothing runs before consent; after it, opening a conversation prepares it and a reply fills the draft", async () => {

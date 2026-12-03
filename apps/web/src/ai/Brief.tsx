@@ -93,7 +93,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
   const emails = useMemo(() => people.map((p) => p.email), [people]);
   const known = backend.useCorrespondents(emails.length > 0 ? emails : null);
 
-  const status = ai.status("brief");
+  const status = ai.status("thread_brief");
   const consent = ai.settings.consent;
   const proactive = !!mod?.proactiveAllowed(consent as never);
   const [asked, setAsked] = useState(false);
@@ -144,7 +144,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
           memory: at.mem.memory,
           correspondents: correspondentsFor(at.people, at.known),
         });
-        return runRef.current("brief", vars, signal);
+        return runRef.current("thread_brief", vars, signal);
       });
     })();
     return () => {
@@ -189,7 +189,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
     const replies = stamp.endsWith(":r");
     briefStore(mod).retry(threadId, stamp, (signal) =>
       runRef.current(
-        "brief",
+        "thread_brief",
         mod.briefVars({
           thread,
           replies,
@@ -223,7 +223,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
 
   // Until AI is turned on the reader says nothing about it; Shift+S answers with a toast and a link.
   if (status === "loading" || status === "consent") return null;
-  const where = ai.provenance("brief");
+  const where = ai.provenance("thread_brief");
   const streaming = state.status === "running";
   const hasText = !!brief && (brief.tldr || brief.points.length > 0 || brief.asks.length > 0);
   const manual = !proactive;
@@ -351,7 +351,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
           {status === "ready" && (consent.version ?? 0) < 2 ? (
             <p className="ak-egress ak-ai__egress">
               Akatsuki can prepare each conversation as you open it: a summary, what is asked of you and three
-              replies. {ai.egress("brief")}.{" "}
+              replies. {ai.egress("thread_brief")}.{" "}
               <button
                 type="button"
                 className="ak-textbutton"
@@ -365,7 +365,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
               </button>
             </p>
           ) : (
-            <EgressNote ai={ai} feature="brief" className="ak-ai__egress" />
+            <EgressNote ai={ai} feature="thread_brief" className="ak-ai__egress" />
           )}
         </div>
       )}

@@ -78,7 +78,7 @@ const KINDS: { kind: Kind; label: string; hint: string; needsKey: boolean; needs
 const kindInfo = (k: Kind) => KINDS.find((x) => x.kind === k)!;
 
 const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
-  { id: "brief", label: "Conversation briefs" },
+  { id: "thread_brief", label: "Conversation briefs" },
   { id: "write", label: "Write with AI" },
   { id: "rewrite", label: "Rewrite" },
   { id: "nl_search", label: "Search with AI" },

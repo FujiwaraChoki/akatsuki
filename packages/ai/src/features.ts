@@ -361,11 +361,11 @@ export interface ContextInput {
   correspondents?: Correspondent[];
 }
 
-/** Vars for `brief`. Run them with `runFeature("brief", vars, ctx)` (it streams partial objects). */
+/** Vars for `brief`. Run them with `runFeature("thread_brief", vars, ctx)` (it streams partial objects). */
 export function briefVars(
   input: { thread: ThreadForTranscript; replies: boolean; now?: Date } & ContextInput,
 ) {
-  return withTranscript("brief", input.thread, {
+  return withTranscript("thread_brief", input.thread, {
     context: renderContext(input),
     today: today(input.now ?? new Date(), input.thread.timezone),
     replies: input.replies ? "yes" : "no",

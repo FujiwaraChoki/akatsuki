@@ -743,7 +743,7 @@ function cannedObject(feature: StreamedAiFeature, vars: Record<string, unknown>)
     }
     case "triage":
       return { items: [] };
-    case "brief":
+    case "thread_brief":
       return {
         tldr: "They want your review of the attached notes before Friday's meeting.",
         points: ["The draft agenda is ready.", "Meeting moved to 10:00."],

@@ -11,7 +11,7 @@ export const AI_FEATURES = [
   "triage",
   "nl_search",
   "voice_profile",
-  "brief",
+  "thread_brief",
   "write",
   "learn",
   "dictation",

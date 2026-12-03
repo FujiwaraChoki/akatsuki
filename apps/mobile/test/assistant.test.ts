@@ -307,7 +307,7 @@ describe("consent version 2", () => {
 
   it("routes the new features and no longer lists the ones they replace", () => {
     const features = FEATURE_ROWS.map((r) => r.feature);
-    for (const f of ["brief", "write", "learn"]) expect(features).toContain(f);
+    for (const f of ["thread_brief", "write", "learn"]) expect(features).toContain(f);
     for (const f of ["summarize", "instant_reply", "compose"]) expect(features).not.toContain(f);
   });
 });

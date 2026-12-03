@@ -56,7 +56,7 @@ export function briefStamp(
   thread: { lastMessageId: string; messageCount: number },
   replies: boolean,
 ): string {
-  return `${promptVersion("brief")}:${thread.messageCount}:${thread.lastMessageId}:${replies ? "r" : "s"}`;
+  return `${promptVersion("thread_brief")}:${thread.messageCount}:${thread.lastMessageId}:${replies ? "r" : "s"}`;
 }
 
 /** Clamps a (possibly partial) model answer into a Brief. */

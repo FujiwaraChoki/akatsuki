@@ -7,7 +7,7 @@
     "rewrite": "default",
     "extract_actions": "default",
     "voice_profile": "default",
-    "brief": "fast",
+    "thread_brief": "fast",
     "write": "default",
     "learn": "default",
     "triage": "fast",

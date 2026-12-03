@@ -531,7 +531,7 @@ pub enum AiFeature {
     /// Build a voice profile from sent mail.
     VoiceProfile,
     /// The automatic thread brief: summary, asks, deadlines and three replies.
-    Brief,
+    ThreadBrief,
     /// Write an email body with the user's context.
     Write,
     /// Update the user's memory from sent mail.
@@ -551,7 +551,7 @@ impl AiFeature {
         AiFeature::Triage,
         AiFeature::NlSearch,
         AiFeature::VoiceProfile,
-        AiFeature::Brief,
+        AiFeature::ThreadBrief,
         AiFeature::Write,
         AiFeature::Learn,
         AiFeature::Dictation,
@@ -568,7 +568,7 @@ impl AiFeature {
             AiFeature::Triage => "triage",
             AiFeature::NlSearch => "nl_search",
             AiFeature::VoiceProfile => "voice_profile",
-            AiFeature::Brief => "brief",
+            AiFeature::ThreadBrief => "thread_brief",
             AiFeature::Write => "write",
             AiFeature::Learn => "learn",
             AiFeature::Dictation => "dictation",
