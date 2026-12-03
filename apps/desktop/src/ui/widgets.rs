@@ -1,5 +1,6 @@
 //! Small building blocks styled from the theme ("First Light", the design spec §2): flat pills,
-//! hairlines, keycaps and ink. Red appears only where the spec's red inventory allows it.
+//! hairlines, keycaps and ink. Red appears only where the spec's red inventory allows it; the
+//! only other hues are people's avatar tints.
 
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Svg, div, linear_color_stop, linear_gradient,
@@ -273,6 +274,28 @@ pub fn horizon(t: &Theme, width: f32) -> AnyElement {
 /// The red dot: the brand mark, never an unread marker (§2.4).
 pub fn dot(t: &Theme, size: f32) -> Div {
     div().flex_none().size(px(size)).rounded_full().bg(t.dawn)
+}
+
+/// A person's avatar: a `size` px circle in their tint with up to two initials (sans semibold at
+/// 0.4 × the size). Keyed by `email` (the account email for the user's own messages).
+pub fn avatar(t: &Theme, name: Option<&str>, email: &str, size: f32) -> Div {
+    let (bg, fg) = t.avatar(email);
+    let text = (size * 0.4).round();
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded_full()
+        .bg(bg)
+        .font_family(fonts::SANS)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(text))
+        .line_height(px(text))
+        .text_color(fg)
+        .child(crate::vm::people::initials_of(name, email))
 }
 
 /// Unread count text: `99+` past 99.

@@ -232,17 +232,6 @@ pub fn first_name(name: &str) -> String {
     name.split_whitespace().next().unwrap_or("").to_owned()
 }
 
-/// Up to two initials of a name ("Mira Okafor" → "MO"); the address's first letter otherwise.
-pub fn initials(item: &HomeItem) -> String {
-    let name = item.name();
-    let letters: String = name
-        .split(|c: char| c.is_whitespace() || c == '@' || c == '.')
-        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
-        .take(2)
-        .collect();
-    if letters.is_empty() { "?".to_owned() } else { letters.to_uppercase() }
-}
-
 fn count_of(items: &[HomeItem], section: HomeSection) -> usize {
     items.iter().filter(|i| i.section == section).count()
 }
@@ -494,7 +483,6 @@ mod tests {
         let board = v.items.iter().find(|i| i.thread_id == "t-board").unwrap();
         assert_eq!(board.why(now), "asked you just now");
         assert_eq!(board.name(), "Mira Okafor");
-        assert_eq!(initials(board), "MO");
         assert_eq!(first_name(&board.name()), "Mira");
         let lunch = v.items.iter().find(|i| i.thread_id == "t-lunch").unwrap();
         assert_eq!(lunch.why(now), "back just now", "counts from when it came back, not from its mail");
@@ -539,7 +527,6 @@ mod tests {
         assert_eq!(count_sentence(&items), "3 people are waiting on you. 2 important.");
         assert_eq!(count_sentence(&[item(HomeSection::Reply)]), "1 person is waiting on you.");
         assert_eq!(count_sentence(&[item(HomeSection::Today)]), "Nobody is waiting on you. 1 back today.");
-        assert_eq!(initials(&item(HomeSection::Reply)), "NS", "(no sender)");
         assert_eq!(greeting(7), "Good morning");
         assert_eq!(greeting(12), "Good afternoon");
         assert_eq!(greeting(21), "Good evening");

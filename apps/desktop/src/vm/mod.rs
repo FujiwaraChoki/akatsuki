@@ -5,6 +5,7 @@ pub mod ai;
 pub mod compose;
 pub mod home;
 pub mod mail;
+pub mod people;
 pub mod prefs;
 pub mod snippets;
 pub mod time;

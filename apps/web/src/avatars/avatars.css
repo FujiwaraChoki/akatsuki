@@ -1,8 +1,14 @@
-/* Sender avatars (D-140). Monochrome only (D-480): logos sit on the neutral avatar tile, unread is an ink dot. */
+/* Sender avatars (D-140, D-147): initials on the sender's hue; photos fill the circle; logos sit on a white tile
+   (they are drawn for white); unread is an ink dot. */
 .ak-sender-avatar {
   position: relative;
   display: inline-flex;
   flex: none;
+}
+
+.ak-sender-avatar[data-kind="logo"] .ak-avatar {
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--ak-line-strong);
 }
 
 .ak-sender-avatar[data-kind="logo"] .ak-avatar__img {

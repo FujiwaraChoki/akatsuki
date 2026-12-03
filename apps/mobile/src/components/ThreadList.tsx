@@ -7,6 +7,7 @@ import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { router } from "expo-router";
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Platform, RefreshControl, View } from "react-native";
+import { useAvatars } from "../lib/avatars";
 import * as haptics from "../lib/haptics";
 import { type ActionName, type ThreadRef, useThreadActions } from "../state/actions";
 import { useKeyboard, useShortcuts } from "../state/keyboard";
@@ -320,10 +321,18 @@ export function ThreadList({
   const models = useMemo(
     () =>
       rows.map((r) =>
-        threadRowModel(r, { now, timeZone: mail.timeZone, selfEmails: mail.selfEmails, describe }),
+        threadRowModel(r, {
+          now,
+          timeZone: mail.timeZone,
+          selfEmails: mail.selfEmails,
+          describe,
+          accountEmail: mail.accountById.get(r.accountId)?.email,
+        }),
       ),
-    [rows, now, mail.timeZone, mail.selfEmails, describe],
+    [rows, now, mail.timeZone, mail.selfEmails, mail.accountById, describe],
   );
+  // Contact photos and logos when the worker has them; coloured initials otherwise (D-140, D-147).
+  const photos = useAvatars(models.map((m) => m.avatar.email));
   const sides = useMemo(() => rows.map((r) => swipeSides(viewLabelKey, r.labelKeys)), [rows, viewLabelKey]);
   const hint = (id: string) => {
     if (!showKeyHints()) return null;
@@ -372,10 +381,11 @@ export function ThreadList({
         ref={listRef}
         data={models}
         keyExtractor={(m) => m.id}
-        extraData={[cursor, selection, activeId]}
+        extraData={[cursor, selection, activeId, photos]}
         renderItem={({ item, index }) => (
           <ThreadRow
             model={item}
+            photo={photos.get(item.avatar.email.toLowerCase())}
             sides={sides[index]!}
             selected={index === cursor}
             active={item.id === activeId}

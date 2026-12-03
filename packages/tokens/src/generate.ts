@@ -20,6 +20,12 @@ export interface Palette {
 /** Palette keys, in output order. */
 export const PALETTE_KEYS = ["accent", "accentText", "background", "foreground", "dawn", "onAccent"] as const;
 
+/** One avatar hue: a tile background and the initials on it (at least 4.5:1). */
+export interface AvatarTint {
+  bg: Hex;
+  fg: Hex;
+}
+
 export type FontRole = "serif" | "sans" | "mono";
 
 export interface FontDef {
@@ -43,6 +49,8 @@ export interface Tokens {
   /** Token paths kept only for apps that have not migrated yet (First Light, D-481); delete once unused. */
   $deprecated?: { $note?: string; paths: string[] };
   color: { light: Palette; dark: Palette };
+  /** Sender avatar tints, the same count in both modes; a person's hue is `avatarIndex(email)`. */
+  avatar: { $note?: string; light: AvatarTint[]; dark: AvatarTint[] };
   opacity: { foreground: Record<string, number>; accent: Record<string, number> };
   space: { base: number; scale: Record<string, number> };
   radius: Record<string, number>;
@@ -83,6 +91,17 @@ export function validateTokens(input: unknown): Tokens {
     for (const k of PALETTE_KEYS) {
       if (typeof p[k] !== "string" || !HEX_RE.test(p[k])) fail(`color.${mode}.${k} must be #RRGGBB`);
     }
+  }
+  const tints = t.avatar?.light?.length ?? 0;
+  if (tints < 2) fail("avatar.light needs at least two tints");
+  if (t.avatar.dark?.length !== tints) fail("avatar.dark must have as many tints as avatar.light");
+  for (const mode of ["light", "dark"] as const) {
+    t.avatar[mode].forEach((a, i) => {
+      for (const k of ["bg", "fg"] as const) {
+        if (typeof a?.[k] !== "string" || !HEX_RE.test(a[k]))
+          fail(`avatar.${mode}[${i}].${k} must be #RRGGBB`);
+      }
+    });
   }
   for (const group of ["foreground", "accent"] as const) {
     for (const [k, v] of Object.entries(t.opacity?.[group] ?? fail(`opacity.${group} missing`))) {
@@ -174,6 +193,13 @@ function paletteVars(p: Palette): string[] {
   return out;
 }
 
+function avatarVars(tints: AvatarTint[]): string[] {
+  return tints.flatMap((a, i) => [
+    `--avatar-${i}-bg: ${a.bg.toUpperCase()};`,
+    `--avatar-${i}-fg: ${a.fg.toUpperCase()};`,
+  ]);
+}
+
 function derivedColorVars(t: Tokens): string[] {
   const out: string[] = [];
   for (const [k, v] of Object.entries(t.opacity.foreground)) {
@@ -212,6 +238,7 @@ function staticVars(t: Tokens): string[] {
   out.push(`--orb-blur: ${num(t.motion.orb.blur)}px;`);
   out.push(`--orb-opacity: ${num(t.motion.orb.opacity)};`);
   for (const [k, v] of Object.entries(t.layout)) out.push(`--layout-${kebab(k)}: ${v}px;`);
+  out.push(`--avatar-count: ${t.avatar.light.length};`);
   out.push(`--card-blur: ${num(t.effect.cardBlur ?? 20)}px;`);
   // Unitless effect values (e.g. the level 1 shadow opacities, First Light D-481).
   for (const [k, v] of Object.entries(t.effect)) out.push(`--effect-${kebab(k)}: ${num(v)};`);
@@ -226,8 +253,8 @@ const block = (selector: string, lines: string[], indent = "") =>
  * `data-theme="light"`; `data-theme="dark"` forces dark regardless of the OS.
  */
 export function toCss(t: Tokens): string {
-  const light = [...paletteVars(t.color.light), "color-scheme: light;"];
-  const dark = [...paletteVars(t.color.dark), "color-scheme: dark;"];
+  const light = [...paletteVars(t.color.light), ...avatarVars(t.avatar.light), "color-scheme: light;"];
+  const dark = [...paletteVars(t.color.dark), ...avatarVars(t.avatar.dark), "color-scheme: dark;"];
   const parts = [
     `/* ${GENERATED_HEADER} */${deprecatedNote(t, "css")}`,
     block(":root", [...staticVars(t), ...derivedColorVars(t)]),
@@ -295,6 +322,10 @@ export function toTs(t: Tokens): string {
       light: { ...upper(t.color.light), rgb: rgb(t.color.light) },
       dark: { ...upper(t.color.dark), rgb: rgb(t.color.dark) },
     },
+    avatar: {
+      light: t.avatar.light.map((a) => ({ bg: a.bg.toUpperCase(), fg: a.fg.toUpperCase() })),
+      dark: t.avatar.dark.map((a) => ({ bg: a.bg.toUpperCase(), fg: a.fg.toUpperCase() })),
+    },
     opacity: t.opacity,
     space: t.space.scale,
     radius: t.radius,
@@ -320,7 +351,7 @@ export type BrandTextStyle = keyof Tokens["text"]["brand"];
 export type ForegroundOpacity = keyof Tokens["opacity"]["foreground"];
 export type AccentOpacity = keyof Tokens["opacity"]["accent"];
 
-export const { color, opacity, space, radius, font, text, motion, layout, effect } = tokens;
+export const { color, avatar, opacity, space, radius, font, text, motion, layout, effect } = tokens;
 
 /** rgba() string for a palette colour at one of the opacity steps, for React Native styles. */
 export function rgba(mode: ThemeMode, name: ColorName, alpha: number): string {
@@ -336,6 +367,24 @@ export function fg(mode: ThemeMode, step: ForegroundOpacity): string {
 /** Accent at a named opacity step, e.g. accent("light", "tint"). */
 export function accent(mode: ThemeMode, step: AccentOpacity): string {
   return rgba(mode, "accent", tokens.opacity.accent[step]);
+}
+
+/**
+ * A person's avatar hue: FNV-1a (32-bit) over the code points of the ASCII-lowercased, trimmed key (an email
+ * address). The Rust twin is \`avatar_index\`; both must agree so a sender has one colour on every client.
+ */
+export function avatarIndex(key: string): number {
+  let h = 0x811c9dc5;
+  for (const ch of key.trim().replace(/[A-Z]/g, (c) => c.toLowerCase())) {
+    h = (h ^ ch.codePointAt(0)!) >>> 0;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % tokens.avatar.light.length;
+}
+
+/** The avatar tile colours for a key (an email address) in one mode. */
+export function avatarColors(mode: ThemeMode, key: string): { bg: string; fg: string } {
+  return tokens.avatar[mode][avatarIndex(key)]!;
 }
 `;
 }
@@ -363,6 +412,14 @@ export function toRust(t: Tokens): string {
     };
     const fields = PALETTE_KEYS.map((k) => `    ${screamingSnake(k).toLowerCase()}: ${c(p[k])},`).join("\n");
     return `pub const ${name}: Palette = Palette {\n${fields}\n};`;
+  };
+  const tints = (name: string, list: AvatarTint[]) => {
+    const c = (hex: string) => {
+      const [r, g, b] = hexToRgb(hex);
+      return `Rgb { r: ${r}, g: ${g}, b: ${b} }`;
+    };
+    const rows = list.map((a) => `    AvatarTint { bg: ${c(a.bg)}, fg: ${c(a.fg)} },`).join("\n");
+    return `pub const ${name}: [AvatarTint; ${list.length}] = [\n${rows}\n];`;
   };
   const consts = (rec: Record<string, number>, ty: string, prefix = "") =>
     Object.entries(rec)
@@ -431,6 +488,13 @@ pub struct Palette {
     pub on_accent: Rgb,
 }
 
+/// One sender avatar hue: the tile background and the initials on it (at least 4.5:1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvatarTint {
+    pub bg: Rgb,
+    pub fg: Rgb,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontRole {
     Serif,
@@ -456,6 +520,21 @@ pub struct TextStyle {
 ${pal("LIGHT", t.color.light)}
 
 ${pal("DARK", t.color.dark)}
+
+${tints("AVATAR_LIGHT", t.avatar.light)}
+
+${tints("AVATAR_DARK", t.avatar.dark)}
+
+/// A person's avatar hue: FNV-1a (32-bit) over the chars of the ASCII-lowercased, trimmed key (an email
+/// address). Must agree with \`avatarIndex\` in the TypeScript tokens.
+pub fn avatar_index(key: &str) -> usize {
+    let mut h: u32 = 0x811c_9dc5;
+    for ch in key.trim().chars() {
+        h ^= ch.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (h % ${t.avatar.light.length}) as usize
+}
 
 pub mod opacity {
     pub mod foreground {

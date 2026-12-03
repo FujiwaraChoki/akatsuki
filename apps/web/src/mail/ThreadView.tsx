@@ -2,13 +2,16 @@
 // Headers come live from Convex; bodies stream from the worker once per thread and are cached on the device.
 // First Light (SPEC §3.1.5, D-137): the serif subject with its chips inline, then only the newest message (and
 // any unread ones before it) in full. Earlier messages wait behind one quiet "N earlier messages" line; opened,
-// they are one-line rows separated by hairlines. No crumb, no from-line, no cards, no avatars.
+// they are one-line rows separated by hairlines. No crumb, no cards. Each message leads with its sender's avatar
+// (the one colour in the reader): a two-line header (name and date, then recipients) when open, a one-line row when
+// collapsed; the "earlier" line shows the faces it hides.
 import { findVerificationCode, SYS } from "@akatsuki/mail-model";
-import { Badge, Heading, Spinner } from "@akatsuki/ui";
+import { AvatarStack, Badge, Heading, Spinner } from "@akatsuki/ui";
 import { splitQuoted } from "@akatsuki/wire";
 import { useEffect, useMemo, useState } from "react";
 import { TriageChip } from "../ai/TriageChip.tsx";
 import { extensions } from "../app/extensions.ts";
+import { SenderAvatar } from "../avatars/index.ts";
 import { useBackend, useBodies, useSyncOrigin } from "../backend/context.tsx";
 import type { LabelView, MessageBody, MessageMeta, Prefs, ThreadDetail } from "../backend/types.ts";
 import { ErrorState } from "../components/ErrorState.tsx";
@@ -144,7 +147,8 @@ export function ThreadView({
       )}
       {earlier.length > 0 && (
         <button type="button" className="ak-thread__earlier" onClick={() => setShowEarlier(true)}>
-          {earlierText(earlier)}
+          <AvatarStack people={earlierPeople(earlier, account.email)} size="sm" />
+          <span>{earlierText(earlier)}</span>
         </button>
       )}
       <ol className="ak-thread__messages">
@@ -152,6 +156,7 @@ export function ThreadView({
           <li key={m._id}>
             <MessageView
               meta={m}
+              accountEmail={account.email}
               subject={thread.subject}
               state={bodies.get(m._id) ?? { status: "loading" }}
               expanded={m === last || expanded.has(m._id)}
@@ -189,6 +194,20 @@ function earlierText(earlier: MessageMeta[]): string {
   return `${earlier.length} earlier message${earlier.length === 1 ? "" : "s"} from ${who}`;
 }
 
+/** The distinct senders of the hidden messages, newest first ("you" as the account). */
+function earlierPeople(earlier: MessageMeta[], accountEmail: string): { name?: string; email: string }[] {
+  const seen = new Set<string>();
+  const out: { name?: string; email: string }[] = [];
+  for (const m of [...earlier].reverse()) {
+    const p = m.isOutbound || !m.from ? { email: m.from?.email ?? accountEmail } : m.from;
+    const key = p.email.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
 function defaultExpanded(messages: MessageMeta[]): Set<string> {
   const s = new Set(messages.filter((m) => m.isUnread).map((m) => m._id));
   const last = messages[messages.length - 1];
@@ -198,6 +217,8 @@ function defaultExpanded(messages: MessageMeta[]): Set<string> {
 
 interface MessageViewProps {
   meta: MessageMeta;
+  /** Keys the avatar of the account's own messages when they carry no sender. */
+  accountEmail: string;
   /** The thread's subject: verification emails often carry the code there. */
   subject: string;
   state: BodyState;
@@ -214,6 +235,7 @@ interface MessageViewProps {
 
 function MessageView({
   meta,
+  accountEmail,
   subject,
   state,
   expanded,
@@ -229,11 +251,25 @@ function MessageView({
   const recipients = [...meta.to, ...meta.cc].map((a) => displayName(a)).join(", ");
   const head = (
     <>
-      <span className="ak-message__from">{displayName(from)}</span>
+      <SenderAvatar
+        className="ak-message__avatar"
+        name={from?.name}
+        email={from?.email ?? accountEmail}
+        size={expanded ? "xl" : "md"}
+        decorative
+      />
       {expanded ? (
-        <span className="ak-message__to">to {recipients || "undisclosed recipients"}</span>
+        <span className="ak-message__who">
+          <span className="ak-message__from" title={from?.email}>
+            {displayName(from)}
+          </span>
+          <span className="ak-message__to">to {recipients || "undisclosed recipients"}</span>
+        </span>
       ) : (
-        <span className="ak-message__snippet">{meta.snippet}</span>
+        <>
+          <span className="ak-message__from">{displayName(from)}</span>
+          <span className="ak-message__snippet">{meta.snippet}</span>
+        </>
       )}
       <time
         className="ak-message__date"

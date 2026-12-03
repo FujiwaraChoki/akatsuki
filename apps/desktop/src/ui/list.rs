@@ -1,7 +1,7 @@
 //! The thread list (§3.1.4): virtualized (`uniform_list` renders only the visible rows, read from
 //! the mirror per frame), fixed column tracks `16 | 168 | 1fr | auto | 72`, the cursor row's
 //! surface, ink unread dots, key hints on the cursor row and hover actions; quiet empty states and the
-//! inbox-zero horizon.
+//! inbox-zero horizon. The sender column opens with the other person's avatar, the row's one hue.
 
 use std::ops::Range;
 
@@ -10,11 +10,12 @@ use gpui::{AnimationExt, AnyElement, Context, FontWeight, Window, div, prelude::
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{chip, icon, keys, triage_label};
+use super::widgets::{avatar, chip, icon, keys, triage_label};
 use super::workspace::Workspace;
 use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::mail::Folder;
+use crate::vm::people::row_person;
 use crate::vm::time;
 
 /// The sender column.
@@ -30,6 +31,9 @@ impl Workspace {
         let rows = self.store().summaries(&ids).unwrap_or_default();
         let accounts = self.store().accounts().unwrap_or_default();
         let multi_account = self.vm.account.is_none() && accounts.len() > 1;
+        let mine: Vec<String> = accounts.iter().map(|a| a.email.trim().to_lowercase()).collect();
+        let account_email =
+            |id: &str| accounts.iter().find(|a| a.id.as_str() == id).map(|a| a.email.clone()).unwrap_or_default();
         let account_tag = |id: &str| {
             accounts
                 .iter()
@@ -40,6 +44,7 @@ impl Workspace {
         let now = now_ms();
         let row_h = self.settings.density.row_height();
         let compact = row_h < 40.;
+        let avatar_size = if compact { 16. } else { 20. };
         // The cursor row is the strong surface while the list owns the keys, and drops to the plain surface
         // otherwise (§2.8, D-135).
         let list_has_keys = self.overlay == super::workspace::Overlay::None && !self.compose_has_focus(window, cx);
@@ -57,6 +62,14 @@ impl Workspace {
                     .map(|a| a.name.clone().unwrap_or_else(|| a.email.clone()))
                     .unwrap_or_else(|| "(no sender)".into());
                 let is_draft = r.label_keys.iter().any(|k| k == "sys:drafts");
+                // The other person in the thread (the user only when no one else is in it).
+                let face = match row_person(r.last_from.as_ref(), &r.participants, &mine) {
+                    Some(p) if mine.iter().any(|m| m.eq_ignore_ascii_case(p.email.trim())) => {
+                        avatar(&t, p.name.as_deref(), &account_email(&r.account_id), avatar_size)
+                    }
+                    Some(p) => avatar(&t, p.name.as_deref(), &p.email, avatar_size),
+                    None => avatar(&t, None, &account_email(&r.account_id), avatar_size),
+                };
                 let when = if self.vm.folder == Folder::Snoozed {
                     r.snoozed_until.map(|s| time::list_time(s, now, &self.tz)).unwrap_or_default()
                 } else {
@@ -110,6 +123,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(4.))
                             .overflow_hidden()
+                            .child(face.mr(px(4.)))
                             .when(is_draft, |d| d.child(div().flex_none().text_color(t.tertiary).child("Draft ·")))
                             .child(
                                 div()

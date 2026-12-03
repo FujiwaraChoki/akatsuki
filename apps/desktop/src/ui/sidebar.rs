@@ -79,7 +79,8 @@ impl Workspace {
         for (i, a) in accounts.iter().enumerate() {
             let id = a.id.as_str().to_owned();
             let active = self.vm.account.as_deref() == Some(id.as_str());
-            // The tile names the mailbox: its display name, else its domain.
+            // The tile names the mailbox (its display name, else its domain) in the account's avatar
+            // tint, the same hue its own messages wear in the reader.
             let letter = a
                 .display_name
                 .as_deref()
@@ -89,6 +90,7 @@ impl Workspace {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default();
             let kind = a.display_name.clone().unwrap_or_default();
+            let (tile_bg, tile_fg) = t.avatar(&a.email);
             account_list = account_list.child(
                 ghost(&t, ("acct", i), active)
                     .h(px(26.))
@@ -101,12 +103,11 @@ impl Workspace {
                             .items_center()
                             .justify_center()
                             .rounded(px(akatsuki_tokens::radius::SM))
-                            .border_1()
-                            .border_color(t.line_strong)
-                            .bg(t.bg)
+                            .bg(tile_bg)
                             .font_family(fonts::MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(styles::CAPTION.size))
-                            .text_color(t.secondary)
+                            .text_color(tile_fg)
                             .child(letter),
                     )
                     .child(div().flex_1().min_w(px(0.)).truncate().child(a.email.clone()))

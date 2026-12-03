@@ -9,6 +9,7 @@ import { notifyExtensions, registerExtension } from "../app/extensions.ts";
 import { navigate } from "../app/router.tsx";
 import { useBackend } from "../backend/context.tsx";
 import type { MeView, ScheduledSendView, ThreadDetail, ThreadId } from "../backend/types.ts";
+import { IconForward, IconReply, IconReplyAll } from "../components/Icons.tsx";
 import { fullDate } from "../lib/format.ts";
 import { deviceId, uuidv7 } from "../lib/ids.ts";
 import { TimePicker } from "../mail/TimePicker.tsx";
@@ -314,39 +315,31 @@ function DraftFooter({ thread }: { thread: ThreadDetail }) {
   const draft = [...thread.messages].reverse().find((x) => x.isDraft);
   const [busy, setBusy] = useState(false);
   const id = thread.thread._id;
-  // The reply box (SPEC §3.1.5): a 40px hairline box at the foot of the pane, "Reply…" and its key; reply-all and
-  // forward show their keys when it is hovered or focused. r opens the inline composer in its place.
+  // Under the last message: three plain buttons, each with its key, aligned with the message body (D-148).
+  // r opens the inline composer in their place.
   const replyBar = (
     <fieldset className="ak-thread__reply">
       <legend className="ak-visually-hidden">Respond</legend>
       <button
         type="button"
-        className="ak-replybox"
+        className="ak-replybtn"
         aria-keyshortcuts="r"
         onClick={() => composer.requestReply(id, "reply")}
       >
-        <span className="ak-visually-hidden">Reply</span>
-        <span className="ak-replybox__text" aria-hidden="true">
-          Reply…
-        </span>
+        <IconReply />
+        Reply
         <Kbd shortcut="thread.reply" />
       </button>
-      <span className="ak-replybox__more">
-        <button
-          type="button"
-          className="ak-replybox__alt"
-          onClick={() => composer.requestReply(id, "reply_all")}
-        >
-          Reply all <Kbd shortcut="thread.replyAll" />
-        </button>
-        <button
-          type="button"
-          className="ak-replybox__alt"
-          onClick={() => composer.requestReply(id, "forward")}
-        >
-          Forward <Kbd shortcut="thread.forward" />
-        </button>
-      </span>
+      <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "reply_all")}>
+        <IconReplyAll />
+        Reply all
+        <Kbd shortcut="thread.replyAll" />
+      </button>
+      <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "forward")}>
+        <IconForward />
+        Forward
+        <Kbd shortcut="thread.forward" />
+      </button>
     </fieldset>
   );
   if (!draft) return replyBar;

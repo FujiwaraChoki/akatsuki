@@ -270,4 +270,30 @@ describe("sender labels", () => {
     expect(sendersLabel({ lastFrom: mara, participants: [mara, jun, you] }, me)).toBe("Mara, Jun, me");
     expect(sendersLabel({ participants: [] }, me)).toBe("(no sender)");
   });
+
+  it("leads a row with the other person's avatar, yours only when alone", async () => {
+    const { rowPerson } = await import("../src/lib/format.ts");
+    const me = new Set(["you@example.com"]);
+    const you = { name: "You", email: "You@Example.com" };
+    const mara = { name: "Mara Okafor", email: "mara@example.com" };
+    const jun = { name: "Jun Tanaka", email: "jun@example.net" };
+    expect(rowPerson({ lastFrom: jun, participants: [mara, jun] }, me)).toBe(jun);
+    expect(rowPerson({ lastFrom: you, participants: [you, mara] }, me)).toBe(mara);
+    expect(rowPerson({ lastFrom: you, participants: [you] }, me)).toBe(you);
+    expect(rowPerson({ participants: [] }, me)).toBeUndefined();
+  });
+});
+
+describe("status pill", () => {
+  it("says what is syncing, with progress once there is some", async () => {
+    const { syncingText } = await import("../src/mail/StatusPill.tsx");
+    const acct = (email: string, threadsDone = 0, threadsEstimated?: number) =>
+      ({ email, status: "initial_sync", progress: { threadsDone, threadsEstimated } }) as never;
+    expect(syncingText([])).toBeNull();
+    expect(syncingText([acct("ada@example.com")])).toMatch(/^Syncing .+…$/);
+    expect(syncingText([acct("ada@example.com", 1240, 5000)])).toMatch(
+      /· 1,240 of about 5,000 conversations$/,
+    );
+    expect(syncingText([acct("a@x.org"), acct("b@x.org")])).toBe("Syncing 2 accounts…");
+  });
 });

@@ -974,33 +974,89 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  box-shadow: inset 0 0 0 1px var(--ak-line-strong);
+  border-radius: var(--radius-full);
+  background: var(--ak-surface-strong);
   color: var(--ak-fg-80);
-  font-family: var(--text-app-code-font);
-  font-weight: 500;
+  font-family: var(--text-app-body-font);
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
   user-select: none;
 }
-.ak-avatar--sm {
+.ak-avatar--tint-0 {
+  background: var(--avatar-0-bg);
+  color: var(--avatar-0-fg);
+}
+.ak-avatar--tint-1 {
+  background: var(--avatar-1-bg);
+  color: var(--avatar-1-fg);
+}
+.ak-avatar--tint-2 {
+  background: var(--avatar-2-bg);
+  color: var(--avatar-2-fg);
+}
+.ak-avatar--tint-3 {
+  background: var(--avatar-3-bg);
+  color: var(--avatar-3-fg);
+}
+.ak-avatar--tint-4 {
+  background: var(--avatar-4-bg);
+  color: var(--avatar-4-fg);
+}
+.ak-avatar--tint-5 {
+  background: var(--avatar-5-bg);
+  color: var(--avatar-5-fg);
+}
+.ak-avatar--tint-6 {
+  background: var(--avatar-6-bg);
+  color: var(--avatar-6-fg);
+}
+.ak-avatar--tint-7 {
+  background: var(--avatar-7-bg);
+  color: var(--avatar-7-fg);
+}
+.ak-avatar--xs {
   width: 16px;
   height: 16px;
-  font-size: 9px;
+  font-size: 7px;
 }
-.ak-avatar--md {
+.ak-avatar--sm {
   width: 20px;
   height: 20px;
-  font-size: var(--text-app-caption-size);
+  font-size: 8.5px;
+}
+.ak-avatar--md {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
 }
 .ak-avatar--lg {
   width: 32px;
   height: 32px;
-  font-size: var(--text-app-body-size);
+  font-size: 12.5px;
+}
+.ak-avatar--xl {
+  width: 36px;
+  height: 36px;
+  font-size: 14px;
 }
 .ak-avatar__img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+/* Overlapping avatars, each cut out of the background by a 2px ring. */
+.ak-avatar-stack {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  vertical-align: middle;
+}
+.ak-avatar-stack > .ak-avatar {
+  box-shadow: 0 0 0 2px var(--background);
+}
+.ak-avatar-stack > .ak-avatar + .ak-avatar {
+  margin-left: -6px;
 }
 
 /* Counts are mono grey numbers; labels are mono sentence-case chips (SPEC §3.1.4). */

@@ -325,7 +325,6 @@ pub struct Workspace {
     pub(crate) search_state: SearchState,
     pub(crate) nl_request: Option<u64>,
     pub(crate) forms: super::settings_extra::Forms,
-    pub(crate) hud: Vec<(String, i64)>,
     /// Home (the view on launch).
     pub(crate) home: HomeVm,
     /// The user's send-as addresses (lowercased).
@@ -440,7 +439,6 @@ impl Workspace {
             search_state: SearchState::default(),
             nl_request: None,
             forms: super::settings_extra::Forms::new(cx),
-            hud: Vec::new(),
             home: HomeVm::default(),
             identities: Vec::new(),
             home_scroll: ScrollHandle::new(),
@@ -501,11 +499,7 @@ impl Workspace {
         self.toasts.retain(|t| {
             now - t.at < if t.undo || !t.actions.is_empty() { crate::backend::UNDO_WINDOW_MS } else { 4000 }
         });
-        let huds = self.hud.len();
-        self.hud.retain(|(_, at)| now - at < super::status::HUD_MS);
-        let mut changed = before != self.toasts.len() || self.pending_send.is_some() || huds != self.hud.len();
-        // The status bar echoes the last action for 4 s.
-        changed |= self.toasts.last().is_some_and(|t| (4000..4600).contains(&(now - t.at)));
+        let mut changed = before != self.toasts.len() || self.pending_send.is_some();
         if let Some(p) = &self.pending_send
             && p.undo_until + 1500 < now
         {
@@ -533,7 +527,7 @@ impl Workspace {
         t.newest_code().map(str::to_owned)
     }
 
-    /// Copies a verification code and says so in the status bar.
+    /// Copies a verification code and says so in a toast.
     pub(crate) fn copy_code(&mut self, code: &str, cx: &mut Context<'_, Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
         self.toast("Code copied", false, cx);
@@ -851,17 +845,12 @@ impl Workspace {
             ks.modifiers.platform,
         );
         let scopes = self.scopes(window, cx);
-        let shown = hud_label(&combo);
         match self.matcher.handle(combo, &scopes, now_ms()) {
             MatchResult::Match(id) => {
                 cx.stop_propagation();
-                if !scopes.iter().any(|s| keys::TEXT_SCOPES.contains(s)) {
-                    self.hud_push(shown);
-                }
                 self.run(id, window, cx);
             }
             MatchResult::Pending => {
-                self.hud_push(shown);
                 cx.stop_propagation();
             }
             MatchResult::None => {}
@@ -1767,7 +1756,6 @@ impl Workspace {
                         .child(div().flex_1().min_h(px(0.)).child(content)),
                 ),
             )
-            .child(self.render_status(cx))
             .into_any_element()
     }
 }
@@ -1791,29 +1779,6 @@ impl Render for Workspace {
             .child(root)
             .children(overlays)
     }
-}
-
-/// The HUD's text of a key press: `Ctrl K`, `⇧E`, `G`.
-fn hud_label(c: &keys::Combo) -> String {
-    let mac = cfg!(target_os = "macos");
-    let mut parts: Vec<String> = Vec::new();
-    for (on, name, sym) in [(c.ctrl, "Ctrl", "⌃"), (c.alt, "Alt", "⌥"), (c.shift, "Shift", "⇧"), (c.cmd, "Win", "⌘")]
-    {
-        if on {
-            parts.push(if mac { sym } else { name }.to_owned());
-        }
-    }
-    let key = match c.key.as_str() {
-        "enter" => "↵".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "up" => "↑".to_owned(),
-        "down" => "↓".to_owned(),
-        "left" => "←".to_owned(),
-        "right" => "→".to_owned(),
-        k => k.to_uppercase(),
-    };
-    parts.push(key);
-    parts.join(if mac { "" } else { " " })
 }
 
 /// Toasts are sentences: one rule for every message, however it was built ("Sent" → "Sent.").

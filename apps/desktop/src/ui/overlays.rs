@@ -260,13 +260,7 @@ impl Workspace {
                     gpui::MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(akatsuki_tokens::layout::STATUS_BAR_HEIGHT + 64.))
-                        .right(px(32.))
-                        .child(appear(panel, "popover-in", reduce)),
-                )
+                .child(div().absolute().bottom(px(64.)).right(px(32.)).child(appear(panel, "popover-in", reduce)))
                 .into_any_element(),
         }
     }
@@ -526,7 +520,7 @@ impl Workspace {
             div()
                 .absolute()
                 .right(px(24.))
-                .bottom(px(akatsuki_tokens::layout::STATUS_BAR_HEIGHT + 16.))
+                .bottom(px(16.))
                 .w(px(620.))
                 .h(px(560.))
                 .child(
@@ -561,10 +555,12 @@ impl Workspace {
                 .shadow(t.popover())
                 .text_size(px(styles::BODY.size))
         };
-        // Bottom-left of the list pane, 12 px above the status bar; never over the reader.
+        // Bottom-left of the list pane, 12 px above the window's foot (above the status pill while it is up);
+        // never over the reader.
+        let lift = if self.status_line().is_some() { super::status::PILL_CLEARANCE } else { 0. };
         let mut stack = div()
             .absolute()
-            .bottom(px(akatsuki_tokens::layout::STATUS_BAR_HEIGHT + 12.))
+            .bottom(px(12. + lift))
             .left(px(akatsuki_tokens::layout::SIDEBAR_WIDTH + 16.))
             .flex()
             .flex_col()
@@ -660,6 +656,11 @@ impl Workspace {
             Overlay::Help => out.push(self.render_help(cx)),
             Overlay::Settings(tab) => out.push(self.render_settings(tab, window, cx)),
             Overlay::None => {}
+        }
+        if self.signed_in()
+            && let Some(p) = self.render_status_pill(cx)
+        {
+            out.push(p);
         }
         if self.signed_in()
             && let Some(b) = self.render_bottom(window, cx)

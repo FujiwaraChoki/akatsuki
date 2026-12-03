@@ -6,6 +6,7 @@ import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { SYS } from "@akatsuki/mail-model";
 import { formatKeys, getShortcut, keysFor } from "@akatsuki/shortcuts";
+import { tokens } from "@akatsuki/tokens";
 import { useMutation, useQuery } from "convex/react";
 import * as Linking from "expo-linking";
 import { router } from "expo-router";
@@ -21,7 +22,9 @@ import { useKeyboard, useShortcuts } from "../state/keyboard";
 import { useMail } from "../state/mail";
 import { showToast } from "../state/toasts";
 import { useTheme } from "../theme/ThemeProvider";
+import { blend } from "../theme/theme";
 import type { BriefPanel as BriefPanelModel } from "../vm/assistant";
+import { initialsOf } from "../vm/avatar";
 import { type DocMessage, initiallyExpanded, threadDocument } from "../vm/bodyDocument";
 import { threadCodes } from "../vm/codes";
 import { displayName, formatAddress, fullDate } from "../vm/format";
@@ -34,6 +37,10 @@ import { ThreadBody } from "./ThreadBody";
 import { openCompose, openSnooze } from "./ThreadList";
 import { Toolbar, ToolbarButton, ToolbarPill } from "./Toolbar";
 import { Button, Crumb, Screen, Spinner, showKeyHints, Txt } from "./ui";
+
+/** Quote rules and quoted text on the (always light) paper behind HTML bodies: the light theme's tones. */
+const PAPER_MUTED = blend("light", tokens.opacity.foreground.muted);
+const PAPER_BORDER = blend("light", tokens.opacity.foreground.border);
 
 /** The crumb's place word (spec §4.4 `INBOX · 3 MESSAGES`). */
 function crumbPlace(keys: readonly string[]): string | null {
@@ -106,6 +113,7 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
   const showImages =
     showImagesNow || mail.prefs?.remoteImages === "proxy" || senderPref?.allowRemoteImages === true;
 
+  const accountEmail = data?.account.email;
   const html = useMemo(() => {
     const now = Date.now();
     const docMessages: DocMessage[] = messages.map((m) => {
@@ -114,6 +122,9 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
         id: m._id as string,
         from: displayName(m.from),
         fromEmail: m.from?.email ?? "",
+        initials: initialsOf(m.from?.name, m.from?.email),
+        // The user's own messages take the account's colour, whichever alias sent them.
+        avatarKey: (m.isOutbound && accountEmail ? accountEmail : (m.from?.email ?? "")).toLowerCase(),
         to: `To ${[...m.to, ...m.cc].map(formatAddress).join(", ") || "undisclosed recipients"}`,
         date: fullDate(m.date, now, mail.timeZone),
         snippet: m.snippet,
@@ -129,16 +140,17 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
         muted: t.colors.muted,
         border: t.colors.borderSubtle,
         accent: t.colors.accentText,
-        secondary: t.colors.secondary,
         paper: t.colors.paper,
         paperText: t.colors.paperText,
+        paperMuted: PAPER_MUTED,
+        paperBorder: PAPER_BORDER,
         dark: t.mode === "dark",
       },
       imageOrigin: ENV.env?.syncUrl ?? "",
       showImages,
       inlineImages,
     });
-  }, [messages, bodies, expanded, mail.timeZone, t, showImages, inlineImages]);
+  }, [messages, bodies, expanded, mail.timeZone, t, showImages, inlineImages, accountEmail]);
 
   // Verification codes for the "Copy code" cards (newest first; detection memoized per body in vm/codes).
   const threadSubject = data?.thread.subject ?? "";

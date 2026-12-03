@@ -81,6 +81,19 @@ export function sendersLabel(
   return shown.join(", ") || "(no sender)";
 }
 
+/**
+ * Whose avatar leads a row: the last sender unless that is the account itself, else the first other participant,
+ * else the account (a thread with only yourself in it).
+ */
+export function rowPerson(
+  row: Pick<ThreadRow, "participants" | "lastFrom">,
+  myEmails: ReadonlySet<string>,
+): { name?: string; email: string } | undefined {
+  const mine = (p: { email: string }) => myEmails.has(p.email.toLowerCase());
+  if (row.lastFrom && !mine(row.lastFrom)) return row.lastFrom;
+  return row.participants.find((p) => !mine(p)) ?? row.lastFrom ?? row.participants[0];
+}
+
 export function displayName(p: { name?: string; email: string } | undefined): string {
   if (!p) return "(unknown sender)";
   return p.name?.trim() || p.email;

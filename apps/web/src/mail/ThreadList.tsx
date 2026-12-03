@@ -1,8 +1,8 @@
 // The virtualized thread list (ARCHITECTURE §16.2). Fixed row heights from the density tokens, so only the
 // visible window is rendered and nothing shifts as pages stream in. Focus stays on the list
 // (`aria-activedescendant`); the keyboard cursor (j/k) and the selection (x) are owned by the caller.
-// First Light (SPEC §3.1.4): the landing row, fixed tracks (dot 16 | sender 168 | subject and snippet | meta | time
-// 72) so every time and key hint shares one right edge; the cursor row shows its keys instead of the time, a
+// First Light (SPEC §3.1.4): the landing row, fixed tracks (dot 16 | avatar 20 | sender 168 | subject and snippet |
+// meta | time 72) so every time and key hint shares one right edge; the avatar is the one colour in the row; the cursor row shows its keys instead of the time, a
 // hovered row shows Archive, Snooze and Label buttons in the time's place.
 import { SYS } from "@akatsuki/mail-model";
 import { layout } from "@akatsuki/tokens";
@@ -21,9 +21,10 @@ import {
 } from "@akatsuki/ui";
 import { memo, type ReactNode, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TriageChip } from "../ai/TriageChip.tsx";
+import { SenderAvatar } from "../avatars/index.ts";
 import type { LabelView, ListStatus, ThreadRow } from "../backend/types.ts";
 import { IconArchive, IconCheck, IconClock, IconPaperclip, IconStar, IconTag } from "../components/Icons.tsx";
-import { listDate, sendersLabel } from "../lib/format.ts";
+import { listDate, rowPerson, sendersLabel } from "../lib/format.ts";
 import type { Density } from "../lib/theme.ts";
 import { nearEnd, scrollToReveal, windowFor } from "./virtual.ts";
 
@@ -239,6 +240,7 @@ const Row = memo(function Row({
   const hiddenLabels = Math.max(0, allLabels.length - labelRoom);
   const userLabels = allLabels.slice(0, labelRoom);
   const when = showSnoozedUntil && row.snoozedUntil ? row.snoozedUntil : row.sortAt;
+  const person = rowPerson(row, myEmails);
   return (
     <ListRow
       id={rowDomId(row._id)}
@@ -266,6 +268,17 @@ const Row = memo(function Row({
           <UnreadDot />
         ) : null}
       </ListRowLeading>
+      {person ? (
+        <SenderAvatar
+          className="ak-threadrow__avatar"
+          name={person.name}
+          email={person.email}
+          size="sm"
+          decorative
+        />
+      ) : (
+        <span className="ak-threadrow__avatar" aria-hidden="true" />
+      )}
       <ListRowTitle>
         {row.draftCount > 0 && <span className="ak-threadrow__draft">Draft · </span>}
         {sendersLabel(row, myEmails)}

@@ -1,6 +1,7 @@
 //! Colours, fonts and sizes for the GPUI chrome, derived only from `crates/tokens` (BRIEF "Design
 //! theme": one accent, the foreground and accent opacity scales, Instrument Serif for headings and
-//! Geist for dense UI). Nothing else in the app writes a colour literal.
+//! Geist for dense UI). Nothing else in the app writes a colour literal. The one place colour
+//! comes in beyond the accent is people: each avatar's tint, chosen by `Theme::avatar`.
 
 use akatsuki_tokens::{Appearance, Palette, Rgb, TextStyle, font, opacity, text};
 use gpui::{BoxShadow, Hsla, WindowAppearance, point, px, rgb, rgba};
@@ -119,6 +120,17 @@ impl Theme {
         }
     }
 
+    /// A person's avatar tint, `(fill, initials)`: keyed by email, so one person has the same
+    /// hue on every client (`akatsuki_tokens::avatar_index`, shared with the web and mobile apps).
+    pub fn avatar(&self, email: &str) -> (Hsla, Hsla) {
+        let tints = match self.appearance {
+            Appearance::Light => &akatsuki_tokens::AVATAR_LIGHT,
+            Appearance::Dark => &akatsuki_tokens::AVATAR_DARK,
+        };
+        let tint = tints[akatsuki_tokens::avatar_index(email) % tints.len()];
+        (solid(tint.bg), solid(tint.fg))
+    }
+
     /// Level-1 elevation for everything raised (palette, pickers, toasts, the compose pop-out):
     /// one hairline (drawn by the caller) and one soft shadow, built from the tokens (§2.7).
     pub fn popover(&self) -> Vec<BoxShadow> {
@@ -202,6 +214,16 @@ mod tests {
         assert!(light.surface.l < light.bg.l && light.surface_strong.l < light.surface.l);
         assert!(dark.surface.l > dark.bg.l && dark.surface_strong.l > dark.surface.l);
         assert_eq!(dark.popover().len(), 1, "dark shadows are never lighter than the page");
+    }
+
+    #[test]
+    fn avatars_follow_the_shared_hash() {
+        let light = Theme::new(Appearance::Light);
+        let dark = Theme::new(Appearance::Dark);
+        let i = akatsuki_tokens::avatar_index("ada@example.com");
+        assert_eq!(light.avatar("ada@example.com").0, solid(akatsuki_tokens::AVATAR_LIGHT[i].bg));
+        assert_eq!(dark.avatar("ada@example.com").1, solid(akatsuki_tokens::AVATAR_DARK[i].fg));
+        assert_eq!(light.avatar(" ADA@example.com "), light.avatar("ada@example.com"));
     }
 
     #[test]

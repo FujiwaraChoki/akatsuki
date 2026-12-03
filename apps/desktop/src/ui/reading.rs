@@ -1,6 +1,6 @@
 //! The reader (§3.1.5): crumb, the serif subject, the from line, the AI block with its provenance
-//! line, messages without cards (collapsed 40 px rows, hairlines between), one-line notices and the
-//! reply box. Remote images stay blocked; "Open original" shows the sanitized message in the browser.
+//! line, messages without cards (collapsed 40 px rows, hairlines between) under the sender's
+//! avatar, one-line notices and the reply box. Remote images stay blocked; "Open original" shows the sanitized message in the browser.
 
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
@@ -8,12 +8,19 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_shortcuts::ids as sc;
 
 use super::body;
-use super::widgets::{Kind, chip, crumb, icon, keys, label, pill, triage_label};
+use super::widgets::{Kind, avatar, chip, crumb, icon, keys, label, pill, triage_label};
 use super::workspace::Workspace;
 use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::mail::Folder;
 use crate::vm::time;
+
+/// Avatar sizes: an open message's two-line header, and a collapsed one-line row.
+const FACE_OPEN: f32 = 32.;
+const FACE_COLLAPSED: f32 = 20.;
+/// Body text: line height (× size) and the widest measure that still reads in one sweep.
+const BODY_LEADING: f32 = 1.65;
+const BODY_MEASURE: f32 = 680.;
 
 /// The short form of an egress sentence for the mono provenance line (§3.8).
 pub fn egress_short(sentence: &str) -> String {
@@ -279,6 +286,18 @@ impl Workspace {
         let narrow = !self.three_panes(window);
         let now = akatsuki_core::time::now_ms();
 
+        let accounts = self.store().accounts().unwrap_or_default();
+        // The sender's avatar; the user's own messages wear their account's tint.
+        let face = |m: &akatsuki_core::convex::MessageMeta, size: f32| {
+            let account = accounts.iter().find(|a| a.id == m.account_id).map(|a| a.email.as_str());
+            let name = m.from.as_ref().and_then(|a| a.name.as_deref());
+            let email = match (m.is_outbound, account, &m.from) {
+                (true, Some(acct), _) => acct,
+                (_, _, Some(a)) => a.email.as_str(),
+                (_, acct, None) => acct.unwrap_or(""),
+            };
+            avatar(&t, name, email, size)
+        };
         let mut messages = div().flex().flex_col();
         let mut from_line = String::new();
         if let Some(tv) = &self.thread {
@@ -303,18 +322,20 @@ impl Workspace {
                             .overflow_hidden()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(10.))
                             .h(px(40.))
                             .border_b_1()
                             .border_color(t.line)
                             .cursor_pointer()
                             .hover(move |s| s.bg(surface))
+                            .child(face(m, FACE_COLLAPSED))
                             .child(
                                 div()
-                                    .w(px(160.))
+                                    .w(px(150.))
                                     .flex_none()
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.fg)
                                     .child(from_name),
                             )
                             .child(
@@ -338,29 +359,57 @@ impl Workspace {
                         .map(|a| a.name.clone().unwrap_or_else(|| a.email.clone()))
                         .collect::<Vec<_>>()
                         .join(", ");
+                // Air between messages; the hairline stays the only separator.
                 let mut msg = div()
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .py(px(16.))
+                    .gap(px(14.))
+                    .py(px(22.))
                     .when(i + 1 < tv.messages.len(), |d| d.border_b_1().border_color(t.line))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().font_weight(FontWeight::MEDIUM).child(from_name))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_size(px(styles::META.size))
-                                    .text_color(t.muted)
-                                    .child(format!("to {to}")),
-                            )
-                            .child(div().font_family(fonts::MONO).text_size(px(12.)).text_color(t.muted).child(when)),
+                        // Avatar, then two lines: the sender in ink with the date at the right, and
+                        // the recipients under it in the muted tone.
+                        div().flex().items_center().gap(px(12.)).child(face(m, FACE_OPEN)).child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.fg)
+                                                .child(from_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_family(fonts::MONO)
+                                                .text_size(px(12.))
+                                                .text_color(t.muted)
+                                                .child(when),
+                                        ),
+                                )
+                                .when(!to.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(styles::META.size))
+                                            .text_color(t.muted)
+                                            .child(format!("to {to}")),
+                                    )
+                                }),
+                        ),
                     );
                 match tv.bodies.get(&mid) {
                     None => msg = msg.child(div().text_color(t.muted).child("Loading…")),
@@ -419,14 +468,16 @@ impl Workspace {
                             );
                         }
                         let images = &r.inline_images;
+                        // The body in ink, with open leading and ~0.8 em between paragraphs.
                         msg = msg.child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(10.))
+                                .gap(px((styles::READING.size * 0.8).round()))
+                                .max_w(px(BODY_MEASURE))
                                 .text_size(px(styles::READING.size))
-                                .line_height(px(styles::READING.size * styles::READING.line_height))
-                                .text_color(t.secondary)
+                                .line_height(px(styles::READING.size * BODY_LEADING))
+                                .text_color(t.fg)
                                 .children(body::blocks(&t, &r.layout.blocks, &format!("m{i}"), images)),
                         );
                         if !r.layout.quoted.is_empty() {
@@ -452,12 +503,17 @@ impl Workspace {
                             );
                             if shown {
                                 msg = msg.child(
-                                    div().flex().flex_col().gap(px(8.)).text_color(t.muted).children(body::blocks(
-                                        &t,
-                                        &r.layout.quoted,
-                                        &format!("q{i}"),
-                                        images,
-                                    )),
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.))
+                                        .max_w(px(BODY_MEASURE))
+                                        .pl(px(14.))
+                                        .border_l_2()
+                                        .border_color(t.line_strong)
+                                        .line_height(px(styles::BODY.size * BODY_LEADING))
+                                        .text_color(t.muted)
+                                        .children(body::blocks(&t, &r.layout.quoted, &format!("q{i}"), images)),
                                 );
                             }
                         }

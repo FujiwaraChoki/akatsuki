@@ -17,13 +17,13 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{crumb, keys};
+use super::widgets::{avatar, crumb, keys};
 use super::workspace::Workspace;
 use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::compose::{ComposeKind, Draft};
 use crate::vm::home::{
-    self, BriefState, HandledVerb, HomeItem, count_sentence, first_name, greeting, initials, rest_parts, section_title,
+    self, BriefState, HandledVerb, HomeItem, count_sentence, first_name, greeting, rest_parts, section_title,
 };
 use crate::vm::mail::Folder;
 use crate::vm::time;
@@ -416,23 +416,12 @@ impl Workspace {
             .flex_none()
             .size(px(AVATAR))
             .mt(px(1.))
-            .child(
-                div()
-                    .size(px(AVATAR))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .border_color(t.line)
-                    .bg(if is_sel { t.bg } else { t.surface_strong })
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.secondary)
-                    // TODO(avatars): photos and logos from the worker's `POST /v1/avatars` once the desktop
-                    // loads remote images; initials until then (never tinted, D-480).
-                    .child(initials(item)),
-            )
+            // Initials on the sender's hue (D-147). TODO(avatars): photos and logos from the worker's
+            // `POST /v1/avatars` once the desktop loads remote images.
+            .child(match &item.from {
+                Some(a) => avatar(&t, a.name.as_deref(), &a.email, AVATAR),
+                None => avatar(&t, Some(&item.name()), &item.name(), AVATAR),
+            })
             .when(item.unread, |d| {
                 d.child(
                     div()

@@ -1,6 +1,8 @@
 // One conversation in the list, with swipe actions: right = archive (or restore), left = snooze, long left =
 // trash. A long press starts multi-select; while selecting, taps toggle the row and swipes are off. The drag runs on the UI thread (Reanimated worklets); the action and haptics run on the JS thread once a
 // threshold is crossed or the finger lifts. The thresholds and the action choice come from vm/swipe.ts.
+
+import type { Avatar } from "@akatsuki/wire";
 import { memo, useCallback, useEffect, useState } from "react";
 import { type LayoutChangeEvent, Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
@@ -25,6 +27,7 @@ import {
 } from "../vm/swipe";
 import type { ThreadRowModel } from "../vm/threadList";
 import { Icon, type IconName } from "./Icon";
+import { SenderAvatar } from "./SenderAvatar";
 import { Txt } from "./ui";
 
 const SWIPE_ICON: Record<SwipeActionId, IconName> = {
@@ -38,9 +41,14 @@ const SWIPE_ICON: Record<SwipeActionId, IconName> = {
 
 /** Height of a row (spec §2.2 `layout.rowHeightTouch`). */
 export const ROW_HEIGHT = 72;
+/** The avatar leading each row, and the room between it and the text. */
+const AVATAR = 40;
+const AVATAR_GAP = 12;
 
 export interface ThreadRowProps {
   model: ThreadRowModel;
+  /** The row person's photo or logo (`useAvatars`); initials when null or not known yet. */
+  photo?: Avatar | null;
   sides: SwipeSides;
   selected: boolean;
   /** Open in the reading pane beside the list (wide windows). */
@@ -57,6 +65,7 @@ export interface ThreadRowProps {
 
 function ThreadRowImpl({
   model,
+  photo,
   sides,
   selected,
   active = false,
@@ -287,6 +296,15 @@ function ThreadRowImpl({
                 ) : null}
               </View>
             )}
+            <View style={{ marginRight: AVATAR_GAP, opacity: model.pending ? 0.8 : 1 }}>
+              <SenderAvatar
+                name={model.avatar.name ?? ""}
+                email={model.avatar.email}
+                colorKey={model.avatar.key}
+                avatar={photo}
+                size={AVATAR}
+              />
+            </View>
             <View style={{ flex: 1, gap: 3, opacity: model.pending ? 0.8 : 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Txt
@@ -320,7 +338,7 @@ function ThreadRowImpl({
             <View
               style={{
                 position: "absolute",
-                left: 20,
+                left: (selecting ? 36 : 20) + AVATAR + AVATAR_GAP,
                 right: 0,
                 bottom: 0,
                 height: StyleSheet.hairlineWidth,

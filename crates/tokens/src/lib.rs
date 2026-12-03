@@ -111,4 +111,14 @@ mod tests {
         assert_eq!(LIGHT.accent.rgba_hex(1.0), 0xC1272DFF);
         assert_eq!(LIGHT.accent.to_f32()[0], 193.0 / 255.0);
     }
+
+    #[test]
+    fn avatar_index_matches_typescript() {
+        // Pinned in packages/tokens/test/generate.test.ts against `avatarIndex`.
+        assert_eq!(avatar_index("ada@example.com"), 2);
+        assert_eq!(avatar_index(" ADA@example.com "), 2);
+        assert_eq!(avatar_index("you@akatsuki.app"), 0);
+        assert_eq!(avatar_index("émile@x.org"), 1);
+        assert_eq!(AVATAR_LIGHT.len(), AVATAR_DARK.len());
+    }
 }

@@ -130,6 +130,7 @@ describe("thread row model", () => {
       date: "09:05",
     });
     expect(m.accessibilityLabel).toContain("From Ana Lopez.");
+    expect(m.avatar).toEqual({ name: "Ana Lopez", email: "ana@example.com", key: "ana@example.com" });
   });
 
   it("marks unread and shows snooze badges", () => {

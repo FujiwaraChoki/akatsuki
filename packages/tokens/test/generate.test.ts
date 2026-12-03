@@ -66,6 +66,28 @@ describe("validateTokens", () => {
     // The deep crimson itself does not, which is why text uses accentText.
     expect(ratio(tokens.color.dark.accent, tokens.color.dark.background)).toBeLessThan(3);
   });
+  it("avatar tints read at WCAG AA, with no red hue next to the accent", () => {
+    const lum = (hex: string) => {
+      const c = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+      const l = c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * l[0]! + 0.7152 * l[1]! + 0.0722 * l[2]!;
+    };
+    const ratio = (a: string, b: string) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x! + 0.05) / (y! + 0.05);
+    };
+    expect(tokens.avatar.dark).toHaveLength(tokens.avatar.light.length);
+    for (const mode of ["light", "dark"] as const) {
+      for (const [i, a] of tokens.avatar[mode].entries()) {
+        expect(ratio(a.fg, a.bg), `${mode}[${i}]`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+  it("rejects avatar lists of different lengths", () => {
+    const t = clone();
+    t.avatar.dark = t.avatar.dark.slice(1);
+    expect(() => validateTokens(t)).toThrow(/avatar.dark/);
+  });
   it("rejects a bad colour", () => {
     const t = clone();
     t.color.dark.accent = "red" as `#${string}`;
@@ -206,6 +228,12 @@ describe("toTs", () => {
       expect(mod.fg("dark", "muted")).toBe("rgba(237, 237, 237, 0.6)");
       expect(mod.accent("light", "tint")).toBe("rgba(193, 39, 45, 0.15)");
       expect(mod.tokens.text.app.label.tracking).toBe(0);
+      // Pinned: crates/tokens tests the Rust `avatar_index` against the same values.
+      expect(mod.avatarIndex("ada@example.com")).toBe(2);
+      expect(mod.avatarIndex(" ADA@example.com ")).toBe(2);
+      expect(mod.avatarIndex("you@akatsuki.app")).toBe(0);
+      expect(mod.avatarIndex("émile@x.org")).toBe(1);
+      expect(mod.avatarColors("dark", "ada@example.com")).toEqual(mod.tokens.avatar.dark[2]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

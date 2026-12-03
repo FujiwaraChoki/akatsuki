@@ -131,12 +131,15 @@ fn block(t: &Theme, b: &Block, id: &str, images: &InlineImages) -> AnyElement {
                 .child(inline_el(t, inline, id.to_owned().into()))
                 .into_any_element()
         }
+        // A quote is set off by a 2 px rule in the hairline tone and the muted ink, not by fading.
         Block::Quote(inner) => div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .pl(px(16.))
-            .text_color(t.secondary)
+            .pl(px(14.))
+            .border_l_2()
+            .border_color(t.line_strong)
+            .text_color(t.muted)
             .children(blocks(t, inner, id, images))
             .into_any_element(),
         Block::List { ordered, items } => div()

@@ -147,14 +147,16 @@ export function prepareHtml(html: string, opts: PrepareOptions): Prepared {
  * The frame's base styles. Mail HTML is laid out on the light "paper" palette in both themes (D-266), because
  * most senders assume dark text on white. `root` is the body selector (a class when measuring off-frame).
  * `paper`: the frame shows as a page of its own (light paper on the dark theme) and keeps an inset; otherwise the
- * text lines up with the reader (First Light: the reading size, 15/1.6 at the secondary tone, ink links).
+ * text lines up with the reader (the reading size at 15/1.7 in an 88% ink, ink links). Paragraphs get a gap and
+ * quotes a hairline rule by default; a sender's own styles come later in the document and still win.
  */
 export function frameCss(root = "body", mode: "light" | "dark" = "light", paper = false): string {
   const p = color[mode];
-  const text = `rgb(${p.rgb.foreground.join(" ")} / 0.8)`;
+  const text = `rgb(${p.rgb.foreground.join(" ")} / 0.88)`;
+  const rule = `rgb(${p.rgb.foreground.join(" ")} / 0.16)`;
   return [
     root === "body" ? `html{color-scheme:${mode}}` : "",
-    `${root}{margin:0;padding:${paper ? "16px 20px" : "2px 0 4px"};background:${p.background};color:${text};font-family:${FRAME_FONTS};font-size:15px;line-height:1.6;overflow-wrap:anywhere;word-break:break-word}`,
+    `${root}{margin:0;padding:${paper ? "16px 20px" : "2px 0 4px"};background:${p.background};color:${text};font-family:${FRAME_FONTS};font-size:15px;line-height:1.7;overflow-wrap:anywhere;word-break:break-word}`,
     // Alt text of an unloaded image must not inherit the body's break-anywhere wrapping (it would stack one
     // character per line inside the image box and inflate the line).
     `${root} img{max-width:100%;height:auto;word-break:normal;overflow-wrap:normal}`,
@@ -162,7 +164,9 @@ export function frameCss(root = "body", mode: "light" | "dark" = "light", paper 
     `${root} a{color:${p.foreground};text-decoration:underline;text-underline-offset:3px}`,
     // A remote image that is not loaded: sized empty space instead of the browser's broken-image glyph.
     `${root} .ak-img-ph{display:inline-block;box-sizing:border-box;max-width:100%;min-width:16px;min-height:16px;vertical-align:middle}`,
-    `${root} blockquote{margin:0 0 0 8px;padding-left:12px;opacity:.75}`,
+    `${root} p{margin:0 0 .85em}`,
+    `${root} p:last-child{margin-bottom:0}`,
+    `${root} blockquote{margin:.75em 0;padding-left:14px;border-left:2px solid ${rule};opacity:.78}`,
     `${root} pre{white-space:pre-wrap}`,
   ].join("");
 }

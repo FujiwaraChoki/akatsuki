@@ -268,7 +268,7 @@ select.ak-input {
 .ak-shell {
   display: grid;
   grid-template-columns: var(--ak-sidebar-width) minmax(0, 1fr) var(--ak-reading-width);
-  grid-template-rows: var(--layout-toolbar-height) minmax(0, 1fr) var(--layout-status-bar-height);
+  grid-template-rows: var(--layout-toolbar-height) minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
   background: var(--background);
@@ -422,6 +422,12 @@ select.ak-input {
   font-size: var(--text-app-caption-size);
   font-weight: 500;
   line-height: 1;
+}
+.ak-sidebar__account .ak-sidebar__tile {
+  border-radius: var(--radius-full);
+  box-shadow: none;
+  font-family: var(--text-app-body-font);
+  font-weight: 600;
 }
 .ak-sidebar__kind {
   color: var(--ak-fg-70);
@@ -787,6 +793,15 @@ select.ak-input {
   left: 0;
   will-change: transform;
 }
+/* The avatar takes its own 20px track between the dot and the sender, 8px from the name. */
+.ak-threadrow {
+  grid-template-columns: 16px 20px var(--ak-row-sender) minmax(0, 1fr) auto 72px;
+}
+.ak-threadrow__avatar {
+  width: 20px;
+  height: 20px;
+  margin-right: -4px;
+}
 .ak-threadrow[data-open]:not(.ak-row--active) {
   background: var(--ak-surface);
 }
@@ -908,76 +923,41 @@ select.ak-input {
   font-weight: 600;
 }
 
-/* status bar (landing .ib-status) */
-.ak-statusbar {
-  grid-row: 3;
-  grid-column: 1 / 4;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 0 14px;
-  border-top: 1px solid var(--ak-line);
-  background: var(--ak-surface);
-  color: var(--ak-fg-70);
-  font-size: var(--text-app-meta-size);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.ak-statusbar p {
-  margin: 0;
-}
-.ak-statusbar__left {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ak-statusbar__left[data-echo] {
-  color: var(--ak-fg-80);
-}
-.ak-statusbar__hud {
-  display: flex;
-  flex: 1;
-  justify-content: flex-end;
-  gap: 3px;
-  min-width: 0;
+/* The status pill (D-148): bottom centre, only while syncing or echoing an action. */
+.ak-statuspill-region {
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  bottom: var(--space-2);
+  transform: translateX(-50%);
+  max-width: calc(100vw - var(--space-4));
   pointer-events: none;
 }
-.ak-statusbar__hud .ak-kbd__key {
-  background: var(--background);
-  border-color: var(--ak-stroke);
-  color: var(--fg-text);
-}
-.ak-statusbar__hud .ak-kbd {
-  transition: opacity 300ms linear;
-}
-.ak-statusbar__hud .ak-kbd[data-out] {
-  opacity: 0;
-}
-.ak-statusbar__sync {
-  display: inline-flex;
-  flex: none;
+.ak-statuspill {
+  display: flex;
   align-items: center;
-  gap: 7px;
-}
-.ak-statusbar__dot,
-.ak-statusbar__ring {
-  width: 5px;
-  height: 5px;
+  gap: var(--space-1);
+  min-height: 32px;
+  margin: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  border: 1px solid var(--ak-line);
   border-radius: var(--radius-full);
-  background: var(--ak-fg-70);
+  background: var(--background);
+  box-shadow: var(--ak-pop);
+  color: var(--ak-fg-80);
+  font-size: var(--text-app-meta-size);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: auto;
+  animation: ak-rise var(--duration-quick) var(--ease-out);
 }
-.ak-statusbar__ring {
-  background: none;
-  box-shadow: inset 0 0 0 1px var(--ak-fg-70);
+.ak-statuspill .ak-spinner {
+  flex: none;
 }
-.ak-statusbar__alert {
-  color: var(--accent-text);
-  font-weight: 600;
-}
-.ak-statusbar .ak-textbutton {
-  color: var(--fg-text);
+/* Toasts make room above the pill while it is up. */
+:root:has(.ak-statuspill) .ak-toasts {
+  bottom: calc(var(--ak-toast-bottom) + var(--ak-toast-offset) + 44px);
 }
 
 /* empty states (SPEC §3.3) */
@@ -1149,6 +1129,9 @@ select.ak-input {
 }
 .ak-thread__earlier {
   order: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   align-self: flex-start;
   margin: var(--space-3) 0 0;
   padding: 0;
@@ -1158,7 +1141,7 @@ select.ak-input {
   font-size: var(--text-app-meta-size);
   cursor: pointer;
 }
-.ak-thread__earlier::after {
+.ak-thread__earlier > span:last-child::after {
   content: " \203A";
 }
 .ak-thread__earlier:hover {
@@ -1217,15 +1200,16 @@ select.ak-input {
 .ak-message__skeleton--short {
   width: 40%;
 }
-/* Messages have no cards: a collapsed message is a quiet 40px row, an expanded one its sender in the text colour
-   and the body under it. The weight difference is what tells the two apart. */
+/* Messages have no cards: a collapsed message is a quiet 48px row (small avatar, name, snippet, time); an open one
+   a two-line header (36px avatar; name and time, then recipients) with the body under it, indented to the name
+   when the pane has room. Air between messages and the name's weight are what separate them. */
 .ak-message__head {
   display: grid;
-  grid-template-columns: 160px minmax(0, 1fr) auto;
+  grid-template-columns: 24px 148px minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-1-5);
   width: calc(100% + var(--space-2));
-  height: 40px;
+  height: 48px;
   margin: 0 calc(-1 * var(--space-1));
   padding: 0 var(--space-1);
   border: 0;
@@ -1242,11 +1226,23 @@ div.ak-message__head {
   cursor: default;
 }
 .ak-message[data-expanded] {
-  padding-bottom: var(--space-3);
+  padding-bottom: var(--space-4);
 }
 .ak-message[data-expanded] .ak-message__head {
-  margin-top: var(--space-1);
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  height: auto;
+  margin-top: var(--space-2);
+  padding-block: var(--space-1);
+}
+.ak-thread__messages > li:first-child .ak-message[data-expanded] .ak-message__head {
+  margin-top: 0;
+}
+.ak-message__who {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 .ak-message__from {
   overflow: hidden;
@@ -1256,7 +1252,7 @@ div.ak-message__head {
 }
 .ak-message[data-expanded] .ak-message__from {
   color: var(--fg-text);
-  font-weight: var(--text-app-body-strong-weight);
+  font-weight: 600;
 }
 .ak-message__to,
 .ak-message__snippet {
@@ -1281,7 +1277,12 @@ button.ak-message__head:hover .ak-message__date {
   font-variant-numeric: tabular-nums;
 }
 .ak-message__body {
-  padding-top: var(--space-0-5);
+  padding-top: var(--space-1-5);
+}
+@container (min-width: 620px) {
+  .ak-message__body {
+    padding-left: 48px;
+  }
 }
 .ak-message__loading {
   display: grid;
@@ -1296,13 +1297,21 @@ button.ak-message__head:hover .ak-message__date {
   border-radius: var(--radius-md);
   color-scheme: light;
 }
+/* Plain-text bodies: a readable measure, a looser line and a gap between paragraphs instead of one block. */
 .ak-textbody {
-  color: var(--ak-fg-80);
+  max-width: 68ch;
+  color: color-mix(in srgb, var(--foreground) 88%, var(--background));
   font-family: var(--text-app-reading-font);
   font-size: var(--text-app-reading-size);
-  line-height: var(--text-app-reading-line-height);
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.ak-textbody > p {
+  margin: 0;
+}
+.ak-textbody > p + p {
+  margin-top: 0.85em;
 }
 /* The "Copy code" card above a verification email (CodeCard.tsx); same layout as desktop and mobile. */
 .ak-codecard {
@@ -1623,9 +1632,6 @@ button.ak-message__head:hover .ak-message__date {
   .ak-topbar {
     grid-column: 2;
   }
-  .ak-statusbar {
-    grid-column: 1 / 3;
-  }
   .ak-reading {
     display: none;
     grid-column: 2;
@@ -1723,8 +1729,7 @@ button.ak-message__head:hover .ak-message__date {
   }
   .ak-topbar__compose,
   .ak-search__key,
-  .ak-tabs__key,
-  .ak-statusbar {
+  .ak-tabs__key {
     display: none;
   }
   .ak-tabs {
@@ -1765,8 +1770,8 @@ button.ak-message__head:hover .ak-message__date {
   /* Two-line rows (landing phone .ir): sender and time, then subject and preview (TWO_LINE_QUERY). */
   .ak-threadlist .ak-row {
     --ak-row-height: var(--layout-row-height-touch);
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    grid-template-areas: "dot from time" ". text text";
+    grid-template-columns: 14px 36px minmax(0, 1fr) auto;
+    grid-template-areas: "dot face from time" "dot face text text";
     row-gap: 2px;
     align-content: center;
     padding: 0 var(--space-2) 0 10px;
@@ -1775,6 +1780,17 @@ button.ak-message__head:hover .ak-message__date {
   .ak-threadlist .ak-row__leading {
     grid-area: dot;
     width: 14px;
+  }
+  .ak-threadlist .ak-threadrow__avatar {
+    grid-area: face;
+    width: 36px;
+    height: 36px;
+    margin-right: 0;
+  }
+  .ak-threadlist .ak-threadrow__avatar .ak-avatar {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
   }
   .ak-threadlist .ak-row__title {
     grid-area: from;
@@ -1799,7 +1815,7 @@ button.ak-message__head:hover .ak-message__date {
     display: none;
   }
   .ak-message__head {
-    grid-template-columns: 112px minmax(0, 1fr) auto;
+    grid-template-columns: 24px 104px minmax(0, 1fr) auto;
   }
 }
 
@@ -1812,8 +1828,8 @@ button.ak-message__head:hover .ak-message__date {
   .ak-shell[data-pane="open"] .ak-reading {
     animation: none;
   }
-  .ak-statusbar__hud .ak-kbd {
-    transition: none;
+  .ak-statuspill {
+    animation: none;
   }
   .ak-sidebar,
   .ak-shell[data-nav="open"] .ak-sidebar {
@@ -1848,8 +1864,9 @@ button.ak-message__head:hover .ak-message__date {
   outline: none;
 }
 
-/* Toasts: bottom-left of the list pane, 12px above the status bar; pages without the shell move them. */
-:root:has(.ak-settings) {
+/* Toasts: bottom-left of the list pane, 12px above the window's foot (there is no status bar, D-148); pages
+   without the shell move them. */
+:root:has(.ak-shell, .ak-settings) {
   --ak-toast-bottom: var(--space-1-5);
 }
 :root:has(.ak-auth, .ak-onboarding) {

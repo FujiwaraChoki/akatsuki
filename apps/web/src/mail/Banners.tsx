@@ -1,5 +1,5 @@
-// Status lines above the list: offline, accounts that need a reconnect, accounts still syncing (§15). First Light:
-// one quiet hairline-ruled line each, no tinted fills; the status bar carries the same state in brief.
+// Status lines above the list: offline, accounts that need a reconnect, delayed sync (§15). First Light: one quiet
+// hairline-ruled line each, no tinted fills. Accounts still syncing show in the status pill instead (D-148).
 import { Button, maskAccount } from "@akatsuki/ui";
 import { useEffect, useState } from "react";
 import { useBackend } from "../backend/context.tsx";
@@ -47,9 +47,8 @@ export function Banners({
 }) {
   const offline = useOffline();
   const reauth = accounts.filter((a) => a.status === "reauth_required");
-  const syncing = accounts.filter((a) => a.status === "initial_sync" || a.status === "connecting");
   const degraded = accounts.filter((a) => a.status === "degraded");
-  if (!offline && reauth.length === 0 && syncing.length === 0 && degraded.length === 0) return null;
+  if (!offline && reauth.length === 0 && degraded.length === 0) return null;
   return (
     <div className="ak-banners">
       {offline && (
@@ -68,14 +67,6 @@ export function Banners({
       {degraded.map((a) => (
         <p key={a._id} className="ak-banner" role="status">
           Sync for {maskAccount(a.email)} is delayed. New mail may take a little longer.
-        </p>
-      ))}
-      {syncing.map((a) => (
-        <p key={a._id} className="ak-banner" role="status">
-          Syncing {maskAccount(a.email)}
-          {a.progress.threadsDone > 0 &&
-            `: ${a.progress.threadsDone.toLocaleString()}${a.progress.threadsEstimated ? ` of about ${a.progress.threadsEstimated.toLocaleString()}` : ""} conversations`}
-          .
         </p>
       ))}
     </div>

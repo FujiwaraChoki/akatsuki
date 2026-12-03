@@ -185,6 +185,25 @@ export const IconArrowRight = (p: P) => (
     <path d="m13 6 6 6-6 6" />
   </Svg>
 );
+export const IconReply = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </Svg>
+);
+export const IconReplyAll = (p: P) => (
+  <Svg {...p}>
+    <path d="M7 14 2 9l5-5" />
+    <path d="M12 14 7 9l5-5" />
+    <path d="M7 9h9.5a5.5 5.5 0 0 1 0 11H13" />
+  </Svg>
+);
+export const IconForward = (p: P) => (
+  <Svg {...p}>
+    <path d="m15 14 5-5-5-5" />
+    <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+  </Svg>
+);
 export const IconDots = (p: P) => (
   <Svg {...p}>
     <path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="3" />

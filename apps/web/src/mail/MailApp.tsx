@@ -76,7 +76,7 @@ import { ListPicker, type PickerItem } from "./ListPicker.tsx";
 import { openOriginalTab, originalPage } from "./original.ts";
 import { SearchBar } from "./SearchBar.tsx";
 import { countKeys, Sidebar, visibleLabels } from "./Sidebar.tsx";
-import { StatusBar } from "./StatusBar.tsx";
+import { StatusPill } from "./StatusPill.tsx";
 import { snoozePresets } from "./snoozeTimes.ts";
 import { echo, noteCleared } from "./statusEcho.ts";
 import { type RowAction, rowDomId, ThreadList } from "./ThreadList.tsx";
@@ -934,9 +934,6 @@ export function MailApp({ route, me }: MailAppProps) {
           : view.kind === "reminders"
             ? "Reminders"
             : "Inbox";
-  const splitName =
-    view.kind === "inbox" && view.split ? tabs.find((t) => sameView(t.view, view))?.name : undefined;
-  const crumb = splitName ? `${title} · ${splitName}` : title;
   const empty = isSearch ? (
     <NoResults q={searchArgs?.q ?? ""} />
   ) : (
@@ -1237,13 +1234,7 @@ export function MailApp({ route, me }: MailAppProps) {
           </ErrorBoundary>
         </section>
       </main>
-      <StatusBar
-        title={crumb}
-        count={rows.length}
-        partial={status === "more" || status === "loading_more"}
-        accounts={accounts}
-        onReconnect={(a) => void reconnect(a)}
-      />
+      <StatusPill accounts={accounts} />
       <ErrorBoundary resetKey={openId ?? cursorId ?? ""} fallback={() => null}>
         <Prefetch rows={rows} anchor={openId ?? cursorId} />
       </ErrorBoundary>

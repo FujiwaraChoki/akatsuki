@@ -38,6 +38,13 @@ pub struct Palette {
     pub on_accent: Rgb,
 }
 
+/// One sender avatar hue: the tile background and the initials on it (at least 4.5:1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvatarTint {
+    pub bg: Rgb,
+    pub fg: Rgb,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontRole {
     Serif,
@@ -77,6 +84,39 @@ pub const DARK: Palette = Palette {
     dawn: Rgb { r: 193, g: 39, b: 45 },
     on_accent: Rgb { r: 255, g: 255, b: 255 },
 };
+
+pub const AVATAR_LIGHT: [AvatarTint; 8] = [
+    AvatarTint { bg: Rgb { r: 251, g: 227, b: 196 }, fg: Rgb { r: 135, g: 69, b: 8 } },
+    AvatarTint { bg: Rgb { r: 220, g: 239, b: 210 }, fg: Rgb { r: 44, g: 100, b: 32 } },
+    AvatarTint { bg: Rgb { r: 204, g: 237, b: 230 }, fg: Rgb { r: 15, g: 97, b: 83 } },
+    AvatarTint { bg: Rgb { r: 210, g: 230, b: 248 }, fg: Rgb { r: 28, g: 87, b: 136 } },
+    AvatarTint { bg: Rgb { r: 223, g: 221, b: 250 }, fg: Rgb { r: 67, g: 56, b: 156 } },
+    AvatarTint { bg: Rgb { r: 236, g: 219, b: 247 }, fg: Rgb { r: 110, g: 47, b: 150 } },
+    AvatarTint { bg: Rgb { r: 249, g: 217, b: 231 }, fg: Rgb { r: 150, g: 40, b: 88 } },
+    AvatarTint { bg: Rgb { r: 241, g: 231, b: 194 }, fg: Rgb { r: 107, g: 84, b: 9 } },
+];
+
+pub const AVATAR_DARK: [AvatarTint; 8] = [
+    AvatarTint { bg: Rgb { r: 69, g: 48, b: 15 }, fg: Rgb { r: 245, g: 201, b: 138 } },
+    AvatarTint { bg: Rgb { r: 34, g: 56, b: 27 }, fg: Rgb { r: 168, g: 217, b: 154 } },
+    AvatarTint { bg: Rgb { r: 20, g: 57, b: 47 }, fg: Rgb { r: 143, g: 220, b: 203 } },
+    AvatarTint { bg: Rgb { r: 24, g: 48, b: 74 }, fg: Rgb { r: 156, g: 203, b: 242 } },
+    AvatarTint { bg: Rgb { r: 42, g: 40, b: 82 }, fg: Rgb { r: 188, g: 184, b: 248 } },
+    AvatarTint { bg: Rgb { r: 58, g: 36, b: 80 }, fg: Rgb { r: 217, g: 178, b: 243 } },
+    AvatarTint { bg: Rgb { r: 74, g: 33, b: 52 }, fg: Rgb { r: 243, g: 171, b: 203 } },
+    AvatarTint { bg: Rgb { r: 59, g: 51, b: 16 }, fg: Rgb { r: 233, g: 213, b: 140 } },
+];
+
+/// A person's avatar hue: FNV-1a (32-bit) over the chars of the ASCII-lowercased, trimmed key (an email
+/// address). Must agree with `avatarIndex` in the TypeScript tokens.
+pub fn avatar_index(key: &str) -> usize {
+    let mut h: u32 = 0x811c_9dc5;
+    for ch in key.trim().chars() {
+        h ^= ch.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (h % 8) as usize
+}
 
 pub mod opacity {
     pub mod foreground {

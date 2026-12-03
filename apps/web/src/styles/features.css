@@ -1179,7 +1179,7 @@ fieldset.ak-thread__reply {
   z-index: 40;
   top: var(--layout-toolbar-height);
   right: 0;
-  bottom: var(--layout-status-bar-height);
+  bottom: 0;
   display: flex;
   flex-direction: column;
   width: min(560px, calc(100vw - var(--ak-sidebar-width)));
@@ -1216,7 +1216,7 @@ fieldset.ak-thread__reply {
   top: auto;
   left: var(--ak-dock-left);
   right: auto;
-  bottom: var(--layout-status-bar-height);
+  bottom: 0;
   width: var(--ak-dock-width);
   max-height: min(56vh, 560px);
   padding-top: var(--space-1-5);
@@ -1690,68 +1690,46 @@ fieldset.ak-thread__reply {
 
 /* ───────────── under an open thread ───────────── */
 
-/* The reply box sticks to the foot of the pane (SPEC §3.1.5). */
+/* Reply, Reply all, Forward: a row of quiet outlined buttons right under the last message, lined up with its body
+   (48px in when the pane is wide enough to indent bodies, D-147/D-148). Each shows its key. */
 .ak-thread__reply {
-  position: sticky;
-  z-index: 1;
-  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   order: 99;
-  margin-top: auto;
-  padding: var(--space-3) 0 20px;
-  background: linear-gradient(to bottom, transparent, var(--background) var(--space-2));
+  padding: 0 0 var(--space-5);
 }
-.ak-replybox {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: 40px;
-  padding: 0 var(--space-1) 0 14px;
-  border: 1px solid var(--ak-line);
-  border-radius: var(--radius-lg);
-  background: var(--background);
-  color: var(--ak-fg-60);
-  font-size: var(--text-app-body-size);
-  text-align: left;
-  cursor: text;
+@container (min-width: 620px) {
+  .ak-thread__reply {
+    padding-left: 48px;
+  }
 }
-.ak-replybox:hover,
-.ak-replybox:focus-visible {
-  border-color: var(--ak-stroke);
-  color: var(--ak-fg-80);
-}
-.ak-replybox:focus-visible {
-  outline: none;
-}
-.ak-replybox__text {
-  flex: 1;
-}
-.ak-replybox__more {
-  position: absolute;
-  top: calc(var(--space-3) + 6px);
-  right: 44px;
-  display: none;
-  gap: var(--space-0-5);
-}
-.ak-thread__reply:hover .ak-replybox__more,
-.ak-thread__reply:focus-within .ak-replybox__more {
-  display: flex;
-}
-.ak-replybox__alt {
+.ak-replybtn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 var(--space-1);
-  border: 0;
-  border-radius: var(--radius-md);
+  gap: 7px;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--ak-line-strong);
+  border-radius: var(--radius-full);
   background: var(--background);
-  color: var(--ak-fg-60);
+  color: var(--ak-fg-80);
   font-size: var(--text-app-meta-size);
+  font-weight: 500;
   cursor: pointer;
 }
-.ak-replybox__alt:hover {
+.ak-replybtn > svg {
+  color: var(--ak-fg-60);
+}
+.ak-replybtn .ak-kbd {
+  margin-left: 2px;
+}
+.ak-replybtn:hover {
+  border-color: var(--ak-stroke);
   background: var(--ak-surface);
+  color: var(--fg-text);
+}
+.ak-replybtn:hover > svg {
   color: var(--fg-text);
 }
 /* Notices under a thread: one line, ruled, never tinted. */

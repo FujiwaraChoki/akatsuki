@@ -1,3 +1,4 @@
+import { avatarIndex, tokens } from "@akatsuki/tokens";
 import { describe, expect, it } from "vitest";
 import {
   type BodyLike,
@@ -9,6 +10,7 @@ import {
   linkPolicy,
   resolveImages,
   scopeMessageStyles,
+  textParagraphs,
   textToHtml,
   threadDocument,
 } from "../src/vm/bodyDocument.ts";
@@ -39,6 +41,8 @@ const msg = (over: Partial<DocMessage> = {}): DocMessage => ({
   id: "m1",
   from: "Ana <script>",
   fromEmail: "ana@x",
+  initials: "A",
+  avatarKey: "ana@x",
   to: "to me",
   date: "Tue 09:05",
   snippet: "Hi",
@@ -88,7 +92,45 @@ describe("plain text", () => {
   });
 });
 
+describe("plain text paragraphs", () => {
+  it("splits on blank lines and keeps single breaks", () => {
+    expect(textParagraphs("Hi Ana,\r\n\r\nLine one\nline two\n\n\n  indented\n")).toBe(
+      "<p>Hi Ana,</p><p>Line one\nline two</p><p>  indented</p>",
+    );
+    expect(textParagraphs("\n\n")).toBe("");
+    expect(textParagraphs("see https://x.io/a")).toBe(
+      '<p>see <a href="https://x.io/a">https://x.io/a</a></p>',
+    );
+  });
+});
+
 describe("thread document", () => {
+  it("leads each message with the sender's avatar, coloured by its key", () => {
+    const doc = threadDocument([msg({ initials: "A<", avatarKey: "ana@x" })], {
+      theme,
+      imageOrigin: SYNC,
+      showImages: false,
+    });
+    const i = avatarIndex("ana@x");
+    expect(doc).toContain(`<summary><span class="av av${i}" aria-hidden="true">A&lt;</span>`);
+    // Dark theme: the dark tile colours, one class per palette entry.
+    const c = tokens.avatar.dark[i]!;
+    expect(doc).toContain(`.av${i}{background:${c.bg};color:${c.fg}}`);
+    expect(doc).toContain('<span class="who">Ana &lt;script&gt;</span><span class="when">Tue 09:05</span>');
+  });
+
+  it("reads as paragraphs with quiet quotes", () => {
+    const doc = threadDocument([msg({ body: body({ text: "One\n\nTwo" }) })], {
+      theme: { ...theme, paperMuted: "#999999", paperBorder: "#CCCCCC" },
+      imageOrigin: SYNC,
+      showImages: false,
+    });
+    expect(doc).toContain('<div class="text"><p>One</p><p>Two</p></div>');
+    expect(doc).toContain(".paper p{margin:0 0 .85em}");
+    expect(doc).toContain("border-left:2px solid #CCCCCC;color:#999999");
+    expect(doc).toContain("font:16px/1.65");
+  });
+
   it("escapes headers, collapses quoted text and themes text bodies", () => {
     const text = "Thanks!\n\nOn Mon, Ana wrote:\n> earlier";
     const start = new TextEncoder().encode("Thanks!\n\n").length;

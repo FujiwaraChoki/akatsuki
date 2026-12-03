@@ -7,9 +7,6 @@
 .ak-shell[data-view="home"] .ak-topbar {
   grid-column: 2;
 }
-.ak-shell[data-view="home"] .ak-statusbar {
-  grid-column: 1 / 3;
-}
 .ak-shell[data-view="home"] .ak-reading {
   display: none;
   grid-column: 2;
@@ -192,17 +189,12 @@
   height: 36px;
   margin-top: 1px;
 }
+/* Initials keep the sender's hue (D-147). */
 .ak-home__avatar .ak-avatar {
   width: 36px;
   height: 36px;
-  border-radius: 50%;
-  background: var(--ak-surface-strong);
-  box-shadow: inset 0 0 0 1px var(--ak-line);
-  font: 500 13px / 1 var(--font-sans);
+  font-size: 13px;
   letter-spacing: 0.02em;
-}
-.ak-home__item[data-cursor] .ak-home__avatar .ak-avatar {
-  background: var(--background);
 }
 /* A company logo is a rounded white tile (logos are drawn for white); a photo fills the circle. */
 .ak-home__avatar .ak-sender-avatar[data-kind="logo"] .ak-avatar {

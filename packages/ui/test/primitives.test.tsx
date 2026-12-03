@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
   Avatar,
+  AvatarStack,
   Badge,
   Button,
   Eyebrow,
@@ -139,9 +140,23 @@ describe("Badge, Avatar, Spinner, typography", () => {
     expect(initialsOf("Émile", "e@x.org")).toBe("É");
     expect(initialsOf("東京 太郎", "t@x.org")).toBe("東太");
     expect(tintOf("ada@example.com")).toBe(tintOf("ADA@example.com"));
+    expect(tintOf("ada@example.com")).toBe(2); // pinned with the Rust and mobile twins
     render(<Avatar name="Ada Lovelace" email="ada@example.com" />);
     const a = screen.getByRole("img", { name: "Ada Lovelace" });
     expect(a.textContent).toBe("AL");
+    expect(a.className).toContain("ak-avatar--tint-2");
+  });
+
+  it("hides decorative avatars and stacks at most three", () => {
+    const people = ["a@x.org", "b@x.org", "c@x.org", "d@x.org"].map((email) => ({ email }));
+    const { container } = render(
+      <>
+        <Avatar email="z@x.org" decorative />
+        <AvatarStack people={people} />
+      </>,
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(container.querySelectorAll(".ak-avatar-stack .ak-avatar")).toHaveLength(3);
   });
 
   it("falls back to initials when the image fails", async () => {

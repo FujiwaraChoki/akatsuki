@@ -13,6 +13,7 @@ import {
   MenuLabel,
   MenuSeparator,
   MenuTrigger,
+  tintOf,
   useUiConfig,
 } from "@akatsuki/ui";
 import { Link, navigate } from "../app/router.tsx";
@@ -235,7 +236,11 @@ export function Sidebar(props: SidebarProps) {
                     data-status={a.status}
                     title={accountId === a._id ? "Show all accounts" : `Show only ${a.email}`}
                   >
-                    <span className="ak-sidebar__tile" aria-hidden="true">
+                    {/* The account's own avatar hue: the same one its outbound messages carry in the reader. */}
+                    <span
+                      className={`ak-sidebar__tile ak-avatar--tint-${tintOf(a.email)}`}
+                      aria-hidden="true"
+                    >
                       {(a.email[0] ?? "?").toUpperCase()}
                     </span>
                     <span className="ak-sidebar__label">{a.displayName || a.email}</span>

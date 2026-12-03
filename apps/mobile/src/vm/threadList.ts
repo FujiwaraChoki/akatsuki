@@ -1,5 +1,6 @@
 // Thread list view-model (ARCHITECTURE §1.4 label keys, §3.4 splits, §4.2 `mail.listThreads`, §16.2).
 import { SPLIT_OTHER, SYS } from "@akatsuki/mail-model";
+import { type AvatarPerson, rowAvatar } from "./avatar.ts";
 import { countLabel, listDate, participantsLabel } from "./format.ts";
 
 /** The mailbox views reachable from navigation and the palette (`go.*` shortcuts). */
@@ -166,6 +167,8 @@ export interface ThreadRowModel {
   id: string;
   accountId: string;
   sender: string;
+  /** Who the row's avatar shows: the primary other person (vm/avatar `rowAvatar`). */
+  avatar: AvatarPerson;
   subject: string;
   snippet: string;
   date: string;
@@ -184,7 +187,14 @@ export interface ThreadRowModel {
 
 export function threadRowModel(
   row: ThreadRowLike,
-  opts: { now: number; timeZone: string; selfEmails: ReadonlySet<string>; describe?: (at: number) => string },
+  opts: {
+    now: number;
+    timeZone: string;
+    selfEmails: ReadonlySet<string>;
+    describe?: (at: number) => string;
+    /** The row's account address: the avatar colour of the user's own threads. */
+    accountEmail?: string;
+  },
 ): ThreadRowModel {
   const unread = row.labelKeys.includes(SYS.unread) || row.unreadCount > 0;
   const starred = row.labelKeys.includes(SYS.starred);
@@ -206,6 +216,7 @@ export function threadRowModel(
     id: row._id,
     accountId: row.accountId,
     sender,
+    avatar: rowAvatar(row.participants, row.lastFrom, opts.selfEmails, opts.accountEmail),
     subject,
     snippet: row.snippet,
     date,
