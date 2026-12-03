@@ -33,7 +33,9 @@ describe("app.css and features.css", () => {
   it("has no decoration outside the horizon: no blur, no orbs, no accent tints (First Light, D-480)", () => {
     expect(css).not.toMatch(/backdrop-filter|blur\(|\.ak-orb|--glow\b|--accent-(tint|wash|glow|mid)/);
     const radial = [...css.matchAll(/([^{}]+)\{[^}]*radial-gradient/g)].map((m) => m[1]!.trim());
-    for (const sel of radial) expect(sel).toMatch(/ak-horizon__band|ak-zero__band/);
+    // The onboarding dawn (D-142) is the horizon's one extension: its glow, its sun and the reflection under it.
+    for (const sel of radial)
+      expect(sel).toMatch(/ak-horizon__band|ak-zero__band|ak-dawn__(band|sun)|ak-onboarding::after/);
     // The accent fill is the brand's: only `::selection` and the three brand buttons use it (they live in ui).
     expect(css).not.toMatch(/var\(--accent\)|--accent-solid/);
   });

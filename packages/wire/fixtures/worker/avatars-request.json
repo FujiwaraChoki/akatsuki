@@ -1,0 +1,7 @@
+{
+  "description": "D-140: POST /v1/avatars body; must round-trip unchanged (crates/core::wire::worker, packages/wire/src/worker.ts).",
+  "type": "AvatarsRequest",
+  "value": {
+    "emails": ["ada@example.org", "billing@shop.example", "friend@gmail.com"]
+  }
+}

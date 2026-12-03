@@ -1,0 +1,10 @@
+{
+  "description": "D-140: incremental consent for contact photos on an existing account; must round-trip unchanged (crates/core::wire::worker, packages/wire/src/worker.ts).",
+  "type": "ConnectStart",
+  "value": {
+    "returnTo": "https://app.akatsuki.vc/settings/accounts",
+    "loginHint": "sam@example.org",
+    "accountId": "jd7f2k9m4n8p1q3r5s6t7v8w9x0y1z2a",
+    "extraScopes": ["contact_photos"]
+  }
+}

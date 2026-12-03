@@ -26,7 +26,7 @@ pack.json                           generated bundle of everything above (system
 ```
 
 Feature ids: `summarize`, `instant_reply`, `compose` ("write in my voice"), `rewrite`, `extract_actions`,
-`triage`, `nl_search`, `voice_profile`. `dictation` is transcription and has no prompt.
+`triage`, `nl_search`, `voice_profile`, `brief`. `dictation` is transcription and has no prompt.
 
 ## meta.json
 

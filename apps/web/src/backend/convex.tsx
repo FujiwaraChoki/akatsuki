@@ -36,6 +36,7 @@ import type {
   Backend,
   BillingInfo,
   DraftMeta,
+  HomeResult,
   LabelView,
   ListResult,
   MailAccountView,
@@ -48,6 +49,9 @@ import type {
 } from "./types.ts";
 
 const PAGE = 50;
+/** The first search page's cursors. One shared array: a fresh `[null]` per render changed the queries every
+ * render and looped until React gave up (error #301). */
+const FIRST_PAGE: (string | null)[] = [null];
 
 export function makeAuthClient(siteUrl: string) {
   return createAuthClient({
@@ -237,6 +241,9 @@ export function createConvexBackend(env: AppEnv): Backend {
       adoptDraft: (clientDraftId, messageId) => needWorker().adoptDraft(clientDraftId, messageId),
       deleteDraft: (clientDraftId) => needWorker().deleteDraft(clientDraftId),
       send: (body) => needWorker().send(body),
+      async avatars(emails, signal) {
+        return (await needWorker().avatars({ emails }, { signal })).avatars;
+      },
     },
     api: api$,
     async fetchThread(threadId) {
@@ -306,6 +313,9 @@ export function createConvexBackend(env: AppEnv): Backend {
       if (r instanceof Error) return null;
       return r;
     },
+    useHome(args) {
+      return useQuery(api.mail.home, args ?? "skip") as HomeResult | undefined;
+    },
     useUnreadCounts(labelKeys, accountId) {
       const keys = useMemo(() => [...labelKeys].slice(0, 30), [labelKeys]);
       return useQuery(
@@ -318,9 +328,9 @@ export function createConvexBackend(env: AppEnv): Backend {
       const key = args ? JSON.stringify(args) : "";
       const [pages, setPages] = useState<{ key: string; cursors: (string | null)[] }>({
         key,
-        cursors: [null],
+        cursors: FIRST_PAGE,
       });
-      const cursors = pages.key === key ? pages.cursors : [null];
+      const cursors = pages.key === key ? pages.cursors : FIRST_PAGE;
       const requests = useMemo((): RequestForQueries => {
         if (!args) return {};
         return Object.fromEntries(

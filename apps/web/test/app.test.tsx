@@ -59,8 +59,8 @@ describe("sign-in", () => {
     await user.clear(code);
     await user.type(code, DEMO_OTP);
     await user.click(screen.getByRole("button", { name: "Sign in" }));
-    // New accounts land on onboarding (connect a mailbox).
-    expect(await screen.findByRole("heading", { name: "Bring your inbox." })).toBeTruthy();
+    // New accounts land on onboarding, which starts with Welcome (D-142).
+    expect(await screen.findByRole("heading", { name: "Welcome to Akatsuki." })).toBeTruthy();
     expect(window.location.pathname).toBe("/onboarding");
   });
 
@@ -71,8 +71,40 @@ describe("sign-in", () => {
   });
 });
 
+/** Welcome and Keys are remembered per device; most onboarding tests start past them. */
+function pastIntro() {
+  localStorage.setItem("ak:onboarding:mock-user", JSON.stringify({ welcomed: true, keys: true }));
+}
+
 describe("onboarding", () => {
-  it("connects IMAP with autodetected servers", async () => {
+  it("walks Welcome, Keys and Mailbox in order, with no way to skip (D-142)", async () => {
+    const { user } = setup({ onboarded: false, path: "/onboarding" });
+    expect(await screen.findByRole("heading", { name: "Welcome to Akatsuki." })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /later|skip/i })).toBeNull();
+    // A deep link cannot jump ahead either.
+    act(() => navigate("/onboarding/imap"));
+    expect(await screen.findByRole("heading", { name: "Welcome to Akatsuki." })).toBeTruthy();
+    act(() => navigate("/onboarding"));
+    await user.click(screen.getByRole("button", { name: /Begin/ }));
+
+    expect(await screen.findByRole("heading", { name: "Five keys, then you fly." })).toBeTruthy();
+    const next = screen.getByRole("button", { name: /Try all five keys/ });
+    expect((next as HTMLButtonElement).disabled).toBe(true);
+    for (const k of ["j", "k", "e", "r"]) key(k);
+    key("k", { ctrlKey: true });
+    const go = await screen.findByRole("button", { name: /Continue/ });
+    expect((go as HTMLButtonElement).disabled).toBe(false);
+    await user.click(go);
+
+    expect(await screen.findByRole("heading", { name: "Bring your inbox." })).toBeTruthy();
+    for (const name of ["Gmail", "Outlook", "IMAP and SMTP"])
+      expect(screen.getByRole("button", { name: new RegExp(name) })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /later|skip/i })).toBeNull();
+    expect(screen.getByRole("list", { name: "Setup" }).textContent).toContain("Mailbox");
+  });
+
+  it("connects IMAP with autodetected servers, then shows Ready", async () => {
+    pastIntro();
     const { user } = setup({ onboarded: false, path: "/onboarding/imap" });
     await user.type(await screen.findByLabelText("Email address"), "me@fastmail.com");
     await user.click(screen.getByLabelText("Password"));
@@ -86,10 +118,14 @@ describe("onboarding", () => {
     expect((screen.getByLabelText("Outgoing (SMTP) port") as HTMLInputElement).value).toBe("465");
     await user.type(screen.getByLabelText("Password"), "app-password");
     await user.click(screen.getByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
+    await waitFor(() => expect(window.location.pathname).toBe("/onboarding/ready"));
+    expect(await screen.findByText("me@fastmail.com")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /Open Akatsuki/ }));
+    await waitFor(() => expect(window.location.pathname).toBe("/home"));
   });
 
   it("redeems the OAuth grant the worker left in the URL (D-395)", async () => {
+    // A different browser than the one that started: the grant is still redeemed, no intro first.
     const backend = createMockBackend({ signedIn: true, onboarded: false, persist: false, latencyMs: 20 });
     const url = new URL(
       await backend.worker.connectStart("google", { returnTo: "http://localhost:3000/onboarding" }),
@@ -103,7 +139,7 @@ describe("onboarding", () => {
         bodyCache={new BodyCache({ store: memoryStore() })}
       />,
     );
-    await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
+    await waitFor(() => expect(window.location.pathname).toBe("/onboarding/ready"));
     expect(window.location.search).toBe("");
   });
 
@@ -114,11 +150,19 @@ describe("onboarding", () => {
   });
 
   it("shows the IMAP error copy", async () => {
+    pastIntro();
     const { user } = setup({ onboarded: false, path: "/onboarding/imap" });
     await user.type(await screen.findByLabelText("Email address"), "me@fastmail.com");
     await user.type(screen.getByLabelText("Password"), "wrong");
     await user.click(screen.getByRole("button", { name: "Connect" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/password|sign in|log in/i);
+  });
+
+  it("once onboarded, /onboarding adds a mailbox without the steps", async () => {
+    setup({ path: "/onboarding" });
+    expect(await screen.findByRole("heading", { name: "Add a mailbox." })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Setup" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to Akatsuki" })).toBeTruthy();
   });
 });
 

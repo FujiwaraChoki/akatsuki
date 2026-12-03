@@ -1,5 +1,5 @@
 // Sign-out (§16.1): forget this device on the server (its push token goes with it, D-403), revoke the session,
-// then wipe bodies, the AI keys on this device, the outbox and list caches.
+// then wipe bodies, the AI keys on this device, the Home brief, the outbox and list caches.
 import { api } from "@akatsuki/convex";
 import { clearAccessToken } from "@akatsuki/wire";
 import { signOutSession } from "./auth";
@@ -7,6 +7,7 @@ import { clearMemoryBodies } from "./bodies";
 import { convex } from "./clients";
 import { wipeLocalData } from "./db";
 import { getDeviceId } from "./device";
+import { clearHomeBrief } from "./homeBrief";
 import { secureDelete, secureGet, secureSet } from "./secure";
 
 const AI_KEYS_INDEX = "ai.keys";
@@ -40,6 +41,7 @@ export async function signOutEverywhereOnDevice(): Promise<void> {
   clearAccessToken();
   convex?.clearAuth();
   clearMemoryBodies();
+  clearHomeBrief();
   await wipeLocalData().catch(() => {});
   for (const name of await keyIndex()) await secureDelete(name).catch(() => {});
   await secureDelete(AI_KEYS_INDEX).catch(() => {});

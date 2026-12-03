@@ -60,6 +60,10 @@ pub struct FakeState {
     pub calls: Vec<&'static str>,
     /// Queries passed to `search`.
     pub searched: Vec<akatsuki_search::query::Ast>,
+    /// Contact photos by address (D-140).
+    pub photos: HashMap<String, akatsuki_providers::contacts::ContactPhoto>,
+    /// `contact_photo` calls: (address, sources).
+    pub photo_calls: Vec<(String, akatsuki_providers::contacts::ContactSources)>,
 }
 
 /// The fake provider.
@@ -365,5 +369,15 @@ impl MailProvider for FakeProvider {
     async fn revoke(&self) -> Result<(), ProviderError> {
         self.st().calls.push("revoke");
         Ok(())
+    }
+
+    async fn contact_photo(
+        &self,
+        email: &str,
+        sources: akatsuki_providers::contacts::ContactSources,
+    ) -> Result<Option<akatsuki_providers::contacts::ContactPhoto>, ProviderError> {
+        let mut st = self.st();
+        st.photo_calls.push((email.to_owned(), sources));
+        Ok(st.photos.get(email).cloned())
     }
 }

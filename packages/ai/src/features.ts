@@ -14,6 +14,7 @@ import {
   renderTranscript,
   renderTriageItems,
   type ThreadForTranscript,
+  TRIAGE_BATCH_MAX,
   type TriageInput,
 } from "./transcript.ts";
 
@@ -340,4 +341,84 @@ export async function voiceProfile(samples: string[], ctx: FeatureContext): Prom
     profile: string;
   };
   return Array.from(out.profile).slice(0, 2048).join("");
+}
+
+/** Home brief items: at most this many, in screen order (the rest are left out of the brief). */
+export const BRIEF_ITEMS_MAX = TRIAGE_BATCH_MAX;
+
+export interface BriefItem extends TriageInput {
+  /** Why it is on Home (`HomeReason` in packages/mail-model). */
+  reason: string;
+  /** When the newest message arrived (or, for `returned`, when it came back), ms. */
+  at: number;
+}
+
+export interface BriefInput {
+  items: BriefItem[];
+  userName: string;
+  timezone: string;
+  now?: Date;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** "today", "yesterday", "N days ago": whole 24-hour periods between `at` and `now` (Rust `brief_age`). */
+export function briefAge(at: number, now: number): string {
+  const days = Math.max(0, Math.floor((now - at) / DAY_MS));
+  return days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+/**
+ * `brief` vars: `items` is `renderTriageItems` of the first BRIEF_ITEMS_MAX items, `reasons` one line per item
+ * (`key: reason, age`). `keys` maps the item keys back to thread ids.
+ */
+export function briefVars(input: BriefInput): { vars: Record<string, string>; keys: Map<string, string> } {
+  const items = input.items.slice(0, BRIEF_ITEMS_MAX);
+  const now = (input.now ?? new Date()).getTime();
+  const { text, keys } = renderTriageItems(items);
+  const reasons = items.map((it, i) => `${i + 1}: ${it.reason}, ${briefAge(it.at, now)}`).join("\n");
+  return {
+    vars: {
+      userName: input.userName,
+      today: today(input.now ?? new Date(), input.timezone),
+      reasons,
+      items: text,
+    },
+    keys,
+  };
+}
+
+export interface Brief {
+  /** The brief, as segments; `threadId` is set on names that link to an item. */
+  segments: { text: string; threadId: string | null }[];
+  /** One line per item, by thread id. */
+  what: Record<string, string>;
+}
+
+/** Maps a (possibly partial, while streaming) brief object back to thread ids; unknown keys are dropped. */
+export function briefResult(keys: Map<string, string>, output: unknown): Brief {
+  const o = (output ?? {}) as {
+    brief?: ({ text?: unknown; key?: unknown } | undefined)[];
+    items?: ({ key?: unknown; what?: unknown } | undefined)[];
+  };
+  const segments: Brief["segments"] = [];
+  for (const seg of o.brief ?? []) {
+    if (typeof seg?.text !== "string" || seg.text === "") continue;
+    const id = typeof seg.key === "string" ? (keys.get(seg.key) ?? null) : null;
+    segments.push({ text: seg.text, threadId: id });
+  }
+  const what: Record<string, string> = {};
+  for (const it of o.items ?? []) {
+    if (typeof it?.key !== "string" || typeof it.what !== "string") continue;
+    const id = keys.get(it.key);
+    if (id && !(id in what)) what[id] = it.what;
+  }
+  return { segments, what };
+}
+
+/** The Home brief, collected (mobile and tests; web streams it with `runFeature`). */
+export async function brief(input: BriefInput, ctx: FeatureContext): Promise<Brief> {
+  if (input.items.length === 0) return { segments: [], what: {} };
+  const { vars, keys } = briefVars(input);
+  return briefResult(keys, (await collectFeature(runFeature("brief", vars, ctx))).object);
 }

@@ -1,13 +1,13 @@
 // URL scheme of the SPA. Pure functions, so they are unit-tested and shared by the router and the palette.
 //
-//   /                      → inbox
+//   / and /home          Home (D-140): what needs the user today
 //   /inbox                 the whole inbox          /inbox/split/<id>|other   one split tab
 //   /starred /sent /drafts /snoozed /all /spam /trash /reminders
 //   /label/<labelId>
 //   …/t/<threadId>         a thread open in the reading pane (any mail view)
 //   /search?q=…[&t=<threadId>]
 //   ?account=<accountId>   scope a view to one mailbox (unified otherwise)
-//   /signin  /onboarding[/imap]
+//   /signin  /onboarding[/imap|/ready]
 //   /settings[/<section>]  /compose        part-2 slots (src/app/extensions.ts)
 //   /billing  /billing/done                Stripe Checkout return URLs → /settings/billing
 import { SPLIT_OTHER, SYS } from "@akatsuki/mail-model";
@@ -16,6 +16,7 @@ export const SYS_VIEWS = ["starred", "sent", "drafts", "snoozed", "all", "spam",
 export type SysViewName = (typeof SYS_VIEWS)[number];
 
 export type MailboxView =
+  | { kind: "home" }
   | { kind: "inbox"; split?: string /* "split:<id>" | "split:other" */ }
   | { kind: "sys"; name: SysViewName }
   | { kind: "reminders" }
@@ -23,7 +24,7 @@ export type MailboxView =
 
 export type Route =
   | { name: "signin" }
-  | { name: "onboarding"; step?: "imap" }
+  | { name: "onboarding"; step?: "imap" | "ready" }
   | { name: "mail"; view: MailboxView; threadId?: string; accountId?: string }
   | { name: "search"; q: string; threadId?: string; accountId?: string }
   | { name: "settings"; section?: string }
@@ -49,7 +50,7 @@ export function parseRoute(pathname: string, search = ""): Route {
   const accountId = isId(accountParam ?? undefined) ? (accountParam as string) : undefined;
   const notFound: Route = { name: "not_found", path: pathname };
 
-  if (parts.length === 0) return { name: "mail", view: { kind: "inbox" }, ...(accountId && { accountId }) };
+  if (parts.length === 0) return { name: "mail", view: { kind: "home" }, ...(accountId && { accountId }) };
   const [head, ...rest] = parts as [string, ...string[]];
 
   switch (head) {
@@ -57,7 +58,9 @@ export function parseRoute(pathname: string, search = ""): Route {
       return rest.length === 0 ? { name: "signin" } : notFound;
     case "onboarding":
       if (rest.length === 0) return { name: "onboarding" };
-      return rest.length === 1 && rest[0] === "imap" ? { name: "onboarding", step: "imap" } : notFound;
+      return rest.length === 1 && (rest[0] === "imap" || rest[0] === "ready")
+        ? { name: "onboarding", step: rest[0] }
+        : notFound;
     case "settings":
       if (rest.length === 0) return { name: "settings" };
       return rest.length === 1 && isId(rest[0]) ? { name: "settings", section: rest[0] } : notFound;
@@ -82,7 +85,10 @@ export function parseRoute(pathname: string, search = ""): Route {
 
   let view: MailboxView;
   let tail: string[];
-  if (head === "inbox") {
+  if (head === "home") {
+    view = { kind: "home" };
+    tail = rest;
+  } else if (head === "inbox") {
     if (rest[0] === "split") {
       const id = rest[1];
       if (!isId(id)) return notFound;
@@ -112,6 +118,8 @@ export function parseRoute(pathname: string, search = ""): Route {
 
 function viewPath(view: MailboxView): string {
   switch (view.kind) {
+    case "home":
+      return "/home";
     case "inbox":
       if (!view.split) return "/inbox";
       return view.split === SPLIT_OTHER ? "/inbox/split/other" : `/inbox/split/${view.split.slice(6)}`;
@@ -165,6 +173,7 @@ export function labelKeyOfView(view: MailboxView): string | null {
     case "label":
       return `l:${view.labelId}`;
     case "reminders":
+    case "home":
       return null;
   }
 }
@@ -178,7 +187,8 @@ export function viewKey(view: MailboxView, accountId?: string): string {
   return `${viewPath(view)}${accountId ? `?a=${accountId}` : ""}`;
 }
 
-export const VIEW_TITLES: Record<SysViewName | "inbox" | "reminders", string> = {
+export const VIEW_TITLES: Record<SysViewName | "home" | "inbox" | "reminders", string> = {
+  home: "Home",
   inbox: "Inbox",
   starred: "Starred",
   sent: "Sent",

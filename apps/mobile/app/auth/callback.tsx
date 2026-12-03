@@ -15,7 +15,7 @@ export default function AuthCallback() {
     let done = false;
     acceptHandoff({ code: params.code, error: params.error }).then((r) => {
       if (done) return;
-      if (r.ok) router.replace("/inbox");
+      if (r.ok) router.replace("/home");
       else setError(r.error);
     });
     return () => {

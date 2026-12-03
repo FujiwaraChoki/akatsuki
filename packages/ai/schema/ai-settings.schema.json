@@ -95,6 +95,7 @@
                   "triage",
                   "nl_search",
                   "voice_profile",
+                  "brief",
                   "dictation"
                 ]
               },

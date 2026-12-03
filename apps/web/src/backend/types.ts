@@ -1,11 +1,12 @@
 // The data layer the UI talks to. Two implementations: `convex.tsx` (Convex live queries + Better Auth +
 // the sync worker, production) and `mock/` (in memory, for Vitest, Playwright and offline demos). The UI
 // never imports Convex or the worker client directly, so every screen runs against both (D-262).
-import type { ThreadAction } from "@akatsuki/mail-model";
+import type { HomeReason, HomeSection, ThreadAction } from "@akatsuki/mail-model";
 import type {
   AaspEvent,
   AdoptResponse,
   AiFeatureRequest,
+  Avatar,
   CheckoutRequest,
   DraftPut,
   DraftSaved,
@@ -305,7 +306,7 @@ export interface WorkerApi {
   createLink(messageId: MessageId, partId: string): Promise<string>;
   connectStart(
     provider: "google" | "microsoft",
-    body: { returnTo: string; loginHint?: string; accountId?: AccountId },
+    body: { returnTo: string; loginHint?: string; accountId?: AccountId; extraScopes?: "contact_photos"[] },
   ): Promise<string>;
   /** Redeems the `?grant=` the OAuth callback left in the URL (§6.7, D-395). */
   connectComplete(grant: string): Promise<{ accountId: AccountId; reconnected: boolean }>;
@@ -330,6 +331,11 @@ export interface WorkerApi {
   deleteDraft(clientDraftId: string): Promise<void>;
   /** `POST /v1/send` (§10.2): the worker saves the final draft, then schedules it. */
   send(body: SendRequest): Promise<SendAccepted>;
+  /**
+   * `POST /v1/avatars` (D-140): for ≤ 50 lowercase addresses, a signed expiring image URL (contact photo or
+   * company logo) or `null` (draw initials). Use `useAvatars` rather than calling this directly.
+   */
+  avatars(emails: string[], signal?: AbortSignal): Promise<Record<string, Avatar | null>>;
 }
 
 /** apps/api (§8): managed AI, transcription, billing. `configured` is false without `VITE_API_URL`. */
@@ -345,6 +351,18 @@ export interface ApiService {
   checkout(body?: CheckoutRequest): Promise<{ url: string }>;
   portal(): Promise<{ url: string }>;
   cancel(body: { immediately: boolean }): Promise<void>;
+}
+
+/** `mail.home` (D-140): the conversations that need the user today, in screen order. */
+export interface HomeArgs {
+  /** Start of the user's local day (ms). */
+  dayStart: number;
+  accountId?: AccountId;
+}
+export interface HomeResult {
+  items: { thread: ThreadRow; section: HomeSection; reason: HomeReason }[];
+  /** Unread inbox mail from today that is not on Home, by triage category ("other" when not triaged). */
+  rest: Record<string, number>;
 }
 
 export interface Backend {
@@ -370,6 +388,8 @@ export interface Backend {
   /** Rows by id (reminders, provider search hits). Missing ids are dropped. */
   useThreadRows(ids: readonly ThreadId[]): ThreadRow[] | undefined;
   useThread(threadId: ThreadId | null): ThreadDetail | null | undefined;
+  /** `undefined` while loading; `null` args = nothing to load. */
+  useHome(args: HomeArgs | null): HomeResult | undefined;
   /** `mail.unreadCounts` (each capped at 100). */
   useUnreadCounts(labelKeys: readonly string[], accountId?: AccountId): Record<string, number> | undefined;
   useSearch(args: SearchArgs | null): SearchResult;

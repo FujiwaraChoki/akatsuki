@@ -12,7 +12,9 @@ import { discoverImap, emailDomain, guess, parseDiscovery } from "../src/onboard
 
 describe("routes", () => {
   const cases: [string, Route][] = [
-    ["/", { name: "mail", view: { kind: "inbox" } }],
+    ["/", { name: "mail", view: { kind: "home" } }],
+    ["/home", { name: "mail", view: { kind: "home" } }],
+    ["/home/t/abc", { name: "mail", view: { kind: "home" }, threadId: "abc" }],
     ["/inbox", { name: "mail", view: { kind: "inbox" } }],
     ["/inbox/split/abc123", { name: "mail", view: { kind: "inbox", split: "split:abc123" } }],
     ["/inbox/split/other", { name: "mail", view: { kind: "inbox", split: "split:other" } }],
@@ -25,6 +27,7 @@ describe("routes", () => {
     ],
     ["/signin", { name: "signin" }],
     ["/onboarding/imap", { name: "onboarding", step: "imap" }],
+    ["/onboarding/ready", { name: "onboarding", step: "ready" }],
     ["/settings/billing", { name: "settings", section: "billing" }],
     ["/compose", { name: "compose" }],
   ];

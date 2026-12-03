@@ -1,0 +1,265 @@
+{
+  "about": "Composer markdown → HTML (D-141). Run by packages/mail-model (markdownToHtml) and crates/core::model::markdown (markdown_to_html); output must be byte-identical.",
+  "cases": [
+    {
+      "name": "plain paragraphs",
+      "md": "Hi Mia,\n\nThanks for the notes.\nSee you Friday.\n\nSam",
+      "html": "<p>Hi Mia,</p>\n<p>Thanks for the notes.<br>See you Friday.</p>\n<p>Sam</p>"
+    },
+    {
+      "name": "escapes html",
+      "md": "a < b & c > d \"quoted\" it's",
+      "html": "<p>a &lt; b &amp; c &gt; d &quot;quoted&quot; it&#39;s</p>"
+    },
+    {
+      "name": "crlf",
+      "md": "one\r\ntwo\r\n\r\nthree",
+      "html": "<p>one<br>two</p>\n<p>three</p>"
+    },
+    {
+      "name": "blank lines with spaces",
+      "md": "a\n   \n\t\nb",
+      "html": "<p>a</p>\n<p>b</p>"
+    },
+    {
+      "name": "strong and emphasis",
+      "md": "This is **important** and *really* __bold__ and _soft_.",
+      "html": "<p>This is <strong>important</strong> and <em>really</em> <strong>bold</strong> and <em>soft</em>.</p>"
+    },
+    {
+      "name": "strikethrough",
+      "md": "~~old~~ new, but ~single~ stays",
+      "html": "<p><del>old</del> new, but ~single~ stays</p>"
+    },
+    {
+      "name": "nested emphasis",
+      "md": "**bold with *em* inside**",
+      "html": "<p><strong>bold with <em>em</em> inside</strong></p>"
+    },
+    {
+      "name": "snake_case stays",
+      "md": "call get_user_name and file_v2_final.txt",
+      "html": "<p>call get_user_name and file_v2_final.txt</p>"
+    },
+    {
+      "name": "underscore at word edges",
+      "md": "_yes_, (_also_) but not_this_one",
+      "html": "<p><em>yes</em>, (<em>also</em>) but not_this_one</p>"
+    },
+    {
+      "name": "star math stays",
+      "md": "2 * 3 * 4 = 24 and a*b",
+      "html": "<p>2 * 3 * 4 = 24 and a*b</p>"
+    },
+    {
+      "name": "star inside word",
+      "md": "un*frigging*believable",
+      "html": "<p>un<em>frigging</em>believable</p>"
+    },
+    {
+      "name": "unmatched delimiters",
+      "md": "**open and *open and __open",
+      "html": "<p>**open and *open and __open</p>"
+    },
+    {
+      "name": "space after opener",
+      "md": "** not bold** and * not em*",
+      "html": "<p>** not bold** and * not em*</p>"
+    },
+    {
+      "name": "code span",
+      "md": "run `rm -rf *tmp*` and `<b>`",
+      "html": "<p>run <code>rm -rf *tmp*</code> and <code>&lt;b&gt;</code></p>"
+    },
+    {
+      "name": "empty code span",
+      "md": "two `` ticks",
+      "html": "<p>two `` ticks</p>"
+    },
+    {
+      "name": "unclosed code span",
+      "md": "a `b c",
+      "html": "<p>a `b c</p>"
+    },
+    {
+      "name": "backslash escapes",
+      "md": "\\*not em\\* and \\_x\\_ and \\\\ and \\q",
+      "html": "<p>*not em* and _x_ and \\ and \\q</p>"
+    },
+    {
+      "name": "link",
+      "md": "See [the doc](https://example.com/a?b=1&c=2) now",
+      "html": "<p>See <a href=\"https://example.com/a?b=1&amp;c=2\">the doc</a> now</p>"
+    },
+    {
+      "name": "link mailto",
+      "md": "[write me](mailto:sam@example.org)",
+      "html": "<p><a href=\"mailto:sam@example.org\">write me</a></p>"
+    },
+    {
+      "name": "link uppercase scheme",
+      "md": "[x](HTTPS://EXAMPLE.COM)",
+      "html": "<p><a href=\"HTTPS://EXAMPLE.COM\">x</a></p>"
+    },
+    {
+      "name": "link bad scheme",
+      "md": "[click](javascript:alert(1)) and [d](data:text/html,x)",
+      "html": "<p>[click](javascript:alert(1)) and [d](data:text/html,x)</p>"
+    },
+    {
+      "name": "link with space",
+      "md": "[a](https://x.com/a b)",
+      "html": "<p>[a](<a href=\"https://x.com/a\">https://x.com/a</a> b)</p>"
+    },
+    {
+      "name": "link emphasis inside",
+      "md": "[**bold** link](https://example.com)",
+      "html": "<p><a href=\"https://example.com\"><strong>bold</strong> link</a></p>"
+    },
+    {
+      "name": "link text url not nested",
+      "md": "[https://a.example](https://a.example)",
+      "html": "<p><a href=\"https://a.example\">https://a.example</a></p>"
+    },
+    {
+      "name": "bare url",
+      "md": "Go to https://example.com/path.",
+      "html": "<p>Go to <a href=\"https://example.com/path\">https://example.com/path</a>.</p>"
+    },
+    {
+      "name": "bare url parens",
+      "md": "(see https://en.wikipedia.org/wiki/Foo_(bar)) and (https://x.example/y)",
+      "html": "<p>(see <a href=\"https://en.wikipedia.org/wiki/Foo_(bar)\">https://en.wikipedia.org/wiki/Foo_(bar)</a>) and (<a href=\"https://x.example/y\">https://x.example/y</a>)</p>"
+    },
+    {
+      "name": "bare url not mid word",
+      "md": "xhttps://a.example and http://b.example, ok",
+      "html": "<p>xhttps://a.example and <a href=\"http://b.example\">http://b.example</a>, ok</p>"
+    },
+    {
+      "name": "bare url scheme only",
+      "md": "https:// alone",
+      "html": "<p>https:// alone</p>"
+    },
+    {
+      "name": "bare url with underscores",
+      "md": "https://example.com/a_b_c_d and _em_",
+      "html": "<p><a href=\"https://example.com/a_b_c_d\">https://example.com/a_b_c_d</a> and <em>em</em></p>"
+    },
+    {
+      "name": "bare url before lt",
+      "md": "https://a.example<b>",
+      "html": "<p><a href=\"https://a.example\">https://a.example</a>&lt;b&gt;</p>"
+    },
+    {
+      "name": "heading",
+      "md": "# Title\n## Sub *x*\n### Third\n#### four\n#nospace",
+      "html": "<h1>Title</h1>\n<h2>Sub <em>x</em></h2>\n<h3>Third</h3>\n<p>#### four<br>#nospace</p>"
+    },
+    {
+      "name": "heading empty",
+      "md": "# \nafter",
+      "html": "<p># <br>after</p>"
+    },
+    {
+      "name": "bullets",
+      "md": "Shopping:\n- milk\n- *eggs*\n* bread\n+ jam\nThanks",
+      "html": "<p>Shopping:</p>\n<ul><li>milk</li><li><em>eggs</em></li><li>bread</li><li>jam</li></ul>\n<p>Thanks</p>"
+    },
+    {
+      "name": "bullet continuation",
+      "md": "- first\n  more of first\n\tand tab\n- second",
+      "html": "<ul><li>first<br>more of first<br>and tab</li><li>second</li></ul>"
+    },
+    {
+      "name": "numbered",
+      "md": "1. one\n2. two\n3) three",
+      "html": "<ol><li>one</li><li>two</li><li>three</li></ol>"
+    },
+    {
+      "name": "numbered start",
+      "md": "3. three\n4. four",
+      "html": "<ol start=\"3\"><li>three</li><li>four</li></ol>"
+    },
+    {
+      "name": "numbered leading zeros",
+      "md": "007. bond",
+      "html": "<ol start=\"7\"><li>bond</li></ol>"
+    },
+    {
+      "name": "year line inside paragraph",
+      "md": "We grew a lot\n2024. was a good year\n1. but this starts a list",
+      "html": "<p>We grew a lot<br>2024. was a good year</p>\n<ol><li>but this starts a list</li></ol>"
+    },
+    {
+      "name": "quote",
+      "md": "On Monday, Mia wrote:\n> Can you **confirm**?\n> Thanks\nYes I can.",
+      "html": "<p>On Monday, Mia wrote:</p>\n<blockquote><p>Can you <strong>confirm</strong>?<br>Thanks</p></blockquote>\n<p>Yes I can.</p>"
+    },
+    {
+      "name": "quote nested",
+      "md": "> a\n>> b\n> c",
+      "html": "<blockquote><p>a</p>\n<blockquote><p>b</p></blockquote>\n<p>c</p></blockquote>"
+    },
+    {
+      "name": "quote with blank inside",
+      "md": "> a\n>\n> b",
+      "html": "<blockquote><p>a</p>\n<p>b</p></blockquote>"
+    },
+    {
+      "name": "quote list",
+      "md": "> - one\n> - two",
+      "html": "<blockquote><ul><li>one</li><li>two</li></ul></blockquote>"
+    },
+    {
+      "name": "fence",
+      "md": "Run:\n```sh\nnpm i <pkg> && echo *ok*\n\n  indented\n```\nDone",
+      "html": "<p>Run:</p>\n<pre><code>npm i &lt;pkg&gt; &amp;&amp; echo *ok*\n\n  indented</code></pre>\n<p>Done</p>"
+    },
+    {
+      "name": "fence unclosed",
+      "md": "```\ncode to the end",
+      "html": "<pre><code>code to the end</code></pre>"
+    },
+    {
+      "name": "fence closed with spaces",
+      "md": "```\nx\n```  \nafter",
+      "html": "<pre><code>x</code></pre>\n<p>after</p>"
+    },
+    {
+      "name": "only whitespace",
+      "md": "  \n\n ",
+      "html": ""
+    },
+    {
+      "name": "empty",
+      "md": "",
+      "html": ""
+    },
+    {
+      "name": "unicode",
+      "md": "Grüße **Jürgen** — _naïve_ café 😀",
+      "html": "<p>Grüße <strong>Jürgen</strong> — <em>naïve</em> café 😀</p>"
+    },
+    {
+      "name": "unicode word underscore",
+      "md": "é_x_é and _é_",
+      "html": "<p>é_x_é and <em>é</em></p>"
+    },
+    {
+      "name": "nbsp before closer",
+      "md": "*a *",
+      "html": "<p>*a *</p>"
+    },
+    {
+      "name": "paragraph then bullet",
+      "md": "Intro line\n- a\n- b",
+      "html": "<p>Intro line</p>\n<ul><li>a</li><li>b</li></ul>"
+    },
+    {
+      "name": "dash not bullet",
+      "md": "-not a bullet and - inline dash",
+      "html": "<p>-not a bullet and - inline dash</p>"
+    }
+  ]
+}

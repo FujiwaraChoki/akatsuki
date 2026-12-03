@@ -15,6 +15,7 @@ import {
   useUiConfig,
 } from "@akatsuki/ui";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useAi } from "../ai/useAi.ts";
 import { type CommandContext, extensions, scopeOverride, useExtensionsVersion } from "../app/extensions.ts";
 import { navigate, useLocation } from "../app/router.tsx";
 import {
@@ -53,6 +54,9 @@ import {
   IconTag,
   IconTrash,
 } from "../components/Icons.tsx";
+import { composer } from "../compose/store.ts";
+import { HomeView } from "../home/HomeView.tsx";
+import { useDayStart, useHomeState } from "../home/useHome.ts";
 import { useShortcuts } from "../keyboard/useShortcuts.ts";
 import { fullDate, minuteNow } from "../lib/format.ts";
 import { deviceId, deviceName, uuidv7 } from "../lib/ids.ts";
@@ -73,6 +77,7 @@ import { openOriginalTab, originalPage } from "./original.ts";
 import { SearchBar } from "./SearchBar.tsx";
 import { countKeys, Sidebar, visibleLabels } from "./Sidebar.tsx";
 import { StatusBar } from "./StatusBar.tsx";
+import { snoozePresets } from "./snoozeTimes.ts";
 import { echo, noteCleared } from "./statusEcho.ts";
 import { type RowAction, rowDomId, ThreadList } from "./ThreadList.tsx";
 import { ThreadView } from "./ThreadView.tsx";
@@ -166,15 +171,42 @@ export function MailApp({ route, me }: MailAppProps) {
   const fullIds = fullSearch && searchArgs && fullSearch.q === searchArgs.q ? fullSearch.ids : NO_IDS;
   const fullRows = backend.useThreadRows(fullIds);
 
+  // Home (D-140): its items are the rows (cursor, j/k, e, h and undo work as on any list).
+  const isHome = route.name === "mail" && route.view.kind === "home";
+  const identities = backend.useIdentities();
+  const homeEmails = useMemo(
+    () =>
+      new Set([
+        ...accounts.map((a) => a.email.toLowerCase()),
+        ...(identities ?? []).map((i) => i.email.toLowerCase()),
+      ]),
+    [accounts, identities],
+  );
+  const dayStart = useDayStart(tz);
+  const home = useHomeState({ dayStart, ...(accountId && { accountId }), myEmails: homeEmails });
+  const homeRows = useMemo(() => home.items.map((i) => i.thread), [home.items]);
+  const ai = useAi();
+
   const rows: ThreadRow[] = useMemo(() => {
+    if (isHome) return homeRows;
     if (isSearch) {
       const seen = new Set(search.rows.map((r) => r._id));
       return [...search.rows, ...(fullRows ?? []).filter((r) => !seen.has(r._id))];
     }
     if (isReminders) return reminderRows ?? [];
     return list.rows;
-  }, [isSearch, isReminders, search.rows, fullRows, reminderRows, list.rows]);
-  const status = isSearch ? search.status : isReminders ? (reminderRows ? "done" : "loading") : list.status;
+  }, [isHome, homeRows, isSearch, isReminders, search.rows, fullRows, reminderRows, list.rows]);
+  const status = isHome
+    ? home.loading
+      ? "loading"
+      : "done"
+    : isSearch
+      ? search.status
+      : isReminders
+        ? reminderRows
+          ? "done"
+          : "loading"
+        : list.status;
   const loadMore = isSearch ? search.loadMore : list.loadMore;
 
   const keys = useMemo(() => countKeys(splits, labels), [splits, labels]);
@@ -309,11 +341,22 @@ export function MailApp({ route, me }: MailAppProps) {
     [openId, cursorId, rows, setCursor, openThread, closeThread],
   );
 
+  // What a list loses after an action: Home loses what leaves the inbox (and folds it into "Handled").
+  const leaveArgs: ListViewArgs | null = isHome
+    ? { labelKey: SYS.inbox, ...(accountId && { accountId }) }
+    : isSearch || isReminders
+      ? null
+      : listArgs;
   const act = useCallback(
     (build: BuildAction, title: ((n: number) => string) | null, rowsIn?: ThreadRow[]) => {
       const t = rowsIn ?? targets();
       if (t.length === 0) return;
-      const leave = actions.leaving(t, build, isSearch || isReminders ? null : listArgs);
+      const leave = actions.leaving(t, build, leaveArgs);
+      if (isHome && leave.size > 0)
+        home.markHandled(
+          t.filter((r) => leave.has(r._id)),
+          title ? title(1).replace(/\.$/, "") : "Handled",
+        );
       const restore = openId && leave.has(openId) ? location : undefined;
       actions.perform(t, build, title, restore ? { restore } : {});
       // The status bar echoes it (SPEC §3.1.3); conversations leaving the inbox count toward the day's tally.
@@ -326,7 +369,7 @@ export function MailApp({ route, me }: MailAppProps) {
       if (inboxView) noteCleared(leave.size);
       advancePast(leave);
     },
-    [targets, actions, isSearch, isReminders, listArgs, openId, location, advancePast, inboxView],
+    [targets, actions, leaveArgs, isHome, home, openId, location, advancePast, inboxView],
   );
 
   const plural = (n: number, one: string, many: string) =>
@@ -375,6 +418,7 @@ export function MailApp({ route, me }: MailAppProps) {
   const undo = async () => {
     const g = await actions.undoLast();
     if (!g) return;
+    home.unhandle(g.threadIds);
     if (g.restore) navigate(g.restore);
     if (g.threadIds[0]) setCursor(g.threadIds[0]);
   };
@@ -386,7 +430,12 @@ export function MailApp({ route, me }: MailAppProps) {
       void actions.setReminder(t[0]!, at);
       return;
     }
-    const leave = actions.leaving(t, (a) => a.snooze(), isSearch || isReminders ? null : listArgs);
+    const leave = actions.leaving(t, (a) => a.snooze(), leaveArgs);
+    if (isHome && leave.size > 0)
+      home.markHandled(
+        t.filter((r) => leave.has(r._id)),
+        "Snoozed",
+      );
     const restore = openId && leave.has(openId) ? location : undefined;
     actions.snooze(
       t,
@@ -561,6 +610,7 @@ export function MailApp({ route, me }: MailAppProps) {
     "help.shortcuts": () => setHelpOpen(true),
     "search.open": () => searchInput.current?.focus(),
     undo: () => void undo(),
+    "go.home": () => go({ kind: "home" }),
     "go.inbox": () => go({ kind: "inbox" }),
     "go.starred": () => go({ kind: "sys", name: "starred" }),
     "go.sent": () => go({ kind: "sys", name: "sent" }),
@@ -613,6 +663,16 @@ export function MailApp({ route, me }: MailAppProps) {
   };
   for (const e of extensions())
     for (const [id, run] of Object.entries(e.commands?.(commandCtx) ?? {})) if (run) handlers[id] = run;
+  // On Home, `r` writes the reply inside the item and `h` snoozes until tomorrow morning (the hints say so).
+  const homeTarget = isHome && !openId && selection.size === 0 ? cursorId : null;
+  if (homeTarget && handlers["thread.reply"])
+    handlers["thread.reply"] = () =>
+      composer.requestReply(homeTarget as ThreadId, "reply", undefined, { inline: true });
+  if (homeTarget && t0.length > 0) handlers["thread.snooze"] = () => snoozeTomorrow();
+  function snoozeTomorrow() {
+    const at = snoozePresets(Date.now(), tz).find((p) => p.id === "tomorrow")?.at;
+    if (at !== undefined) onPickTime(at, false);
+  }
 
   // Synchronous (bodies already in memory), so the new tab opens inside the key press or click.
   function openOriginal() {
@@ -858,15 +918,22 @@ export function MailApp({ route, me }: MailAppProps) {
   };
 
   // ───────────── render ─────────────
-  const title = isSearch
-    ? "Search"
-    : view.kind === "label"
-      ? (labels.find((l) => l._id === view.labelId)?.name ?? "Label")
-      : view.kind === "sys"
-        ? VIEW_TITLES[view.name]
-        : view.kind === "reminders"
-          ? "Reminders"
-          : "Inbox";
+  const sidebarCounts = useMemo(
+    () => (home.loading ? counts : { ...counts, home: home.items.length }),
+    [counts, home.loading, home.items.length],
+  );
+  const homeNow = useMinute();
+  const title = isHome
+    ? "Home"
+    : isSearch
+      ? "Search"
+      : view.kind === "label"
+        ? (labels.find((l) => l._id === view.labelId)?.name ?? "Label")
+        : view.kind === "sys"
+          ? VIEW_TITLES[view.name]
+          : view.kind === "reminders"
+            ? "Reminders"
+            : "Inbox";
   const splitName =
     view.kind === "inbox" && view.split ? tabs.find((t) => sameView(t.view, view))?.name : undefined;
   const crumb = splitName ? `${title} · ${splitName}` : title;
@@ -974,6 +1041,7 @@ export function MailApp({ route, me }: MailAppProps) {
   return (
     <div
       className="ak-shell"
+      data-view={isHome ? "home" : undefined}
       data-pane={openId ? "open" : "closed"}
       data-nav={navOpen ? "open" : undefined}
       data-search={searchFocused ? "open" : undefined}
@@ -987,7 +1055,7 @@ export function MailApp({ route, me }: MailAppProps) {
         accounts={accounts}
         labels={labels}
         splits={splits}
-        counts={counts}
+        counts={sidebarCounts}
         theme={theme.pref}
         onToggleTheme={() => setTheme(nextTheme(theme.pref))}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -1060,37 +1128,76 @@ export function MailApp({ route, me }: MailAppProps) {
           </div>
         </header>
         <section className="ak-listpane" aria-label={title}>
-          <h1 className="ak-visually-hidden">{title}</h1>
+          {!isHome && <h1 className="ak-visually-hidden">{title}</h1>}
           <Banners accounts={accounts} onReconnect={(a) => void reconnect(a)} />
-          <ThreadList
-            rows={rows}
-            status={status}
-            loadMore={loadMore}
-            cursorId={cursorId}
-            openId={openId}
-            selected={selection}
-            density={density}
-            timezone={tz}
-            now={Date.now()}
-            myEmails={myEmails}
-            labelsByKey={labelsByKey}
-            showSnoozedUntil={
-              route.name === "mail" && route.view.kind === "sys" && route.view.name === "snoozed"
-            }
-            ariaLabel={`${title} conversations`}
-            empty={empty}
-            onActivate={openThread}
-            onToggleSelect={(id) =>
-              setSelection((s) => {
-                const n = new Set(s);
-                if (n.has(id)) n.delete(id);
-                else n.add(id);
-                return n;
-              })
-            }
-            onRowAction={onRowAction}
-            listRef={listEl}
-          />
+          {isHome ? (
+            <HomeView
+              me={me}
+              ai={ai}
+              items={home.items}
+              rest={home.rest}
+              loading={home.loading}
+              handled={home.handled}
+              cursorId={cursorId}
+              now={homeNow}
+              listRef={listEl}
+              onCursor={(id) => {
+                setCursor(id);
+                focusList();
+              }}
+              onActivate={openThread}
+              onReply={(id) => {
+                setCursor(id);
+                composer.requestReply(id as ThreadId, "reply", undefined, { inline: true });
+              }}
+              onDone={(id) => {
+                setCursor(id);
+                const r = rowById.get(id as ThreadId);
+                if (r)
+                  act(
+                    (a) => a.archive(),
+                    () => "Archived.",
+                    [r],
+                  );
+              }}
+              onTomorrow={(id) => {
+                setCursor(id);
+                queueMicrotask(snoozeTomorrow);
+              }}
+              onUndo={() => void (handlers.undo ?? undo)()}
+              onShowRest={() => go({ kind: "inbox" })}
+            />
+          ) : (
+            <ThreadList
+              rows={rows}
+              status={status}
+              loadMore={loadMore}
+              cursorId={cursorId}
+              openId={openId}
+              selected={selection}
+              density={density}
+              timezone={tz}
+              now={Date.now()}
+              myEmails={myEmails}
+              labelsByKey={labelsByKey}
+              showSnoozedUntil={
+                route.name === "mail" && route.view.kind === "sys" && route.view.name === "snoozed"
+              }
+              ariaLabel={`${title} conversations`}
+              empty={empty}
+              onActivate={openThread}
+              onToggleSelect={(id) =>
+                setSelection((s) => {
+                  const n = new Set(s);
+                  if (n.has(id)) n.delete(id);
+                  else n.add(id);
+                  return n;
+                })
+              }
+              onRowAction={onRowAction}
+              listRef={listEl}
+            />
+          )}
         </section>
         <section className="ak-reading" aria-label="Reading pane">
           {openId && (
@@ -1301,3 +1408,13 @@ function PrefetchOne({ id }: { id: ThreadId | null }) {
 }
 
 export type { ThreadDetail };
+
+/** Now, refreshed every minute (Home's greeting and "asked you 2 hours ago"). */
+function useMinute(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}

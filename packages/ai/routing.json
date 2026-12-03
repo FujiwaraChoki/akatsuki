@@ -7,6 +7,7 @@
     "rewrite": "default",
     "extract_actions": "default",
     "voice_profile": "default",
+    "brief": "default",
     "triage": "fast",
     "nl_search": "fast",
     "dictation": "transcription"

@@ -647,6 +647,42 @@ function cannedObject(feature: StreamedAiFeature, vars: Record<string, unknown>)
       return { items: [] };
     case "voice_profile":
       return { profile: "Short, warm sentences. Greets by first name. Signs off with 'Best'." };
+    case "brief":
+      return cannedBrief(String(vars.items ?? ""), String(vars.reasons ?? ""));
   }
   return null;
+}
+
+/** A plausible Home brief from the rendered items (first names, the snippet as the "what" line). */
+function cannedBrief(itemsText: string, reasonsText: string): unknown {
+  const items = itemsText.split("\n\n").map((block) => {
+    const f = Object.fromEntries(
+      block.split("\n").map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 2)]),
+    ) as Record<string, string>;
+    const from = f.from ?? "";
+    const first = (from.split("<")[0]?.trim() || from.split("@")[0] || "Someone").split(/\s+/)[0]!;
+    return { key: f.key ?? "", first, subject: f.subject ?? "", snippet: f.snippet ?? "" };
+  });
+  const reason = new Map(reasonsText.split("\n").map((l) => [l.split(":")[0]!, l.split(": ")[1] ?? ""]));
+  const waiting = items.filter((i) => /^(asked|unanswered)/.test(reason.get(i.key) ?? ""));
+  const words = ["No one", "One person", "Two people", "Three people", "Four people", "Five people"];
+  const brief: { text: string; key: string | null }[] = [];
+  if (waiting.length)
+    brief.push({
+      text: `${words[waiting.length] ?? `${waiting.length} people`} ${waiting.length === 1 ? "is" : "are"} waiting on you. `,
+      key: null,
+    });
+  const top = items.slice(0, 3);
+  top.forEach((i, n) => {
+    brief.push({ text: n === 0 ? "" : n === top.length - 1 ? " and " : ", ", key: null });
+    brief.push({ text: i.first, key: i.key });
+  });
+  if (top.length) brief.push({ text: " need you most today.", key: null });
+  return {
+    brief: brief.filter((b) => b.text !== ""),
+    items: items.map((i) => ({
+      key: i.key,
+      what: `${i.first} writes: ${i.snippet.replace(/\s+/g, " ").slice(0, 120) || i.subject}`,
+    })),
+  };
 }

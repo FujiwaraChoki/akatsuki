@@ -1,6 +1,8 @@
+import { markdownToHtml } from "@akatsuki/mail-model";
 import { describe, expect, it } from "vitest";
 import {
   addAttachment,
+  bodyHtml,
   canUndo,
   commitPending,
   composeFromThread,
@@ -137,12 +139,28 @@ describe("drafts", () => {
       cc: [{ email: "bo@x.io" }],
       bcc: [],
       subject: "Hi",
-      html: null,
+      html: "<p>Hi</p>",
       text: "Hi",
       attachments: [],
     });
     expect(validateCompose(s)).toEqual({ errors: [], warnings: [] });
     expect(draftSignature(s)).not.toBe(draftSignature({ ...s, text: "Hi!" }));
+  });
+
+  it("sends the typed markdown as the text part and its rendering as the HTML part (D-141)", () => {
+    const text = "Hi **Ana**,\n\n- one\n- two\n\nSee https://example.com";
+    const s = { ...emptyCompose("d1", "acc", "me@example.com"), to: [{ email: "ana@x.io" }], text };
+    const d = draftContent(s);
+    expect(d.text).toBe(text);
+    expect(d.html).toBe(markdownToHtml(text));
+    expect(d.html).toContain("<strong>Ana</strong>");
+    expect(d.html).toContain("<ul>");
+    expect(d.html).toContain('href="https://example.com"');
+    // Plain text with no markers renders like the old plain-text conversion; nothing typed has no HTML part.
+    expect(bodyHtml("Thanks!\nSami")).toBe("<p>Thanks!<br>Sami</p>");
+    expect(bodyHtml("  \n ")).toBeNull();
+    expect(draftContent(emptyCompose("d2", "acc", "me@example.com")).html).toBeNull();
+    expect(bodyHtml("<b>x</b>")).not.toContain("<b>");
   });
 
   it("attachments join the draft once uploaded and block the send until then", () => {

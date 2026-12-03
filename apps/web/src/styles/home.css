@@ -1,0 +1,383 @@
+/* Home (D-140, "Briefing"): one reading column. Serif once (the greeting, D-482); mono for the date and counts;
+   no tints, no left-edge bars (D-480, D-135). The reader opens over Home at any width, like the two-pane mode. */
+
+.ak-shell[data-view="home"] {
+  grid-template-columns: var(--ak-sidebar-width) minmax(0, 1fr);
+}
+.ak-shell[data-view="home"] .ak-topbar {
+  grid-column: 2;
+}
+.ak-shell[data-view="home"] .ak-statusbar {
+  grid-column: 1 / 3;
+}
+.ak-shell[data-view="home"] .ak-reading {
+  display: none;
+  grid-column: 2;
+  border-left: 0;
+}
+.ak-shell[data-view="home"][data-pane="open"] .ak-listpane {
+  display: none;
+}
+.ak-shell[data-view="home"][data-pane="open"] .ak-reading {
+  display: block;
+  animation: ak-sheet-in 160ms var(--ease-out);
+}
+/* "Back to Home" over the reader at every width (on narrow screens app.css already shows it). */
+.ak-shell[data-view="home"] .ak-backbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) 0;
+  background: var(--background);
+}
+.ak-shell[data-view="home"] .ak-backbar__button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  margin-left: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--ak-fg-70);
+  font: inherit;
+  cursor: pointer;
+}
+.ak-shell[data-view="home"] .ak-backbar__button:hover {
+  background: var(--ak-surface);
+  color: var(--fg-text);
+}
+@media (max-width: 768px) {
+  .ak-shell[data-view="home"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ak-shell[data-view="home"] .ak-topbar,
+  .ak-shell[data-view="home"] .ak-listpane,
+  .ak-shell[data-view="home"] .ak-reading {
+    grid-column: 1;
+  }
+}
+
+.ak-home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+.ak-home__inner {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 56px 32px 96px;
+}
+
+.ak-home__greeting {
+  margin: 0;
+  color: var(--fg-text);
+  font: 400 46px / 1 var(--font-serif);
+  letter-spacing: -0.015em;
+}
+.ak-home__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: var(--dawn);
+  vertical-align: 5px;
+}
+.ak-home__date {
+  margin: 12px 0 0;
+  color: var(--ak-fg-60);
+  font: 400 12px / 1.4 var(--font-mono);
+}
+
+.ak-home__brief-text {
+  margin: 22px 0 0;
+  color: var(--ak-fg-80);
+  font-size: 16px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.ak-home__name-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-text);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--ak-line-strong);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.ak-home__name-link:hover {
+  text-decoration-color: currentColor;
+}
+.ak-home__provenance {
+  margin: 10px 0 0;
+  color: var(--ak-fg-70);
+  font-size: 11.5px;
+}
+
+.ak-home__section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 48px 0 6px;
+  color: var(--ak-fg-80);
+  font: 500 13px / 1.4 var(--font-sans);
+}
+.ak-home__section-count {
+  color: var(--ak-fg-60);
+  font: 400 11px / 1 var(--font-mono);
+}
+.ak-home__section-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--ak-line);
+  transform: translateY(-3px);
+}
+.ak-home__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ak-home__item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  column-gap: 14px;
+  margin: 0 -18px;
+  padding: 16px 18px 17px;
+  border-radius: var(--radius-lg);
+  cursor: default;
+  transition: background var(--duration-quick) var(--ease-out);
+}
+.ak-home__item + .ak-home__item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 68px;
+  right: 18px;
+  height: 1px;
+  background: var(--ak-line);
+}
+.ak-home__item:hover {
+  background: var(--ak-surface);
+}
+.ak-home__item[data-cursor] {
+  background: var(--ak-surface-strong);
+}
+.ak-home__item:hover::before,
+.ak-home__item[data-cursor]::before,
+.ak-home__item:hover + .ak-home__item::before,
+.ak-home__item[data-cursor] + .ak-home__item::before {
+  opacity: 0;
+}
+/* While the list has the keys the cursor is the strong surface; otherwise the plain one (D-135). */
+.ak-home:not(:focus-within) .ak-home__item[data-cursor] {
+  background: var(--ak-surface);
+}
+
+.ak-home__avatar {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  margin-top: 1px;
+}
+.ak-home__avatar .ak-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--ak-surface-strong);
+  box-shadow: inset 0 0 0 1px var(--ak-line);
+  font: 500 13px / 1 var(--font-sans);
+  letter-spacing: 0.02em;
+}
+.ak-home__item[data-cursor] .ak-home__avatar .ak-avatar {
+  background: var(--background);
+}
+/* A company logo is a rounded white tile (logos are drawn for white); a photo fills the circle. */
+.ak-home__avatar .ak-sender-avatar[data-kind="logo"] .ak-avatar {
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--ak-line-strong);
+}
+.ak-home__avatar .ak-sender-avatar[data-kind="logo"] .ak-avatar__img {
+  width: 24px;
+  height: 24px;
+}
+.ak-home__unread {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--fg-text);
+  box-shadow: 0 0 0 2.5px var(--background);
+}
+.ak-home__item:hover .ak-home__unread {
+  box-shadow: 0 0 0 2.5px var(--ak-surface);
+}
+.ak-home__item[data-cursor] .ak-home__unread {
+  box-shadow: 0 0 0 2.5px var(--ak-surface-strong);
+}
+
+.ak-home__body {
+  min-width: 0;
+}
+.ak-home__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--ak-fg-70);
+  font-size: 13px;
+}
+.ak-home__name {
+  overflow: hidden;
+  color: var(--fg-text);
+  font-size: 14px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-home__item[data-unread] .ak-home__name {
+  font-weight: 600;
+}
+.ak-home__why {
+  white-space: nowrap;
+}
+.ak-home__hints {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.ak-home__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ak-fg-60);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ak-home__hint:hover {
+  color: var(--fg-text);
+}
+.ak-home__what {
+  max-width: 62ch;
+  margin: 5px 0 0;
+  color: var(--fg-text);
+  font-size: 15px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.ak-home__subject {
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--ak-fg-70);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-home__slot:empty {
+  display: none;
+}
+
+.ak-home__empty {
+  margin: 48px 0 0;
+  color: var(--ak-fg-70);
+  font-size: 15px;
+}
+.ak-home__handled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  margin: 44px 0 0;
+  color: var(--ak-fg-70);
+  font-size: 13px;
+}
+.ak-home__handled > span:first-child {
+  color: var(--ak-fg-80);
+  font-weight: 500;
+}
+.ak-home__handled-last {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-home__foot {
+  margin-top: 44px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ak-line);
+}
+.ak-home__rest {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ak-fg-70);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ak-home__rest:hover {
+  color: var(--fg-text);
+}
+.ak-home__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 18px 0 0;
+  color: var(--ak-fg-60);
+  font-size: 12px;
+}
+.ak-home__keys > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+@media (max-width: 768px) {
+  .ak-home__inner {
+    padding: 32px 20px 96px;
+  }
+  .ak-home__greeting {
+    font-size: 38px;
+  }
+  .ak-home__brief-text {
+    font-size: 15px;
+  }
+  .ak-home__item {
+    margin: 0 -12px;
+    padding: 14px 12px;
+    column-gap: 12px;
+  }
+  .ak-home__item + .ak-home__item::before {
+    left: 60px;
+    right: 12px;
+  }
+  .ak-home__keys {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ak-shell[data-view="home"][data-pane="open"] .ak-reading {
+    animation: none;
+  }
+}

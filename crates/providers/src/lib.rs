@@ -17,6 +17,7 @@
 //! Feature `fake-servers` exposes `imap::fake` outside tests, for the local end-to-end harness
 //! (`akatsuki-fake-mail`, D-382).
 
+pub mod contacts;
 pub mod convert;
 pub mod gmail;
 pub mod graph;
@@ -765,6 +766,16 @@ pub trait MailProvider: Send + Sync {
     async fn unwatch(&self, w: &WatchState) -> Result<(), ProviderError>;
     /// Revokes the grant (account removal).
     async fn revoke(&self) -> Result<(), ProviderError>;
+    /// The photo of `email` in the user's own address book, searching only `sources` (the account's
+    /// extra grants, DECISIONS D-140). IMAP has none. A missing permission is `Ok(None)`, never an
+    /// auth error: mail access is unaffected.
+    async fn contact_photo(
+        &self,
+        _email: &str,
+        _sources: contacts::ContactSources,
+    ) -> Result<Option<contacts::ContactPhoto>, ProviderError> {
+        Ok(None)
+    }
 }
 
 /// IMAP IDLE (or NOTIFY) stream owned by the account actor.

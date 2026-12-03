@@ -11,7 +11,7 @@ import type {
 } from "../backend/types.ts";
 import { fullDate } from "../lib/format.ts";
 import { uuidv7 } from "../lib/ids.ts";
-import { type Addr, forwardSubject, quoteLines, replySubject } from "./text.ts";
+import { type Addr, forwardSubject, quoteLines, replySubject, textToHtml } from "./text.ts";
 
 export type ComposeMode = "new" | "reply" | "reply_all" | "forward";
 
@@ -228,6 +228,19 @@ export function fullText(d: Pick<LocalDraft, "body" | "quoted">): string {
   return d.quoted ? `${body}\n\n${d.quoted}` : body;
 }
 
+/**
+ * The HTML part: `html` renders what the user typed (markdown, D-141), the quote is always plain text (someone
+ * else's words, never read as markdown).
+ */
+export function draftHtml(
+  d: Pick<LocalDraft, "body" | "quoted">,
+  html: (text: string) => string,
+): string | null {
+  const body = d.body.replace(/\s+$/, "");
+  const parts = [body.trim() ? html(body) : "", d.quoted?.trim() ? textToHtml(d.quoted) : ""].filter(Boolean);
+  return parts.length ? parts.join("\n") : null;
+}
+
 /** `DraftContent` for `PUT /v1/drafts` and `POST /v1/send` (§7.3). Null until an account is chosen. */
 export function toDraftContent(d: LocalDraft, html: (text: string) => string): DraftContent | null {
   if (!d.accountId || !d.identityEmail) return null;
@@ -246,7 +259,7 @@ export function toDraftContent(d: LocalDraft, html: (text: string) => string): D
     cc: d.cc,
     bcc: d.bcc,
     subject: d.subject,
-    html: text.trim() ? html(text) : null,
+    html: draftHtml(d, html),
     text,
     ...(d.inReplyToMessageId && { inReplyToMessageId: d.inReplyToMessageId }),
     ...(d.forwardOfMessageId && { forwardOfMessageId: d.forwardOfMessageId }),

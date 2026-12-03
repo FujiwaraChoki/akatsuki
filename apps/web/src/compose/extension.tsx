@@ -1,8 +1,10 @@
 // Registers the composer with the mail shell (src/app/extensions.ts, D-268): `c`, `r`, `a`, `f`, the compose-
 // scope keys while it has focus, `z` for undo-send inside the window, palette entries (continue a draft, the
 // scheduled messages), a `/compose?to=&subject=&body=` deep link, and the thread footer's "Continue draft".
+import { markdownToHtml } from "@akatsuki/mail-model";
 import { Button, Dialog, errorMessage, Kbd, type PaletteItem, useToast } from "@akatsuki/ui";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { notifyExtensions, registerExtension } from "../app/extensions.ts";
 import { navigate } from "../app/router.tsx";
 import { useBackend } from "../backend/context.tsx";
@@ -14,7 +16,7 @@ import { Composer, composerCommands, draftStore } from "./Composer.tsx";
 import { draftFor, type LocalDraft, newDraft } from "./model.ts";
 import { type SendDeps, undoSend } from "./sendFlow.ts";
 import { composer, useComposer } from "./store.ts";
-import { htmlToText, parseAddressList, textToHtml } from "./text.ts";
+import { htmlToText, parseAddressList } from "./text.ts";
 
 /** Composer actions without keys, offered in the palette while the composer is open (D-289). */
 const COMPOSER_PALETTE: [string, string][] = [
@@ -88,7 +90,7 @@ function ComposeOverlay({ me }: { me: MeView }) {
     dismiss,
     local: draftStore(),
     deviceId: deviceId(),
-    html: textToHtml,
+    html: markdownToHtml,
     reopen: (d) => composer.open(d),
     timezone: me.profile.timezone,
   };
@@ -145,17 +147,47 @@ function ComposeOverlay({ me }: { me: MeView }) {
     return () => clearTimeout(t);
   }, [state.sends]);
 
+  // The composer renders into one host element that moves between its usual place and a Home item's slot
+  // (D-140), so "Open in composer" and selecting another item never remount the editor or its draft saver.
+  const [host] = useState(() => {
+    if (typeof document === "undefined") return null;
+    const el = document.createElement("div");
+    el.className = "ak-compose-host";
+    return el;
+  });
+  const homeRef = useRef<HTMLDivElement>(null);
+  const inlineSlot =
+    state.inline && state.slot && state.draft?.threadId === state.inline && state.slot.isConnected
+      ? state.slot
+      : null;
+  useLayoutEffect(() => {
+    const parent = inlineSlot ?? homeRef.current;
+    if (!host || !parent || host.parentElement === parent) return;
+    const active = document.activeElement;
+    const hadFocus = active instanceof HTMLElement && host.contains(active);
+    parent.appendChild(host);
+    if (hadFocus) active.focus({ preventScroll: true });
+  });
+  useEffect(() => () => host?.remove(), [host]);
+
   return (
     <>
-      {state.draft && accounts && identities && (
-        <Composer
-          key={state.session}
-          initial={state.draft}
-          me={me}
-          accounts={accounts}
-          identities={identities}
-        />
-      )}
+      <div ref={homeRef} className="ak-compose-home" />
+      {host &&
+        state.draft &&
+        accounts &&
+        identities &&
+        createPortal(
+          <Composer
+            key={state.session}
+            initial={state.draft}
+            me={me}
+            accounts={accounts}
+            identities={identities}
+            inline={inlineSlot !== null}
+          />,
+          host,
+        )}
       <ScheduledDialog timezone={me.profile.timezone} />
     </>
   );

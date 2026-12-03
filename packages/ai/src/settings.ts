@@ -206,6 +206,7 @@ const EGRESS_WHAT: Record<EgressFeature, string> = {
   triage: "the headers and snippets of new mail",
   nl_search: "your search and your label and split names",
   voice_profile: "samples of your sent mail",
+  brief: "the headers and snippets of the mail on Home",
   dictation: "your recording",
 };
 

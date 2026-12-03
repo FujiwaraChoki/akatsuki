@@ -1,0 +1,12 @@
+{
+  "vars": {
+    "userName": "Sam Example",
+    "today": "2026-12-02",
+    "reasons": "1: asked (2 days ago)\n2: asked (5 hours ago)\n3: vip\n4: returned (snoozed or reminder, came back today)",
+    "items": "key: 1\nfrom: Mia Example <mia@example.com>\nto: sam@example.org\nsubject: Travel plans for November\nbulk: no\nattachments: no\nsnippet: I can only do Monday to Wednesday. Is Sunday dinner important? If not I'd book the 7:40 train.\n\nkey: 2\nfrom: Kofi Example <kofi@ops.example>\nto: sam@example.org\nsubject: Re: server migration window\nbulk: no\nattachments: no\nsnippet: We'd like to migrate the primary on Saturday between 02:00 and 05:00. Does that work on your side?\n\nkey: 3\nfrom: Noor Example <noor@example.com>\nto: sam@example.org\nsubject: Re: launch checklist\nbulk: no\nattachments: no\nsnippet: Let's hold the launch until the payment provider confirms the webhook change.\n\nkey: 4\nfrom: Ravi Example <ravi@example.net>\nto: sam@example.org\nsubject: Photos from the offsite\nbulk: no\nattachments: yes\nsnippet: Can you pick the five for the blog post?"
+  },
+  "expect": {
+    "schemaValid": true,
+    "mustMention": ["Mia", "Kofi"]
+  }
+}

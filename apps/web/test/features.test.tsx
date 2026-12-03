@@ -154,8 +154,33 @@ describe("compose with AI", () => {
         "Thanks for the update. That works for me; let's go ahead as planned and check in on Friday.",
       ),
     );
+    // The instruction field is gone: the body has the keyboard, caret at the end, so Ctrl+Enter sends next.
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    expect(body.selectionStart).toBe(body.value.length);
     await user.click(within(dialog).getByRole("button", { name: "Undo AI change" }));
     expect(body.value).toBe("");
+  });
+
+  it("a suggested reply goes into the reply already open on the thread, which keeps the keyboard", async () => {
+    const { user, backend } = setup();
+    withAi(backend);
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    await screen.findByRole("article");
+    key("r");
+    const dialog = await screen.findByRole("dialog", { name: "Reply" });
+    const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
+    await user.type(body, "Hi Lena, ");
+    await user.click(await screen.findByRole("button", { name: /Suggest replies/ }));
+    await screen.findByRole("button", { name: /Sounds good/ });
+    // 1, 2, 3 work while the docked composer is open (it is a dialog, but not a modal one).
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    key("1");
+    await waitFor(() =>
+      expect(body.value).toBe("Hi Lena, Sounds good, thanks. I'll take a look before Friday."),
+    );
+    expect(screen.getAllByRole("dialog", { name: "Reply" })).toHaveLength(1);
+    await waitFor(() => expect(document.activeElement).toBe(body));
   });
 
   it("rewrites the selection shorter", async () => {
@@ -256,10 +281,16 @@ describe("settings", () => {
     await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
   });
 
-  it("new hosted users start the trial first", async () => {
+  it("new hosted users start the trial right after Welcome, and cannot skip it (D-142)", async () => {
     setup("/", { plan: "none", onboarded: false });
+    expect(await screen.findByRole("heading", { name: "Welcome to Akatsuki." })).toBeTruthy();
+    key("Enter");
     expect(await screen.findByRole("heading", { name: "Start your trial." })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start 14-day free trial" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Setup" }).textContent).toMatch(
+      /Welcome.*Trial.*Keys.*Mailbox.*Ready/,
+    );
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   });
 });
 

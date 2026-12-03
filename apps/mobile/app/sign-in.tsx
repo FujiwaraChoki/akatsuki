@@ -41,7 +41,7 @@ export default function SignIn() {
     return () => clearTimeout(id);
   }, [cooldown]);
 
-  if (session.data) return <Redirect href="/inbox" />;
+  if (session.data) return <Redirect href="/home" />;
 
   const address = email.trim().toLowerCase();
   const valid = isEmail(address);
@@ -76,7 +76,7 @@ export default function SignIn() {
     const r = await verifyOtp(address, c);
     setBusy(null);
     if (!r.ok) return setError(r.error);
-    router.replace("/inbox");
+    router.replace("/home");
   }
 
   async function social(provider: "google" | "microsoft") {

@@ -325,6 +325,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/drafts/{client_draft_id}/adopt", post(api::compose::adopt))
         .route("/v1/send", post(api::compose::send))
         .route("/v1/search", get(api::search::search))
+        .route("/v1/avatars", post(api::avatars::lookup))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_user));
 
     let no_store =
@@ -336,6 +337,7 @@ pub fn router(state: AppState) -> Router {
         .route("/oauth/{provider}/callback", get(api::connect::callback))
         .route("/v1/l/{token}", get(api::bodies::capability_link))
         .route("/v1/img/{u}/{sig}/{b64url}", get(api::media::image))
+        .route("/v1/av/{token}", get(api::avatars::image))
         .route("/hooks/gmail", post(api::hooks::gmail))
         .route("/hooks/graph", post(api::hooks::graph))
         .route("/hooks/graph/lifecycle", post(api::hooks::graph_lifecycle))

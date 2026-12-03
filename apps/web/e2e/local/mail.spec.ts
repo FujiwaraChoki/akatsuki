@@ -5,6 +5,7 @@
 // with `e` reaches the IMAP server → undo with `z` brings it back on the server and in the list.
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { walkIntro } from "../onboarding";
 import { readOtp } from "./otp";
 
 type FakeMail = {
@@ -48,10 +49,11 @@ test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z"
   await page.getByRole("button", { name: "Email me a code" }).click();
   await page.getByLabel("Code").fill(await code);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible({ timeout: 20_000 });
+  await walkIntro(page, { timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
 
   // Connect the fake mailbox through the IMAP form (the worker tests IMAP LOGIN and SMTP AUTH live).
-  await page.getByRole("button", { name: /Other \(IMAP\)/ }).click();
+  await page.getByRole("button", { name: /IMAP and SMTP/ }).click();
   await expect(page).toHaveURL(/\/onboarding\/imap$/);
   await page.getByLabel("Email address").fill(fake.email);
   await page.getByLabel("Password").fill(fake.password);
@@ -64,7 +66,29 @@ test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z"
   await fillEndpoint(page, "Incoming (IMAP)", fake.host, fake.imapPort);
   await fillEndpoint(page, "Outgoing (SMTP)", fake.host, fake.smtpPort);
   await page.getByRole("button", { name: "Connect" }).click();
-  await expect(page).toHaveURL(/\/inbox$/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/onboarding\/ready$/, { timeout: 30_000 });
+  await expect(page.getByText(fake.email)).toBeVisible();
+  await page.getByRole("button", { name: /Open Akatsuki/ }).click();
+  await expect(page).toHaveURL(/\/home$/);
+
+  // Live data: theme preference round-trips through me.updatePrefs and survives a reload.
+  await page.keyboard.press("Control+k");
+  await page.getByRole("dialog", { name: "Command palette" }).getByRole("combobox").fill("dark theme");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  // Reload at once, possibly before the save reached the server: the unsaved choice must win over the older
+  // server value and be sent again (lib/theme.ts, D-400).
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  // Once the server has confirmed it, nothing is pending and a fresh load reads "dark" from the server.
+  await page.waitForFunction(() => localStorage.getItem("ak:prefs-pending") === null, undefined, {
+    timeout: 15_000,
+  });
+  await page.evaluate(() => localStorage.removeItem("ak:theme"));
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.goto("/inbox");
 
   // The synced inbox: the seeded conversations from the fake server (the API flow may have delivered more).
   const list = page.getByRole("listbox", { name: "Inbox conversations" });

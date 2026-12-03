@@ -129,6 +129,12 @@
     },
     {
       "profile": { "kind": "openrouter" },
+      "feature": "brief",
+      "egress": "provider",
+      "text": "Leaves this device: the headers and snippets of the mail on Home, sent to openrouter.ai"
+    },
+    {
+      "profile": { "kind": "openrouter" },
       "feature": "compose",
       "egress": "provider",
       "text": "Leaves this device: your instruction, your draft and the thread you reply to, sent to openrouter.ai"

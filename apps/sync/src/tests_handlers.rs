@@ -112,6 +112,14 @@ fn account() -> AssignedAccount {
 }
 
 fn env_with(oauth: HashMap<OAuthKind, Arc<OAuthClient>>, push: Option<Arc<PushVerifier>>) -> Env {
+    env_full(oauth, push, None)
+}
+
+fn env_full(
+    oauth: HashMap<OAuthKind, Arc<OAuthClient>>,
+    push: Option<Arc<PushVerifier>>,
+    avatars: Option<crate::avatars::Avatars>,
+) -> Env {
     let vars: BTreeMap<String, String> = [
         ("CORS_ORIGINS", "https://app.akatsuki.vc"),
         ("IMG_PROXY_KEY", KEY),
@@ -142,7 +150,7 @@ fn env_with(oauth: HashMap<OAuthKind, Arc<OAuthClient>>, push: Option<Arc<PushVe
     let spool_dir = tempfile::tempdir().unwrap();
     let user = Arc::new(FakeUser::default());
     let keyring = Arc::new(SecretKeyring::new(vec![("k1".into(), Key32([7; 32]))]));
-    let services = Arc::new(Services::new(
+    let mut services = Services::new(
         mock.clone() as Arc<dyn WorkerApi>,
         registry,
         keyring.clone(),
@@ -154,8 +162,11 @@ fn env_with(oauth: HashMap<OAuthKind, Arc<OAuthClient>>, push: Option<Arc<PushVe
         Arc::new(AdapterImapProbe::default()),
         push,
         Arc::new(Metrics::default()),
-    ));
-    let state = AppState::new(config, Some(Arc::new(Verifier))).with_services(services);
+    );
+    if let Some(a) = avatars {
+        services.avatars = a;
+    }
+    let state = AppState::new(config, Some(Arc::new(Verifier))).with_services(Arc::new(services));
     Env { state, mock, provider, rx, user, keyring, _spool: spool_dir }
 }
 
@@ -1027,5 +1038,373 @@ async fn imap_connect_refuses_odd_ports_and_private_addresses() {
         let (s, _, b) = e.call(authed("POST", "/v1/connect/imap", Some(body(host, 993, 465)))).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{host}");
         assert_eq!(js(&b)["error"]["code"], "unreachable", "{host}");
+    }
+}
+
+// ───────────── sender avatars (D-140) ─────────────
+
+mod avatars {
+    use super::*;
+    use crate::avatars::raster::tests::png;
+    use crate::avatars::tests::{StubTxt, deps};
+    use crate::avatars::{Avatars, Claims, Source, TokenKeys, url_expiry, user_hash};
+    use akatsuki_providers::contacts::{ContactPhoto, ContactSources};
+    use image::GenericImageView as _;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn ctx(contact_photos: bool, scopes: Value) -> Value {
+        json!({"entitlement": {"state": "active", "hostedSync": true, "managedAi": true, "until": 0},
+               "prefs": {"remoteImages": "block", "readReceipts": {"enabled": false}, "contactPhotos": contact_photos},
+               "accountIds": ["acc00001"],
+               "grantedScopes": [{"accountId": "acc00001", "scopes": scopes}]})
+    }
+
+    async fn setup(txt: StubTxt) -> (Env, MockServer, Arc<StubTxt>) {
+        let server = MockServer::start().await;
+        let txt = Arc::new(txt);
+        let e = env_full(HashMap::new(), None, Some(Avatars::new(deps(txt.clone(), &server))));
+        (e, server, txt)
+    }
+
+    fn path_of(url: &str) -> String {
+        url.strip_prefix("https://sync.akatsuki.vc").expect("a worker URL").to_owned()
+    }
+
+    async fn get(e: &Env, url: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        e.call(Request::get(path_of(url)).body(Body::empty()).unwrap()).await
+    }
+
+    fn token(claims: &Claims) -> String {
+        format!("/v1/av/{}", TokenKeys::derive(&key()).seal(claims).unwrap())
+    }
+
+    #[tokio::test]
+    async fn photos_then_logos_then_null_with_signed_expiring_urls() {
+        let (e, server, txt) = setup(StubTxt::default()).await;
+        // example.org: no BIMI record, a touch icon. partner.io and widgets.dev have no logo at all.
+        Mock::given(method("GET"))
+            .and(path("/site/example.org/apple-touch-icon.png"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("content-type", "image/png").set_body_bytes(png(180, 180)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/photo/bob"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("content-type", "image/jpeg").set_body_bytes(png(300, 200)),
+            )
+            .mount(&server)
+            .await;
+        {
+            let mut st = e.provider.st();
+            st.photos.insert("ada@partner.io".into(), ContactPhoto::Bytes(png(200, 200)));
+            st.photos.insert("bob@widgets.dev".into(), ContactPhoto::Url(format!("{}/photo/bob", server.uri())));
+        }
+        e.respond("worker:userContext", ctx(true, json!(["contacts", "other_contacts"])));
+        let emails =
+            json!(["Ada@Partner.io", "bob@widgets.dev", "carol@example.org", "dan@gmail.com", "not-an-address"]);
+        let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": emails})))).await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let av = js(&b)["avatars"].clone();
+        assert_eq!(av.as_object().unwrap().len(), 5, "every requested address has a key: {av}");
+        assert_eq!(av["ada@partner.io"]["kind"], "photo");
+        assert_eq!(av["bob@widgets.dev"]["kind"], "photo");
+        assert_eq!(av["carol@example.org"]["kind"], "logo");
+        assert_eq!(av["dan@gmail.com"], Value::Null, "no logo for consumer domains, no Gravatar");
+        assert_eq!(av["not-an-address"], Value::Null);
+        // Contacts were searched with the granted sources; consumer domains never reach DNS or the web.
+        let calls = e.provider.st().photo_calls.clone();
+        assert!(
+            calls.iter().all(|(_, s)| *s == ContactSources { contacts: true, other_contacts: true, directory: false })
+        );
+        assert!(calls.iter().any(|(a, _)| a == "dan@gmail.com"), "photos apply to any sender");
+        assert!(!txt.asked.lock().unwrap().iter().any(|n| n.contains("gmail")));
+        assert!(!server.received_requests().await.unwrap().iter().any(|r| r.url.path().contains("gmail")));
+
+        for (email, side) in [("ada@partner.io", 96), ("bob@widgets.dev", 96), ("carol@example.org", 96)] {
+            let url = av[email]["url"].as_str().unwrap();
+            assert!(url.starts_with("https://sync.akatsuki.vc/v1/av/"), "{url}");
+            assert!(!url.contains("partner") && !url.contains("ada") && !url.contains("example"), "opaque: {url}");
+            let (s, h, b) = get(&e, url).await;
+            assert_eq!(s, StatusCode::OK, "{email}");
+            assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "image/png");
+            assert_eq!(h.get(header::CONTENT_SECURITY_POLICY).unwrap(), "default-src 'none'; sandbox");
+            assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+            let cc = h.get(header::CACHE_CONTROL).unwrap().to_str().unwrap().to_owned();
+            let max_age: i64 = cc.strip_prefix("private, max-age=").unwrap().parse().unwrap();
+            assert!((6 * 86_400..=7 * 86_400).contains(&max_age), "{cc}");
+            let img = image::load_from_memory(&b).unwrap();
+            assert_eq!(img.dimensions(), (side, side), "{email}");
+        }
+        // The same address asked twice in a day gets the same URL (browser caches work).
+        let again = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["carol@example.org"]})))).await;
+        assert_eq!(js(&again.2)["avatars"]["carol@example.org"], av["carol@example.org"]);
+        // Logos and photos are cached: one icon fetch, one photo fetch, one provider lookup per address.
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.iter().filter(|r| r.url.path() == "/site/example.org/apple-touch-icon.png").count(), 1);
+        assert_eq!(reqs.iter().filter(|r| r.url.path() == "/photo/bob").count(), 1);
+        assert_eq!(e.provider.st().photo_calls.iter().filter(|(a, _)| a == "ada@partner.io").count(), 1);
+
+        // A tampered token, a token under another key and an expired one are all 404.
+        let url = av["carol@example.org"]["url"].as_str().unwrap();
+        let mut tampered = path_of(url);
+        let last = tampered.pop().unwrap();
+        tampered.push(if last == 'A' { 'B' } else { 'A' });
+        let (s, _, _) = e.call(Request::get(tampered).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let logo = Source::Logo { d: "example.org".into() };
+        let other_key = TokenKeys::derive(&[42; 32]).seal(&Claims {
+            v: 1,
+            h: user_hash("user_1"),
+            src: logo.clone(),
+            exp: url_expiry(now()),
+        });
+        let (s, _, _) =
+            e.call(Request::get(format!("/v1/av/{}", other_key.unwrap())).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let expired = token(&Claims { v: 1, h: user_hash("user_1"), src: logo.clone(), exp: now() - 1 });
+        let (s, _, _) = e.call(Request::get(expired).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // A hand-made logo token for a consumer domain serves nothing.
+        let gmail = token(&Claims {
+            v: 1,
+            h: user_hash("user_1"),
+            src: Source::Logo { d: "gmail.com".into() },
+            exp: url_expiry(now()),
+        });
+        let (s, _, _) = e.call(Request::get(gmail).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    fn now() -> i64 {
+        akatsuki_core::time::now_ms()
+    }
+
+    #[tokio::test]
+    async fn bimi_logos_are_rasterized_and_never_served_as_svg() {
+        let mut txt = StubTxt::default();
+        txt.records.insert(
+            "default._bimi.brand.example".into(),
+            vec!["v=BIMI1; l=https://cdn.brand.example/logo.svg; a=".into()],
+        );
+        let (e, server, _) = setup(txt).await;
+        Mock::given(method("GET"))
+            .and(path("/site/cdn.brand.example/logo.svg"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "image/svg+xml")
+                    .set_body_string(crate::avatars::raster::tests::LOGO_SVG),
+            )
+            .mount(&server)
+            .await;
+        e.respond("worker:userContext", ctx(false, json!([])));
+        let (s, _, b) =
+            e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["news@mail.brand.example"]})))).await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let a = js(&b)["avatars"]["news@mail.brand.example"].clone();
+        assert_eq!(a["kind"], "logo");
+        let (s, h, b) = get(&e, a["url"].as_str().unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "image/png");
+        assert!(b.starts_with(&[0x89, b'P', b'N', b'G']) && !String::from_utf8_lossy(&b).contains("<svg"));
+        // The organisation's record served the subdomain; no favicon was needed.
+        let reqs = server.received_requests().await.unwrap();
+        assert!(!reqs.iter().any(|r| r.url.path().contains("favicon") || r.url.path().contains("touch-icon")));
+    }
+
+    #[tokio::test]
+    async fn contact_photos_need_the_pref_and_a_grant_and_stop_when_turned_off() {
+        // Pref off, scopes granted: no contact lookup.
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        e.provider.st().photos.insert("ada@partner.io".into(), ContactPhoto::Bytes(png(64, 64)));
+        e.respond("worker:userContext", ctx(false, json!(["contacts", "other_contacts"])));
+        let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["ada@partner.io"]})))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(js(&b)["avatars"]["ada@partner.io"], Value::Null);
+        assert!(e.provider.st().photo_calls.is_empty());
+        // A photo URL handed out earlier stops working once the pref is off.
+        let photo = token(&Claims {
+            v: 1,
+            h: user_hash("user_1"),
+            src: Source::Photo { u: "user_1".into(), a: "acc00001".into(), e: "ada@partner.io".into() },
+            exp: url_expiry(now()),
+        });
+        let (s, _, _) = e.call(Request::get(photo.clone()).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(e.provider.st().photo_calls.is_empty());
+
+        // Pref on, no grant on the account: still no lookup.
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        e.provider.st().photos.insert("ada@partner.io".into(), ContactPhoto::Bytes(png(64, 64)));
+        e.respond("worker:userContext", ctx(true, json!([])));
+        let (_, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["ada@partner.io"]})))).await;
+        assert_eq!(js(&b)["avatars"]["ada@partner.io"], Value::Null);
+        assert!(e.provider.st().photo_calls.is_empty());
+
+        // Pref on and granted: the photo, and its URL works; a token naming another user's account does not.
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        e.provider.st().photos.insert("ada@partner.io".into(), ContactPhoto::Bytes(png(64, 64)));
+        e.respond("worker:userContext", ctx(true, json!(["contacts"])));
+        let (_, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["ada@partner.io"]})))).await;
+        let a = js(&b)["avatars"]["ada@partner.io"].clone();
+        assert_eq!(a["kind"], "photo");
+        assert_eq!(
+            e.provider.st().photo_calls[0].1,
+            ContactSources { contacts: true, other_contacts: false, directory: false }
+        );
+        let (s, _, b) = get(&e, a["url"].as_str().unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(image::load_from_memory(&b).unwrap().dimensions(), (64, 64), "small photos are not blown up");
+        e.respond("worker:userContext", ctx(true, json!(["contacts"])));
+        let forged = token(&Claims {
+            v: 1,
+            h: user_hash("user_2"),
+            src: Source::Photo { u: "user_2".into(), a: "acc00001".into(), e: "ada@partner.io".into() },
+            exp: url_expiry(now()),
+        });
+        let (s, _, _) = e.call(Request::get(forged).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "acc00001 belongs to user_1: its actor never answers for user_2");
+    }
+
+    #[tokio::test]
+    async fn avatar_requests_are_bounded_rate_limited_and_authenticated() {
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        let many: Vec<String> = (0..51).map(|i| format!("p{i}@gmail.com")).collect();
+        let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": many})))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(js(&b)["error"]["code"], "invalid_argument");
+        let anon = Request::post("/v1/avatars")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"emails": []}).to_string()))
+            .unwrap();
+        assert_eq!(e.call(anon).await.0, StatusCode::UNAUTHORIZED);
+
+        e.respond("worker:userContext", ctx(false, json!([])));
+        // 300 distinct addresses a minute per user. Duplicates in a request count once (50 copies cost 1).
+        let dups = vec!["dup@gmail.com"; 50];
+        assert_eq!(e.call(authed("POST", "/v1/avatars", Some(json!({"emails": dups})))).await.0, StatusCode::OK);
+        for round in 0..5 {
+            let batch: Vec<String> = (0..50).map(|i| format!("p{round}-{i}@gmail.com")).collect();
+            let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": batch})))).await;
+            assert_eq!(s, StatusCode::OK, "round {round}: {}", String::from_utf8_lossy(&b));
+        }
+        let last: Vec<String> = (0..49).map(|i| format!("q{i}@gmail.com")).collect();
+        assert_eq!(e.call(authed("POST", "/v1/avatars", Some(json!({"emails": last})))).await.0, StatusCode::OK);
+        let (s, h, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["late@gmail.com"]})))).await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(js(&b)["error"]["code"], "rate_limited");
+        assert!(h.get(header::RETRY_AFTER).is_some());
+        // Another user has their own budget.
+        let mut other = authed("POST", "/v1/avatars", Some(json!({"emails": ["late@gmail.com"]})));
+        other.headers_mut().insert(header::AUTHORIZATION, "Bearer other".parse().unwrap());
+        e.respond("worker:userContext", ctx(false, json!([])));
+        assert_eq!(e.call(other).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn lapsed_users_get_no_avatars() {
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        e.respond(
+            "worker:userContext",
+            json!({"entitlement": {"state": "lapsed", "hostedSync": false, "managedAi": false, "until": 0},
+                   "prefs": {"remoteImages": "block", "readReceipts": {"enabled": false}}, "accountIds": []}),
+        );
+        let (s, _, _) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["a@example.org"]})))).await;
+        assert_eq!(s, StatusCode::PAYMENT_REQUIRED);
+    }
+
+    #[tokio::test]
+    async fn contact_photo_consent_is_incremental_and_records_the_granted_scopes() {
+        use wiremock::matchers::body_string_contains;
+        let server = MockServer::start().await;
+        let granted = format!(
+            "openid email https://www.googleapis.com/auth/gmail.modify {} {}",
+            crate::oauth::GOOGLE_CONTACTS_SCOPE,
+            crate::oauth::GOOGLE_OTHER_CONTACTS_SCOPE
+        );
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"access_token": "at", "expires_in": 3600, "refresh_token": "rt", "scope": granted}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/v1/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"emailAddress": "me@example.com"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/gmail/v1/users/me/settings/sendAs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sendAs": []})))
+            .mount(&server)
+            .await;
+        let ep = Endpoints {
+            google_token: format!("{}/token", server.uri()),
+            gmail_api: format!("{}/gmail/v1", server.uri()),
+            ..Endpoints::default()
+        };
+        let client = Arc::new(OAuthClient::new(
+            OAuthKind::Google,
+            "cid".into(),
+            "csecret".into(),
+            "https://sync.akatsuki.vc",
+            ep,
+        ));
+        let e = env_with(HashMap::from([(OAuthKind::Google, client)]), None);
+        e.entitled(false);
+        // Not on a first sign-in: there is no mailbox yet to add photos to.
+        let (s, _, b) = e
+            .call(authed(
+                "POST",
+                "/v1/connect/google/start",
+                Some(json!({"returnTo": "https://app.akatsuki.vc/onboarding", "extraScopes": ["contact_photos"]})),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&b));
+        // A plain first sign-in asks for mail only.
+        let (_, _, b) = e
+            .call(authed("POST", "/v1/connect/google/start", Some(json!({"returnTo": "https://app.akatsuki.vc/"}))))
+            .await;
+        let first = url::Url::parse(js(&b)["authorizeUrl"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = first.query_pairs().into_owned().collect();
+        assert_eq!(q["scope"], crate::oauth::GOOGLE_SCOPES);
+        assert!(!q.contains_key("include_granted_scopes"));
+
+        let (s, _, b) = e
+            .call(authed(
+                "POST",
+                "/v1/connect/google/start",
+                Some(json!({"returnTo": "https://app.akatsuki.vc/settings/accounts", "accountId": "acc00001",
+                            "extraScopes": ["contact_photos"]})),
+            ))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let authorize = url::Url::parse(js(&b)["authorizeUrl"].as_str().unwrap()).unwrap();
+        let q: HashMap<String, String> = authorize.query_pairs().into_owned().collect();
+        assert_eq!(q["include_granted_scopes"], "true");
+        assert!(q["scope"].contains(crate::oauth::GOOGLE_CONTACTS_SCOPE));
+        assert!(q["scope"].contains(crate::oauth::GOOGLE_OTHER_CONTACTS_SCOPE));
+        assert!(q["scope"].contains("gmail.modify"));
+        assert!(!q["scope"].contains("directory"));
+        let (_, h, _) = e
+            .call(
+                Request::get(format!("/oauth/google/callback?code=abc&state={}", q["state"]))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        let location = url::Url::parse(h.get(header::LOCATION).unwrap().to_str().unwrap()).unwrap();
+        assert_eq!(location.path(), "/settings/accounts", "consent returns to settings");
+        let grant = location.query_pairs().find(|(k, _)| k == "grant").unwrap().1.into_owned();
+        e.respond("worker:createAccount", json!({"accountId": "acc00001", "reconnected": true}));
+        let (s, _, _) = e.call(authed("POST", "/v1/connect/complete", Some(json!({"grant": grant})))).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let create = e.mock.transport().calls().into_iter().find(|c| c.function == "worker:createAccount").unwrap();
+        assert_eq!(create.args["grantedScopes"], json!(["contacts", "other_contacts"]));
+        assert_eq!(create.args["reauthAccountId"], "acc00001");
     }
 }

@@ -91,3 +91,52 @@ impl MailServer for LiveMailServer {
         self.client.search(account_id, q, cursor, &self.token()?).await
     }
 }
+
+/// Convex calls Home needs that `ClientApi` does not have (yet): the user's send-as identities, so
+/// mail they wrote last stays off Home, and `mail.unsnooze`, so a snooze can be undone.
+#[async_trait]
+pub trait HomeServer: Send + Sync {
+    /// Lowercased addresses of the user's send-as identities (`identities.list`).
+    async fn identity_emails(&self) -> Result<Vec<String>, String>;
+    /// Brings snoozed threads back now (`mail.unsnooze`, idempotent per `client_op_id`).
+    async fn unsnooze(&self, client_op_id: &str, thread_ids: &[String]) -> Result<(), String>;
+}
+
+/// [`HomeServer`] over the live Convex connection.
+#[derive(Clone)]
+pub struct LiveHomeServer {
+    convex: Arc<akatsuki_convex_api::Convex<akatsuki_convex_api::ConvexClientTransport>>,
+}
+
+impl std::fmt::Debug for LiveHomeServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveHomeServer").finish_non_exhaustive()
+    }
+}
+
+impl LiveHomeServer {
+    /// Wraps the session's Convex client.
+    pub fn new(convex: Arc<akatsuki_convex_api::Convex<akatsuki_convex_api::ConvexClientTransport>>) -> Self {
+        Self { convex }
+    }
+}
+
+#[async_trait]
+impl HomeServer for LiveHomeServer {
+    async fn identity_emails(&self) -> Result<Vec<String>, String> {
+        use akatsuki_convex_api::ConvexTransport;
+        let v = self.convex.transport().query("identities:list", serde_json::json!({})).await.map_err(|e| e.to_string())?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.get("email").and_then(|e| e.as_str()))
+            .map(|e| e.trim().to_lowercase())
+            .collect())
+    }
+
+    async fn unsnooze(&self, client_op_id: &str, thread_ids: &[String]) -> Result<(), String> {
+        use akatsuki_convex_api::ConvexTransport;
+        let args = serde_json::json!({"clientOpId": client_op_id, "threadIds": thread_ids});
+        self.convex.transport().mutation("mail:unsnooze", args).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+}

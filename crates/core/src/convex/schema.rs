@@ -23,6 +23,19 @@ pub enum Provider {
     Imap,
 }
 
+/// `vGrantedScope`: an OAuth permission a mail account granted beyond mail (`mailAccounts.grantedScopes`,
+/// DECISIONS D-140).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantedScope {
+    /// Saved contacts: Google `contacts.readonly`, Graph `Contacts.Read`.
+    Contacts,
+    /// People the user has emailed: Google `contacts.other.readonly`.
+    OtherContacts,
+    /// The user's organisation: Graph `User.ReadBasic.All` (work and school accounts).
+    Directory,
+}
+
 /// `vAppError`: a safe-to-show error. `message` never contains provider text or user data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -530,13 +543,15 @@ pub enum AiFeature {
     NlSearch,
     /// Build a voice profile from sent mail.
     VoiceProfile,
+    /// The Home brief: a short summary of what needs the user today.
+    Brief,
     /// Speech to text.
     Dictation,
 }
 
 impl AiFeature {
     /// All features in contract order.
-    pub const ALL: [AiFeature; 9] = [
+    pub const ALL: [AiFeature; 10] = [
         AiFeature::Summarize,
         AiFeature::InstantReply,
         AiFeature::Compose,
@@ -545,6 +560,7 @@ impl AiFeature {
         AiFeature::Triage,
         AiFeature::NlSearch,
         AiFeature::VoiceProfile,
+        AiFeature::Brief,
         AiFeature::Dictation,
     ];
 
@@ -559,6 +575,7 @@ impl AiFeature {
             AiFeature::Triage => "triage",
             AiFeature::NlSearch => "nl_search",
             AiFeature::VoiceProfile => "voice_profile",
+            AiFeature::Brief => "brief",
             AiFeature::Dictation => "dictation",
         }
     }

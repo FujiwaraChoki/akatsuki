@@ -287,6 +287,23 @@ pub const SHORTCUTS: &[Shortcut] = &[
         gmail: None,
     },
     Shortcut {
+        id: "go.home",
+        label: "Go to Home",
+        group: "Navigation",
+        scope: Scope::Global,
+        palette: true,
+        keywords: &["brief", "today", "important"],
+        keys: Keys {
+            mac: &["g o"],
+            windows: &["g o"],
+            linux: &["g o"],
+            gpui_mac: &["g o"],
+            gpui_windows: &["g o"],
+            gpui_linux: &["g o"],
+        },
+        gmail: None,
+    },
+    Shortcut {
         id: "go.inbox",
         label: "Go to Inbox",
         group: "Navigation",
@@ -1039,6 +1056,23 @@ pub const SHORTCUTS: &[Shortcut] = &[
         gmail: None,
     },
     Shortcut {
+        id: "compose.expand",
+        label: "Open in composer",
+        group: "Compose",
+        scope: Scope::Compose,
+        palette: true,
+        keywords: &["full composer", "expand", "pop out"],
+        keys: Keys {
+            mac: &["cmd+shift+e"],
+            windows: &["ctrl+shift+e"],
+            linux: &["ctrl+shift+e"],
+            gpui_mac: &["shift-cmd-e"],
+            gpui_windows: &["ctrl-shift-e"],
+            gpui_linux: &["ctrl-shift-e"],
+        },
+        gmail: None,
+    },
+    Shortcut {
         id: "compose.close",
         label: "Close composer",
         group: "Compose",
@@ -1330,6 +1364,7 @@ pub mod ids {
     pub const LABELS_REMOVE: &str = "labels.remove";
     pub const SENDS_SCHEDULED: &str = "sends.scheduled";
     pub const COMPOSE_CONTINUE_DRAFT: &str = "compose.continueDraft";
+    pub const GO_HOME: &str = "go.home";
     pub const GO_INBOX: &str = "go.inbox";
     pub const GO_STARRED: &str = "go.starred";
     pub const GO_SENT: &str = "go.sent";
@@ -1373,6 +1408,7 @@ pub mod ids {
     pub const COMPOSE_SEND: &str = "compose.send";
     pub const COMPOSE_SEND_LATER: &str = "compose.sendLater";
     pub const COMPOSE_DISCARD: &str = "compose.discard";
+    pub const COMPOSE_EXPAND: &str = "compose.expand";
     pub const COMPOSE_CLOSE: &str = "compose.close";
     pub const COMPOSE_SNIPPET: &str = "compose.snippet";
     pub const COMPOSE_ATTACH: &str = "compose.attach";

@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod ai;
 pub mod compose;
+pub mod home;
 pub mod mail;
 pub mod prefs;
 pub mod snippets;

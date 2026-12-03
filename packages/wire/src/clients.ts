@@ -16,6 +16,8 @@ import { createHttpClient, type HttpClientOptions, readNdjson, seg } from "./htt
 import type { Id } from "./ids.ts";
 import type {
   AdoptResponse,
+  AvatarsRequest,
+  AvatarsResponse,
   ConnectComplete,
   ConnectCompleteResponse,
   ConnectStart,
@@ -73,6 +75,8 @@ export interface WorkerClient {
   send(body: SendRequest): Promise<SendAccepted>;
   /** Provider-side search ("Search the full mailbox", §11.2 backend 2). */
   search(q: SearchQuery, opts?: { signal?: AbortSignal }): Promise<SearchResponse>;
+  /** Sender avatars (D-140): contact photos and domain logos as signed worker image URLs. */
+  avatars(body: AvatarsRequest, opts?: { signal?: AbortSignal }): Promise<AvatarsResponse>;
 }
 
 export function createWorkerClient(opts: HttpClientOptions): WorkerClient {
@@ -88,6 +92,7 @@ export function createWorkerClient(opts: HttpClientOptions): WorkerClient {
   return {
     connectStart: (provider, body) => http.json("POST", `/v1/connect/${seg(provider)}/start`, { json: body }),
     connectComplete: (body) => http.json("POST", "/v1/connect/complete", { json: body }),
+    avatars: (body, o) => http.json("POST", "/v1/avatars", { json: body, signal: o?.signal }),
     connectImap: (body) => http.json("POST", "/v1/connect/imap", { json: body }),
     discoverImap: (email, o) =>
       http.json("GET", "/v1/connect/imap/discover", { query: { email }, signal: o?.signal }),

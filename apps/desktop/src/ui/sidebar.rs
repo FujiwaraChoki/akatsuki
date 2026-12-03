@@ -16,6 +16,7 @@ use crate::vm::mail::Folder;
 
 fn folder_command(f: &Folder) -> &'static str {
     match f {
+        Folder::Home => sc::GO_HOME,
         Folder::Inbox => sc::GO_INBOX,
         Folder::Starred => sc::GO_STARRED,
         Folder::Snoozed => sc::GO_SNOOZED,
@@ -41,8 +42,12 @@ impl Workspace {
         let mut folders = div().flex().flex_col().gap(px(1.)).mt(px(4.));
         for (i, f) in Folder::SYSTEM.iter().enumerate() {
             let active = self.vm.folder == *f;
-            let n = f.label_key().and_then(|k| self.unread.get(k)).copied().unwrap_or(0);
-            let show = matches!(f, Folder::Inbox | Folder::Drafts | Folder::Spam);
+            // Home counts the conversations on it; the others their unread threads.
+            let n = match f {
+                Folder::Home => self.home.view.items.len(),
+                f => f.label_key().and_then(|k| self.unread.get(k)).copied().unwrap_or(0),
+            };
+            let show = matches!(f, Folder::Home | Folder::Inbox | Folder::Drafts | Folder::Spam);
             let id = folder_command(f);
             folders = folders.child(
                 ghost(&t, ("folder", i), active)

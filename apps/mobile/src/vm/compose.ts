@@ -1,6 +1,8 @@
 // Compose view-model (ARCHITECTURE §7.3 `DraftContent`/`SendRequest`, §10.1 autosave, §10.2 send, §10.3 undo).
-// Text is composed as plain text; the worker builds the MIME message, adds the identity's signature and
+// The body is typed as markdown (D-141): the plain-text part is exactly what the user typed, the HTML part is
+// packages/mail-model `markdownToHtml` of it. The worker builds the MIME message, adds the identity's signature and
 // re-sanitizes (crates/mime::compose is the only MIME builder). Draft text never goes to Convex.
+import { markdownToHtml } from "@akatsuki/mail-model";
 import { formatAddress } from "./format.ts";
 
 export interface Addr {
@@ -278,6 +280,11 @@ export function validateCompose(state: ComposeState): ComposeProblems {
   return { errors, warnings };
 }
 
+/** The HTML part of a body typed as markdown, or null when nothing is typed. */
+export function bodyHtml(text: string): string | null {
+  return text.trim() ? markdownToHtml(text) : null;
+}
+
 /** `DraftContent` for autosave and send (pending recipient text is committed first). */
 export function draftContent(state: ComposeState) {
   let s = state;
@@ -289,7 +296,8 @@ export function draftContent(state: ComposeState) {
     cc: s.cc,
     bcc: s.bcc,
     subject: s.subject,
-    html: null,
+    // Markdown (D-141): the HTML part is rendered from the text; an empty body has none (a bare forward).
+    html: bodyHtml(s.text),
     text: s.text,
     ...(s.inReplyToMessageId ? { inReplyToMessageId: s.inReplyToMessageId } : {}),
     ...(s.forwardOfMessageId ? { forwardOfMessageId: s.forwardOfMessageId } : {}),

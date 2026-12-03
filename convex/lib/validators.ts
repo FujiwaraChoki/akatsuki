@@ -85,7 +85,22 @@ export const vPrefs = v.object({
   keymap: v.union(v.literal("superhuman"), v.literal("gmail")),
   unifiedInbox: v.boolean(),
   notifications: v.union(v.literal("off"), v.literal("private"), v.literal("full")),
+  // Sender avatars from the user's contacts (D-140). Absent = off; turning it on asks each mail account for
+  // read-only contact access through incremental OAuth. Company logos need no permission and ignore this.
+  contactPhotos: v.optional(v.boolean()),
 });
+
+/**
+ * An OAuth permission a mail account granted on top of mail access (`mailAccounts.grantedScopes`, D-140).
+ * `contacts`: Google `contacts.readonly` / Graph `Contacts.Read`; `other_contacts`: Google
+ * `contacts.other.readonly` (people the user has emailed); `directory`: Graph `User.ReadBasic.All` (photos of
+ * people in the user's organisation). Written by the worker from the provider's token response.
+ */
+export const vGrantedScope = v.union(
+  v.literal("contacts"),
+  v.literal("other_contacts"),
+  v.literal("directory"),
+);
 
 export const vEntitlement = v.object({
   state: v.union(
@@ -120,6 +135,7 @@ export const vAiFeature = v.union(
   v.literal("triage"),
   v.literal("nl_search"),
   v.literal("voice_profile"),
+  v.literal("brief"),
   v.literal("dictation"),
 );
 export type ThreadAction = Infer<typeof vThreadAction>;
@@ -127,6 +143,7 @@ export type OpPayload = Infer<typeof vOpPayload>;
 export type Rule = Infer<typeof vRule>;
 export type RuleCond = Infer<typeof vRuleCond>;
 export type Prefs = Infer<typeof vPrefs>;
+export type GrantedScope = Infer<typeof vGrantedScope>;
 export type Entitlement = Infer<typeof vEntitlement>;
 export type Addr = Infer<typeof vAddr>;
 export type Triage = Infer<typeof vTriage>;

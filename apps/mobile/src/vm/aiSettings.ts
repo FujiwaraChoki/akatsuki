@@ -327,6 +327,7 @@ export const FEATURE_ROWS: readonly { feature: AiFeature; label: string }[] = [
   { feature: "rewrite", label: "Rewrite" },
   { feature: "nl_search", label: "Search with AI" },
   { feature: "triage", label: "Auto-triage" },
+  { feature: "brief", label: "Home brief" },
   { feature: "dictation", label: "Dictation" },
 ];
 

@@ -70,6 +70,16 @@ const ACTION_KIND: Record<string, string> = {
   reply: "Reply",
 };
 
+/**
+ * A suggested reply goes into the reply already open on this thread (at the caret, which then has the keyboard);
+ * otherwise it opens a reply with that text. Either way Ctrl/⌘ Enter sends next.
+ */
+function pickSuggestedReply(threadId: ThreadId, body: string) {
+  const open = composer.get().draft;
+  if (open && open.threadId === threadId && open.mode !== "forward") composer.ask("insert", body);
+  else composer.requestReply(threadId, "reply", body);
+}
+
 function ThreadAiFooter({ thread }: { thread: ThreadDetail }) {
   return <ThreadAi key={thread.thread._id} detail={thread} />;
 }
@@ -140,15 +150,29 @@ function ThreadAi({ detail }: { detail: ThreadDetail }) {
       if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-3]$/.test(e.key)) return;
       const t = e.target as HTMLElement | null;
       if (t?.isContentEditable || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      // The docked composer is a non-modal dialog: only other dialogs (palette, pickers) own the keys.
+      if (document.querySelector('[role="dialog"]:not(.ak-compose)')) return;
       const body = shown[Number(e.key) - 1]?.body;
       if (!body) return;
       e.preventDefault();
-      composer.requestReply(threadId as ThreadId, "reply", body);
+      pickSuggestedReply(threadId as ThreadId, body);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [ready, shown, threadId]);
+
+  // New suggestions and actions land at the foot of the thread, where the sticky reply box would cover them:
+  // bring them into view once (their scroll-margin keeps them above it).
+  const suggestRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const hasReplies = ((replies.state.object as Replies | null)?.replies?.length ?? 0) > 0;
+  const actionsShown = Boolean((actions.state.object as Actions | null)?.actions);
+  useEffect(() => {
+    if (hasReplies) suggestRef.current?.scrollIntoView({ block: "nearest" });
+  }, [hasReplies]);
+  useEffect(() => {
+    if (actionsShown) actionsRef.current?.scrollIntoView({ block: "nearest" });
+  }, [actionsShown]);
 
   const consent = ai.status("summarize");
   // Until AI is turned on the reader says nothing about it; Shift+S answers with a toast and a link.
@@ -218,7 +242,7 @@ function ThreadAi({ detail }: { detail: ThreadDetail }) {
       )}
 
       {a?.actions && (
-        <div className="ak-sum">
+        <div className="ak-sum ak-ai__found" ref={actionsRef}>
           <div className="ak-sum__head">
             <Crumb>Actions{where("extract_actions") ? ` · ${where("extract_actions")}` : ""}</Crumb>
           </div>
@@ -269,7 +293,7 @@ function ThreadAi({ detail }: { detail: ThreadDetail }) {
 
       {r?.replies && r.replies.length > 0 && (
         // Suggested replies (SPEC §3.8): up to three secondary pills with 1, 2, 3, then where the data went.
-        <div className="ak-ai__suggest">
+        <div className="ak-ai__suggest" ref={suggestRef}>
           <fieldset className="ak-ai__replies">
             <legend className="ak-visually-hidden">Suggested replies</legend>
             {r.replies.slice(0, 3).map((x, i) => (
@@ -280,7 +304,7 @@ function ThreadAi({ detail }: { detail: ThreadDetail }) {
                 className="ak-ai__reply"
                 title={x.body}
                 disabled={replies.state.status !== "done" || !x.body}
-                onClick={() => composer.requestReply(threadId as ThreadId, "reply", x.body ?? "")}
+                onClick={() => pickSuggestedReply(threadId as ThreadId, x.body ?? "")}
               >
                 <span className="ak-ai__reply-label">{x.label}</span>
                 <Kbd keys={String(i + 1)} />

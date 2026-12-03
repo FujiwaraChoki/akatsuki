@@ -1,0 +1,39 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["brief", "items"],
+  "properties": {
+    "brief": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "key"],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "key": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "what"],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

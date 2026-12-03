@@ -1,0 +1,204 @@
+// Sender avatars (D-140): a batching, de-duplicating cache in front of the worker's `POST /v1/avatars`.
+//
+// Every address asked for in the same tick is sent in one request (≤ 50 per request, the worker's cap); an
+// address already asked for is never asked again while the answer is fresh. Answers live in memory and in
+// IndexedDB (`lib/kv.ts`, store "avatars"): a picture for a day, "nothing" for six hours, a failure for five
+// minutes (memory only). The worker's URLs stay valid seven to eight days, so a cached URL never outlives
+// its signature. Entries are scoped by user and by the "Show contact photos" setting, so turning photos off
+// (or signing in as someone else) never shows a cached photo.
+import type { Avatar } from "@akatsuki/wire";
+import { defaultStore, type KvStore } from "../lib/kv.ts";
+
+export type { Avatar };
+
+/** The worker's per-request cap (`AVATARS_MAX_EMAILS`). */
+export const AVATAR_BATCH = 50;
+export const FOUND_TTL_MS = 24 * 3_600_000;
+export const NONE_TTL_MS = 6 * 3_600_000;
+export const ERROR_TTL_MS = 5 * 60_000;
+
+export interface AvatarEntry {
+  v: Avatar | null;
+  until: number;
+}
+
+export type FetchAvatars = (emails: string[], signal?: AbortSignal) => Promise<Record<string, Avatar | null>>;
+
+/** `Ada@Example.org ` → `ada@example.org`; `null` for anything that is not an address. */
+export function normalizeEmail(email: string): string | null {
+  const e = email.trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  return at > 0 && at < e.length - 1 ? e : null;
+}
+
+/** The cache scope: whose avatars, with or without contact photos. */
+export function avatarScope(userId: string, contactPhotos: boolean): string {
+  return `${userId}:${contactPhotos ? "p" : "-"}`;
+}
+
+const keyOf = (scope: string, email: string) => `${scope}\n${email}`;
+
+export interface AvatarCacheOptions {
+  store?: KvStore<AvatarEntry>;
+  now?: () => number;
+  /** How long requests are gathered before one is sent (ms). */
+  batchDelayMs?: number;
+}
+
+export class AvatarCache {
+  private mem = new Map<string, AvatarEntry>();
+  /** Keys queued or in flight. */
+  private pending = new Set<string>();
+  private queue = new Map<string, Set<string>>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private listeners = new Set<() => void>();
+  private pruned = false;
+  private readonly store: KvStore<AvatarEntry>;
+  private readonly now: () => number;
+  private readonly batchDelayMs: number;
+  /** Bumped on every change (for `useSyncExternalStore`). */
+  version = 0;
+
+  constructor(
+    private readonly fetchAvatars: FetchAvatars,
+    opts: AvatarCacheOptions = {},
+  ) {
+    this.store = opts.store ?? defaultStore<AvatarEntry>("avatars");
+    this.now = opts.now ?? (() => Date.now());
+    this.batchDelayMs = opts.batchDelayMs ?? 10;
+  }
+
+  subscribe = (l: () => void): (() => void) => {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  };
+
+  getVersion = (): number => this.version;
+
+  private emit() {
+    this.version++;
+    for (const l of [...this.listeners]) l();
+  }
+
+  private fresh(key: string): AvatarEntry | undefined {
+    const e = this.mem.get(key);
+    if (e && e.until > this.now()) return e;
+    if (e) this.mem.delete(key);
+    return undefined;
+  }
+
+  /** The known answer for an address: an avatar, `null` (draw initials) or `undefined` (not known yet). */
+  peek(scope: string, email: string): Avatar | null | undefined {
+    const e = normalizeEmail(email);
+    if (!e) return null;
+    return this.fresh(keyOf(scope, e))?.v;
+  }
+
+  /** Asks for the addresses that are neither known nor already asked for. */
+  request(scope: string, emails: readonly string[]): void {
+    let added = false;
+    for (const raw of emails) {
+      const e = normalizeEmail(raw);
+      if (!e) continue;
+      const key = keyOf(scope, e);
+      if (this.pending.has(key) || this.fresh(key)) continue;
+      this.pending.add(key);
+      const q = this.queue.get(scope) ?? new Set<string>();
+      this.queue.set(scope, q);
+      q.add(e);
+      added = true;
+    }
+    if (added && !this.timer) this.timer = setTimeout(() => void this.flush(), this.batchDelayMs);
+  }
+
+  private set(scope: string, email: string, entry: AvatarEntry, persist: boolean) {
+    const key = keyOf(scope, email);
+    this.mem.set(key, entry);
+    this.pending.delete(key);
+    if (persist) void this.store.put(key, entry).catch(() => undefined);
+  }
+
+  /** Sends everything queued: IndexedDB first, then the worker in batches of ≤ 50. */
+  async flush(): Promise<void> {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const work = [...this.queue.entries()];
+    this.queue.clear();
+    if (!this.pruned) {
+      this.pruned = true;
+      void this.prune();
+    }
+    await Promise.all(
+      work.map(async ([scope, set]) => {
+        const emails = [...set];
+        const now = this.now();
+        const stored = await Promise.all(
+          emails.map((e) => this.store.get(keyOf(scope, e)).catch(() => undefined)),
+        );
+        const missing: string[] = [];
+        emails.forEach((e, i) => {
+          const s = stored[i];
+          if (s && s.until > now) this.set(scope, e, s, false);
+          else missing.push(e);
+        });
+        if (missing.length < emails.length) this.emit();
+        for (let i = 0; i < missing.length; i += AVATAR_BATCH) {
+          const batch = missing.slice(i, i + AVATAR_BATCH);
+          try {
+            const got = await this.fetchAvatars(batch);
+            const at = this.now();
+            for (const e of batch) {
+              const v = got[e] ?? null;
+              this.set(scope, e, { v, until: at + (v ? FOUND_TTL_MS : NONE_TTL_MS) }, true);
+            }
+          } catch {
+            // Offline, rate limited, worker down: initials for now, ask again in a few minutes.
+            const at = this.now();
+            for (const e of batch) this.set(scope, e, { v: null, until: at + ERROR_TTL_MS }, false);
+          }
+          this.emit();
+        }
+      }),
+    );
+  }
+
+  /** Drops expired entries from IndexedDB (once per session). */
+  private async prune(): Promise<void> {
+    try {
+      const now = this.now();
+      for (const [k, e] of await this.store.entries()) if (!(e.until > now)) await this.store.delete(k);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /** Forgets every cached photo (contact photos turned off). Logos stay. */
+  async forgetPhotos(): Promise<void> {
+    for (const [k, e] of this.mem) if (e.v?.kind === "photo") this.mem.delete(k);
+    try {
+      for (const [k, e] of await this.store.entries()) if (e.v?.kind === "photo") await this.store.delete(k);
+    } catch {
+      /* best effort */
+    }
+    this.emit();
+  }
+
+  /** Forgets everything (a new grant: addresses without a photo may have one now). */
+  async clear(): Promise<void> {
+    this.mem.clear();
+    await this.store.clear().catch(() => undefined);
+    this.emit();
+  }
+}
+
+const caches = new WeakMap<object, AvatarCache>();
+
+/** One cache per worker client (per backend). */
+export function avatarCacheFor(worker: { avatars: FetchAvatars }, opts?: AvatarCacheOptions): AvatarCache {
+  let c = caches.get(worker);
+  if (!c) {
+    c = new AvatarCache((emails, signal) => worker.avatars(emails, signal), opts);
+    caches.set(worker, c);
+  }
+  return c;
+}

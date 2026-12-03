@@ -41,6 +41,7 @@ function GlobalKeys() {
     undo: () => {
       undoLast();
     },
+    "go.home": () => router.navigate("/home"),
     "go.inbox": () => go("go.inbox"),
     "go.starred": () => go("go.starred"),
     "go.sent": () => go("go.sent"),
@@ -144,6 +145,7 @@ function ShellStack() {
   const t = useTheme();
   return (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.colors.background } }}>
+      <Stack.Screen name="home" />
       <Stack.Screen name="inbox" />
       <Stack.Screen name="thread/[threadId]" />
       <Stack.Screen name="search" options={{ animation: "fade" }} />

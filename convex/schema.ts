@@ -8,6 +8,7 @@ import {
   vAiProviderKind,
   vAppError,
   vEntitlement,
+  vGrantedScope,
   vLabelKey,
   vOpPayload,
   vOpState,
@@ -94,6 +95,7 @@ export default defineSchema({
         sentAutoSaved: v.boolean(),
       }),
     ),
+    grantedScopes: v.optional(v.array(vGrantedScope)), // extra OAuth scopes beyond mail (contact photos, D-140)
     createdAt: v.number(),
     lastSyncAt: v.optional(v.number()),
   })

@@ -3,6 +3,7 @@ import "@akatsuki/tokens/fonts.css";
 import "@akatsuki/ui/styles.css";
 import "./styles/app.css";
 import "./styles/features.css";
+import "./styles/home.css";
 import { color } from "@akatsuki/tokens";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

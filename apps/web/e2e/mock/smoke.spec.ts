@@ -1,5 +1,6 @@
 // Smoke tests of the production bundle (mock backend) under the production CSP.
 import { expect, type Page, test } from "@playwright/test";
+import { walkIntro } from "../onboarding";
 
 const CODE = "123456";
 
@@ -14,9 +15,13 @@ async function signIn(page: Page) {
 
 async function onboardWithGmail(page: Page) {
   await signIn(page);
+  await walkIntro(page);
   await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
   await page.getByRole("button", { name: /Gmail/ }).click();
-  await expect(page).toHaveURL(/\/inbox$/);
+  await expect(page).toHaveURL(/\/onboarding\/ready$/);
+  await page.getByRole("button", { name: /Open Akatsuki/ }).click();
+  await expect(page).toHaveURL(/\/home$/);
+  await page.goto("/inbox");
   await expect(page.getByRole("listbox", { name: "Inbox conversations" })).toBeVisible();
 }
 

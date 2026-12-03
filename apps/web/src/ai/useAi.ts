@@ -20,7 +20,8 @@ export type AiFeatureId =
   | "extract_actions"
   | "triage"
   | "nl_search"
-  | "voice_profile";
+  | "voice_profile"
+  | "brief";
 
 /** Settings in the packages/ai shape (no Convex system fields). */
 export interface AiSettingsLike {

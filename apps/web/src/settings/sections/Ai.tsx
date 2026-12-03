@@ -85,6 +85,7 @@ const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
   { id: "extract_actions", label: "Extract actions" },
   { id: "nl_search", label: "Search with AI" },
   { id: "triage", label: "Auto-triage" },
+  { id: "brief", label: "Home brief" },
   { id: "voice_profile", label: "Writing style" },
   { id: "dictation", label: "Dictation" },
 ];

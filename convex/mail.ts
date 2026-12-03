@@ -1,4 +1,6 @@
 // mail.* (ARCHITECTURE §4.2, §5.2, §10): lists, thread view, actions, undo, snooze, reminders.
+
+import { buildHome, type HomeContext } from "@akatsuki/mail-model";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -182,6 +184,76 @@ export const unreadCounts = entitledQuery({
       out[key] = rows.length; // capped at 100; the UI shows "99+"
     }
     return out;
+  },
+});
+
+/** Inbox threads Home looks at (newest first by sortAt). Older ones are past HOME_WINDOW_MS in practice. */
+export const HOME_SCAN = 400;
+
+/**
+ * Home (D-140): the inbox conversations that need the user, with their section and reason, plus today's other
+ * unread mail counted by triage category. The decision is `buildHome` from `@akatsuki/mail-model` (the desktop
+ * runs the Rust twin on its mirror). `dayStart` is the start of the user's local day, from the client, so the
+ * result is deterministic and cached.
+ */
+export const home = entitledQuery({
+  args: { dayStart: v.number(), accountId: v.optional(v.id("mailAccounts")) },
+  returns: v.object({
+    items: v.array(
+      v.object({
+        thread: vThreadRow,
+        section: v.union(v.literal("reply"), v.literal("important"), v.literal("today")),
+        reason: v.union(
+          v.literal("asked"),
+          v.literal("unanswered"),
+          v.literal("vip"),
+          v.literal("important"),
+          v.literal("provider_important"),
+          v.literal("returned"),
+        ),
+      }),
+    ),
+    rest: v.record(v.string(), v.number()),
+  }),
+  handler: async (ctx, { dayStart, accountId }) => {
+    if (!Number.isFinite(dayStart)) throw appError("invalid_argument", "dayStart must be a time.");
+    if (accountId) await getOwned(ctx, accountId, ctx.userId);
+    const uid = ctx.userId;
+    const rows = await (accountId
+      ? ctx.db
+          .query("threadLabels")
+          .withIndex("by_account_label_sort", (q) => q.eq("accountId", accountId).eq("labelKey", "sys:inbox"))
+      : ctx.db
+          .query("threadLabels")
+          .withIndex("by_user_label_sort", (q) => q.eq("userId", uid).eq("labelKey", "sys:inbox"))
+    )
+      .order("desc")
+      .take(HOME_SCAN);
+    const threads = (await Promise.all(rows.map((r) => ctx.db.get(r.threadId)))).filter(
+      (t): t is Doc<"threads"> => t !== null && !t.deletedPending,
+    );
+    const accounts = await ctx.db
+      .query("mailAccounts")
+      .withIndex("by_user", (q) => q.eq("userId", uid))
+      .collect();
+    const identities = await ctx.db
+      .query("identities")
+      .withIndex("by_user", (q) => q.eq("userId", uid))
+      .collect();
+    const prefs = await ctx.db
+      .query("senderPrefs")
+      .withIndex("by_user_sender", (q) => q.eq("userId", uid))
+      .collect();
+    const home: HomeContext = {
+      dayStart,
+      myEmails: new Set([...accounts, ...identities].map((a) => a.email.toLowerCase())),
+      vips: new Set(prefs.filter((p) => p.vip).map((p) => p.sender)),
+    };
+    const view = buildHome(threads.map(toThreadRow), home);
+    return {
+      items: view.items.map(({ thread, section, reason }) => ({ thread, section, reason })),
+      rest: view.rest,
+    };
   },
 });
 

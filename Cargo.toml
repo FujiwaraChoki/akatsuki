@@ -103,6 +103,12 @@ roxmltree = "=0.20.0"
 # Test-only: self-signed certificates for the in-process fake IMAP/SMTP servers.
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 
+# Sender avatars in the worker (D-140): decode, shrink and re-encode logos and contact photos to PNG, and
+# rasterize BIMI SVG logos (no text, no external or embedded images: nothing is loaded while rendering).
+# Both are already in Cargo.lock through GPUI.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
+resvg = { version = "=0.45.1", default-features = false }
+
 # Search and time.
 jiff = { version = "=0.2.38", features = ["tzdb-bundle-always"] }
 

@@ -287,6 +287,7 @@ fn egress_what(feature: AiRouteFeature) -> &'static str {
             AiFeature::Triage => "the headers and snippets of new mail",
             AiFeature::NlSearch => "your search and your label and split names",
             AiFeature::VoiceProfile => "samples of your sent mail",
+            AiFeature::Brief => "the headers and snippets of the mail on Home",
             AiFeature::Dictation => "your recording",
         },
     }

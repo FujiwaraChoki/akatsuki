@@ -293,7 +293,7 @@ export const vAiProviderKind = v.union(
 export const vAiFeature = v.union(
   v.literal("summarize"), v.literal("instant_reply"), v.literal("compose"), v.literal("rewrite"),
   v.literal("extract_actions"), v.literal("triage"), v.literal("nl_search"), v.literal("voice_profile"),
-  v.literal("dictation"),
+  v.literal("brief"), v.literal("dictation"),
 );
 export type ThreadAction = Infer<typeof vThreadAction>;
 export type OpPayload = Infer<typeof vOpPayload>;
@@ -306,7 +306,7 @@ export type Rule = Infer<typeof vRule>;
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
-  vAddr, vAppError, vEntitlement, vAiFeature, vAiProviderKind, vLabelKey, vOpPayload, vOpState,
+  vAddr, vAppError, vEntitlement, vAiFeature, vAiProviderKind, vGrantedScope, vLabelKey, vOpPayload, vOpState,
   vPrefs, vProvider, vRule, vThreadAction, vTriage,
 } from "./lib/validators";
 
@@ -364,6 +364,7 @@ export default defineSchema({
       smtpHost: v.string(), smtpPort: v.number(), smtpTls: v.union(v.literal("implicit"), v.literal("starttls")),
       capabilities: v.array(v.string()), sentAutoSaved: v.boolean(),
     })),
+    grantedScopes: v.optional(v.array(vGrantedScope)),       // extra OAuth scopes beyond mail (contact photos, D-140)
     createdAt: v.number(),
     lastSyncAt: v.optional(v.number()),
   }).index("by_user", ["userId", "sortOrder"])
@@ -1992,6 +1993,7 @@ The parser resolves dates with an explicit `{ nowAt, timezone }`, because Convex
 | `triage` | fast | `{ items: TriageInput-as-text (≤ 25) }` (headers and snippet only) | `{ items: { key: string, category: TriageCategory, needsReply: boolean }[] }` | object | **Convex** `threads.triage` (enum and boolean only) |
 | `nl_search` | fast | `{ query, today, timezone, labels: string, splits: string }` | `{ query: string, explanation: string }` | object | none |
 | `voice_profile` | default | `{ samples }` (≤ 10 of the user's own sent bodies, desktop or web only) | `{ profile: string }` (≤ 2,048 chars; style only; quoting is forbidden) | object | device; Convex `aiSettings.voiceProfile` only with `consent.syncVoiceProfile` |
+| `brief` (Home, D-140) | default | `{ items: TriageInput-as-text (≤ 25, the Home items in screen order), reasons: "key: reason, age" lines, userName, today }` (headers and snippet only) | `{ brief: { text: string, key: string \| null }[], items: { key: string, what: string }[] }` | object, streamed partials | device cache (for the day) |
 | `dictation` | transcription | audio | `{ text }` | — | none |
 
 The prompt pack has no heavy-tier feature in v1. A feature moves to `heavy` only with an eval that shows a gain, and the move is a one-line change in `routing.json`.
@@ -2017,7 +2019,7 @@ A device without the key shows "Key not set on this device", and `keyOnDevices` 
 |---|---|
 | `device` | `ollama` without a `baseUrl` (its default is `127.0.0.1`), or `ollama` / `openai_compatible` with a loopback `baseUrl` (`localhost`, 127.0.0.0/8, `::1`). UI text: "Stays on this device" |
 | `network` | `ollama` / `openai_compatible` with an RFC 1918 or `.local` `baseUrl`. UI text: "Stays on your local network (<host>)" |
-| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
+| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "the headers and snippets of the mail on Home" (brief), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
 | `akatsuki` | The managed provider, every feature except dictation. UI text: "Sent to Akatsuki for processing, not stored" |
 | `akatsuki_openai` | Managed dictation (12.7 rule 4, D-128). UI text: "Sent to OpenAI through Akatsuki; may be kept up to 30 days for abuse monitoring" |
 
@@ -2034,7 +2036,7 @@ A device without the key shows "Key not set on this device", and `keyOnDevices` 
   "version": 1,
   "features": {
     "summarize": "default", "instant_reply": "default", "compose": "default", "rewrite": "default",
-    "extract_actions": "default", "voice_profile": "default",
+    "extract_actions": "default", "voice_profile": "default", "brief": "default",
     "triage": "fast", "nl_search": "fast", "dictation": "transcription"
   },
   "tiers": {

@@ -104,6 +104,7 @@ export default function SettingsApp({ section }: { section?: string }) {
   };
   const handlers: Record<string, () => void> = {
     "palette.open": () => setPalette(true),
+    "go.home": () => navigate("/home"),
     "go.inbox": () => navigate("/inbox"),
     "go.starred": () => navigate("/starred"),
     "go.sent": () => navigate("/sent"),

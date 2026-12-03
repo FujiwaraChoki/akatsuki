@@ -10,7 +10,7 @@ use gpui::{Animation, AnimationExt, AnyElement, Context, Focusable, FontWeight, 
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, SHORTCUTS, ids as sc};
 
-use super::widgets::{Kind, field_frame, icon, kbd, keys, label, pill, raised};
+use super::widgets::{Kind, crumb, field_frame, icon, kbd, keys, label, pill, raised};
 use super::workspace::{Overlay, PickerKind, Workspace};
 use crate::keys::{self, caps};
 use crate::theme::{fonts, styles};
@@ -479,6 +479,8 @@ impl Workspace {
                     )
                     .child(tools)
                     .child(div().flex_1())
+                    // The body is markdown (D-141): a quiet note, no toolbar.
+                    .child(crumb(&t, "Markdown"))
                     .child(
                         div()
                             .id("attach")
@@ -648,6 +650,7 @@ impl Workspace {
         let mut out = Vec::new();
         if self.signed_in()
             && !self.three_panes(window)
+            && self.inline_reply_thread().is_none()
             && let Some(c) = self.render_compose_popout(window, cx)
         {
             out.push(c);

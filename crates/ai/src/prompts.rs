@@ -36,7 +36,7 @@ mod embedded {
 
 /// The features with a prompt (`FEATURE_IDS` in `packages/prompts`): every `vAiFeature` except
 /// `dictation`, which is transcription.
-pub const PROMPT_FEATURES: [AiFeature; 8] = [
+pub const PROMPT_FEATURES: [AiFeature; 9] = [
     AiFeature::Summarize,
     AiFeature::InstantReply,
     AiFeature::Compose,
@@ -45,6 +45,7 @@ pub const PROMPT_FEATURES: [AiFeature; 8] = [
     AiFeature::Triage,
     AiFeature::NlSearch,
     AiFeature::VoiceProfile,
+    AiFeature::Brief,
 ];
 
 /// Keys that would set sampling parameters; the pack never carries them (D-042: the 5.5 Claude
