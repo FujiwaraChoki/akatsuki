@@ -1,6 +1,6 @@
 # @akatsuki/vault
 
-The cryptography of the memory vault (`docs/ARCHITECTURE.md` §12.8, D-142): what Akatsuki remembers about a
+The cryptography of the memory vault (`docs/ARCHITECTURE.md` §12.8, D-145): what Akatsuki remembers about a
 user syncs between their devices through Convex as ciphertext, and this package is everything that touches
 keys. Pure TypeScript on the audited @noble libraries; shared by web and mobile.
 

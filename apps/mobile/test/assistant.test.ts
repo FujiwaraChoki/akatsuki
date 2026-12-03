@@ -3,11 +3,11 @@
 // `learn` reads, consent version 2 and the device key's layout in SecureStore.
 import {
   type AiConsent,
-  type Brief,
   type BriefState,
   EMPTY_MEMORY,
   type Memory,
   renderContext,
+  type ThreadBrief,
 } from "@akatsuki/ai";
 import { describe, expect, it } from "vitest";
 import {
@@ -41,7 +41,7 @@ import {
 const self = new Set(["sam@example.org", "s@example.org"]);
 const v2: AiConsent = { grantedAt: 1, version: 2, autoTriage: false, syncVoiceProfile: false };
 const v1: AiConsent = { ...v2, version: 1 };
-const brief: Brief = {
+const brief: ThreadBrief = {
   tldr: "Mia needs the head count by Friday.",
   points: ["Budget is CHF 4,000."],
   asks: ["Confirm the head count"],
@@ -156,7 +156,7 @@ describe("how a conversation gets its brief", () => {
 });
 
 describe("what the brief shows", () => {
-  const empty: Brief = { tldr: "", points: [], asks: [], deadlines: [], replies: [] };
+  const empty: ThreadBrief = { tldr: "", points: [], asks: [], deadlines: [], replies: [] };
 
   it("nothing while idle", () => {
     expect(briefPanel({ status: "idle" })).toMatchObject({ visible: false, replies: [], error: null });

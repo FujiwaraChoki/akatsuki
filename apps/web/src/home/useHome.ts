@@ -1,0 +1,129 @@
+// Home's data for MailApp (D-140): `mail.home`, kept stable for the session (items stay until handled), the
+// "Handled" fold with undo, and the day boundary, which moves at local midnight.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useBackend } from "../backend/context.tsx";
+import type { AccountId, HomeResult, ThreadId, ThreadRow } from "../backend/types.ts";
+import { useComposer } from "../compose/store.ts";
+import { dayStartOf, type HomeItemView, mergeHome } from "./model.ts";
+
+export interface HandledBatch {
+  ids: ThreadId[];
+  /** "Archived", "Snoozed", "Replied"… */
+  verb: string;
+  /** Names for the line ("Mia, Kofi"). */
+  names: string[];
+}
+
+const NO_ITEMS: HomeResult["items"] = [];
+const NO_REST: HomeResult["rest"] = {};
+
+/** The start of today in `tz`, re-read every minute so Home rolls over at midnight. */
+export function useDayStart(tz: string): number {
+  const [day, setDay] = useState(() => dayStartOf(Date.now(), tz));
+  useEffect(() => {
+    setDay(dayStartOf(Date.now(), tz));
+    const t = setInterval(() => setDay(dayStartOf(Date.now(), tz)), 60_000);
+    return () => clearInterval(t);
+  }, [tz]);
+  return day;
+}
+
+export interface HomeState {
+  items: HomeItemView[];
+  rest: Record<string, number>;
+  loading: boolean;
+  handled: HandledBatch[];
+  markHandled(rows: readonly ThreadRow[], verb: string): void;
+  /** Brings handled conversations back (after the mail undo reverted their action). */
+  unhandle(ids: readonly string[]): void;
+}
+
+export function useHomeState(opts: {
+  dayStart: number;
+  accountId?: AccountId;
+  myEmails: ReadonlySet<string>;
+}): HomeState {
+  const backend = useBackend();
+  const { dayStart, accountId, myEmails } = opts;
+  const args = useMemo(() => ({ dayStart, ...(accountId && { accountId }) }), [dayStart, accountId]);
+  const res = backend.useHome(args);
+  const serverItems = res?.items ?? NO_ITEMS;
+
+  // Everything shown this session (per day and account), with the freshest row we have.
+  const scope = `${dayStart}:${accountId ?? ""}`;
+  const seen = useRef({ scope, items: new Map<string, HomeItemView>() });
+  if (seen.current.scope !== scope) seen.current = { scope, items: new Map() };
+  for (const i of serverItems) seen.current.items.set(i.thread._id, i);
+  // `seen` only grows when serverItems changes.
+  const seenIds = useMemo(
+    () =>
+      [...seen.current.items.keys()].filter(
+        (id) => !serverItems.some((i) => i.thread._id === id),
+      ) as ThreadId[],
+    [serverItems],
+  );
+  const fresh = backend.useThreadRows(seenIds);
+  if (fresh)
+    for (const row of fresh) {
+      const cur = seen.current.items.get(row._id);
+      if (cur) seen.current.items.set(row._id, { ...cur, thread: row });
+    }
+  // Gone entirely (deleted, moved to another account): drop it.
+  if (fresh) for (const id of seenIds) if (!fresh.some((r) => r._id === id)) seen.current.items.delete(id);
+
+  const [handled, setHandled] = useState<HandledBatch[]>([]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new day or mailbox starts a new fold
+  useEffect(() => setHandled([]), [scope]);
+  const handledIds = useMemo(() => new Set(handled.flatMap((b) => b.ids as string[])), [handled]);
+
+  // The fresh rows' content, so a new array with the same rows does not rebuild Home.
+  const freshKey = (fresh ?? [])
+    .map(
+      (r) =>
+        `${r._id}:${r.lastMessageAt}:${r.lastFrom?.email ?? ""}:${r.snoozedUntil ?? ""}:${r.labelKeys.join(",")}`,
+    )
+    .join("|");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: freshKey stands for the seen rows
+  const items = useMemo(
+    () => mergeHome(serverItems, seen.current.items, handledIds, myEmails),
+    [serverItems, freshKey, handledIds, myEmails],
+  );
+
+  const markHandled = useCallback((rows: readonly ThreadRow[], verb: string) => {
+    if (rows.length === 0) return;
+    setHandled((h) => [
+      ...h,
+      {
+        ids: rows.map((r) => r._id),
+        verb,
+        names: rows.map((r) => r.lastFrom?.name?.split(/\s+/)[0] || r.lastFrom?.email || "(no sender)"),
+      },
+    ]);
+  }, []);
+  const unhandle = useCallback(
+    (ids: readonly string[]) => setHandled((h) => h.filter((b) => !b.ids.some((id) => ids.includes(id)))),
+    [],
+  );
+
+  // A reply sent from Home (inline or not) handles its item; undoing the send brings it back.
+  const { sends, draft } = useComposer();
+  const sentRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const s of sends) {
+      const tid = s.draft.threadId;
+      if (!tid || sentRef.current.has(s.clientSendId)) continue;
+      sentRef.current.add(s.clientSendId);
+      const item = items.find((i) => i.thread._id === tid);
+      if (item) markHandled([item.thread], s.kind === "later" ? "Scheduled" : "Replied");
+    }
+  }, [sends, items, markHandled]);
+  useEffect(() => {
+    const tid = draft?.threadId;
+    if (!tid) return;
+    const sent = (b: HandledBatch) =>
+      (b.verb === "Replied" || b.verb === "Scheduled") && b.ids.includes(tid as ThreadId);
+    setHandled((h) => (h.some(sent) ? h.filter((b) => !sent(b)) : h));
+  }, [draft?.threadId]);
+
+  return { items, rest: res?.rest ?? NO_REST, loading: res === undefined, handled, markHandled, unhandle };
+}

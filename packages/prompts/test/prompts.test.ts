@@ -42,6 +42,7 @@ describe("prompt pack files", () => {
       triage: "fast",
       nl_search: "fast",
       voice_profile: "default",
+      brief: "default",
       thread_brief: "fast",
       write: "default",
       learn: "default",

@@ -640,7 +640,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn user_name(&self) -> String {
+    pub(crate) fn user_name(&self) -> String {
         self.me
             .as_ref()
             .and_then(|m| m.name.clone())

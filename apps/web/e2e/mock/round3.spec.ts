@@ -2,6 +2,7 @@
 // palette, the search field follows the list on screen, labels can be created from the picker and renamed or
 // deleted in Settings, and phone toasts stay clear of the top controls.
 import { expect, type Page, test } from "@playwright/test";
+import { connectGmailToInbox } from "../onboarding.ts";
 
 const CODE = "123456";
 
@@ -11,7 +12,7 @@ async function onboard(page: Page) {
   await page.getByRole("button", { name: "Email me a code" }).click();
   await page.getByLabel("Code").fill(CODE);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.getByRole("button", { name: /Gmail/ }).click();
+  await connectGmailToInbox(page);
   await expect(page.getByRole("listbox", { name: "Inbox conversations" })).toBeVisible();
 }
 

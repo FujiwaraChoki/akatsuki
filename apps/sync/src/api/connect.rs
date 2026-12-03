@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 
 use akatsuki_core::convex::values::ConvexBytes;
 use akatsuki_core::convex::worker::{CreateAccountArgs, IdentityIn, SecretIn};
-use akatsuki_core::convex::{ImapSettings, Provider, SecretKind};
+use akatsuki_core::convex::{GrantedScope, ImapSettings, Provider, SecretKind};
 use akatsuki_core::time::now_ms;
 use akatsuki_core::wire::ErrorCode;
 use akatsuki_core::wire::worker::{
-    ConnectComplete, ConnectCompleteResponse, ConnectStart, ConnectStartResponse, ImapConnect, ImapConnectResponse,
-    ImapDiscoverQuery, ImapDiscovery, ImapDiscoverySource, OAuthCallbackQuery,
+    ConnectComplete, ConnectCompleteResponse, ConnectStart, ConnectStartResponse, ExtraScopeRequest, ImapConnect,
+    ImapConnectResponse, ImapDiscoverQuery, ImapDiscovery, ImapDiscoverySource, OAuthCallbackQuery,
 };
 use akatsuki_providers::imap::autoconfig::{self, AutoconfigSources, DiscoverySource};
 use akatsuki_providers::{ImapCaps, ProviderCaps};
@@ -32,8 +32,9 @@ use axum::{Extension, Json};
 use super::{Services, convex_api_error, services};
 use crate::http::{ApiError, ApiJson, AppState, CurrentUser, return_to_allowed};
 use crate::oauth::{
-    ImapEndpoints, ImapSecret, OAuthError, OAuthKind, OAuthSecret, OAuthState, STATE_TTL_MS, google_profile,
-    graph_profile, open_state, pkce_pair, seal_state,
+    ImapEndpoints, ImapSecret, OAuthError, OAuthKind, OAuthSecret, OAuthState, STATE_TTL_MS, contact_photo_scopes,
+    extra_scope_name, google_profile, granted_extras, graph_profile, graph_work_account, open_state, pkce_pair,
+    scope_string, seal_state,
 };
 
 fn kind(provider: &str) -> Result<OAuthKind, ApiError> {
@@ -125,9 +126,33 @@ pub async fn start(
     let key = state.config.state_key.as_ref().ok_or_else(|| {
         ApiError::with_message(ErrorCode::ProviderUnavailable, "Connecting is not configured on this server.")
     })?;
-    match &body.account_id {
+    let ctx = match &body.account_id {
         Some(a) => svc.entitled_with_account(&user.user_id, a).await?,
         None => svc.entitled(&user.user_id).await?,
+    };
+    // Incremental consent (D-140): extra permission only for an account that already exists, so a first
+    // sign-in stays mail-only. A plain reauth asks again for what the account had granted before.
+    let wants_photos = body.extra_scopes.as_deref().is_some_and(|x| x.contains(&ExtraScopeRequest::ContactPhotos));
+    let extra = match &body.account_id {
+        None if wants_photos => {
+            return Err(ApiError::with_message(
+                ErrorCode::InvalidArgument,
+                "Contact photos can be turned on for a connected mailbox only.",
+            ));
+        }
+        None => Vec::new(),
+        Some(a) => {
+            let work = kind == OAuthKind::Microsoft
+                && svc.registry.get(a).is_some_and(|h| graph_work_account(&h.snapshot().provider_account_id));
+            let mut extra: Vec<GrantedScope> = if wants_photos { contact_photo_scopes(kind, work) } else { Vec::new() };
+            for s in ctx.scopes_of(a) {
+                if extra_scope_name(kind, *s).is_some() && !extra.contains(s) {
+                    extra.push(*s);
+                }
+            }
+            extra.sort();
+            extra
+        }
     };
     svc.limits.connect(&user.user_id)?;
     let (verifier, challenge) = pkce_pair().map_err(|_| ApiError::new(ErrorCode::Internal))?;
@@ -145,11 +170,13 @@ pub async fn start(
             nonce,
             return_to: body.return_to.clone(),
             account_id: body.account_id.clone(),
+            extra: extra.clone(),
             exp: now_ms() + STATE_TTL_MS,
         },
     )
     .map_err(|_| ApiError::new(ErrorCode::Internal))?;
-    let authorize_url = client.authorize_url(&sealed, &challenge, body.login_hint.as_deref());
+    let authorize_url =
+        client.authorize_url_with(&sealed, &challenge, body.login_hint.as_deref(), &extra, body.account_id.is_some());
     Ok(Json(ConnectStartResponse { authorize_url }).into_response())
 }
 
@@ -212,7 +239,7 @@ pub async fn callback(
     let Some(client) = svc.oauth.get(&kind) else {
         return Ok(redirect_error(&st.return_to, ErrorCode::ProviderUnavailable));
     };
-    let tokens = match client.exchange_code(&svc.http, code, &flow.pkce_verifier).await {
+    let tokens = match client.exchange_code_with(&svc.http, code, &flow.pkce_verifier, &st.extra).await {
         Ok(t) => t,
         Err(OAuthError::Unavailable) => return Ok(redirect_error(&st.return_to, ErrorCode::ProviderUnavailable)),
         Err(_) => return Ok(redirect_error(&st.return_to, ErrorCode::Unauthenticated)),
@@ -226,7 +253,10 @@ pub async fn callback(
     };
     let Ok(profile) = profile else { return Ok(redirect_error(&st.return_to, ErrorCode::ProviderUnavailable)) };
     let provider = kind.provider();
-    let secret = OAuthSecret { refresh_token, scope: tokens.scope.clone().unwrap_or_default(), obtained_at: now_ms() };
+    // What the provider actually granted: the user may untick a permission on the consent screen (D-140).
+    let scope = tokens.scope.clone().unwrap_or_else(|| scope_string(kind, &st.extra));
+    let granted_scopes = granted_extras(kind, &scope);
+    let secret = OAuthSecret { refresh_token, scope, obtained_at: now_ms() };
     let args = match seal_create(svc, &st.user_id, provider, &profile.provider_account_id, SecretKind::Oauth, &secret) {
         Ok(sealed) => CreateAccountArgs {
             user_id: st.user_id.clone(),
@@ -242,6 +272,7 @@ pub async fn callback(
             identities: profile.identities.clone(),
             secret: sealed,
             reauth_account_id: st.account_id.clone(),
+            granted_scopes: Some(granted_scopes),
         },
         Err(e) => return Ok(redirect_error(&st.return_to, e.0.code)),
     };
@@ -422,6 +453,7 @@ pub async fn imap(
         identities: vec![IdentityIn { email, name: None, reply_to: None, is_default: true }],
         secret: sealed,
         reauth_account_id: None,
+        granted_scopes: None,
     };
     let r = svc.api.create_account(&args).await.map_err(|e| convex_api_error(&e))?;
     svc.forget_user(&user.user_id);

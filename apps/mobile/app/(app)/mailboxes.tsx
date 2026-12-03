@@ -1,4 +1,4 @@
-// Mailbox switcher (sheet): system views, reminders, user labels, settings.
+// Mailbox switcher (sheet): Home first (D-140), system views, reminders, user labels, settings.
 import { formatKeys, getShortcut, keysFor } from "@akatsuki/shortcuts";
 import { router } from "expo-router";
 import { ScrollView, useWindowDimensions } from "react-native";
@@ -46,6 +46,15 @@ export default function Mailboxes() {
       contentContainerStyle={{ paddingBottom: t.space[4] }}
     >
       <Section title="Mailboxes">
+        <Row
+          icon={<Icon name="home" color={t.colors.muted} />}
+          title="Home"
+          right={hint("go.home")}
+          onPress={() => {
+            router.back();
+            router.navigate("/home");
+          }}
+        />
         {MAILBOXES.map((m) => (
           <Row
             key={m.id}

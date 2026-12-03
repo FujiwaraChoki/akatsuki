@@ -10,7 +10,20 @@ export type Addr = { name?: string; email: string };
 export type TlsMode = "implicit" | "starttls";
 
 /** `POST /v1/connect/{google|microsoft}/start` body. `returnTo` must be allow-listed by the worker. */
-export type ConnectStart = { returnTo: string; loginHint?: string; accountId?: Id<"mailAccounts"> };
+export type ConnectStart = {
+  returnTo: string;
+  loginHint?: string;
+  accountId?: Id<"mailAccounts">;
+  /**
+   * Extra permission asked for through incremental consent (D-140). Only with `accountId`: a first sign-in
+   * stays mail-only. `contact_photos`: Google `contacts.other.readonly` + `contacts.readonly`; Microsoft
+   * `Contacts.Read` (+ `User.ReadBasic.All` on work and school accounts).
+   */
+  extraScopes?: ExtraScopeRequest[];
+};
+
+/** What a client may ask for on top of mail access (`ConnectStart.extraScopes`, D-140). */
+export type ExtraScopeRequest = "contact_photos";
 /** `POST /v1/connect/{provider}/start` 200 body. */
 export type ConnectStartResponse = { authorizeUrl: string };
 
@@ -159,6 +172,26 @@ export type SendAccepted = {
 export type SearchQuery = { accountId: Id<"mailAccounts">; q: string; cursor?: string };
 export type SearchResponse = { threadIds: Id<"threads">[]; nextCursor: string | null };
 
+/** Most addresses in one `POST /v1/avatars` (D-140). */
+export const AVATARS_MAX_EMAILS = 50;
+
+/**
+ * `POST /v1/avatars` body (D-140): sender addresses, lowercase, at most {@link AVATARS_MAX_EMAILS}. Duplicates
+ * are answered once.
+ */
+export type AvatarsRequest = { emails: string[] };
+
+/**
+ * One sender's picture. `photo`: the contact's photo from the user's own provider (only with
+ * `prefs.contactPhotos` on and the account's consent); `logo`: the sender domain's BIMI logo or favicon (never
+ * for consumer mail domains). `url` is an absolute, signed, expiring worker URL (`GET /v1/av/{token}`) serving
+ * a PNG of at most 96 × 96 px; it works in `<img src>` without an auth header.
+ */
+export type Avatar = { kind: "photo" | "logo"; url: string };
+
+/** `POST /v1/avatars` 200 body: one entry per requested address; `null` means "draw initials". */
+export type AvatarsResponse = { avatars: Record<string, Avatar | null> };
+
 /** `GET /healthz`. */
 export type Health = { ok: true };
 
@@ -173,4 +206,6 @@ export type WorkerWireTypeName =
   | "DraftPut"
   | "DraftSaved"
   | "SendRequest"
-  | "SendAccepted";
+  | "SendAccepted"
+  | "AvatarsRequest"
+  | "AvatarsResponse";

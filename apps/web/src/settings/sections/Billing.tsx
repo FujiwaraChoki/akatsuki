@@ -189,41 +189,34 @@ export function CheckoutStep() {
         /* ignore */
       }
   }, [me]);
+  // Rendered inside the onboarding shell (dot, steps, horizon and "Sign out" come from there).
   return (
-    <main className="ak-onboarding">
-      <a className="ak-auth__dot" href="https://akatsuki.vc">
-        <span className="ak-visually-hidden">Akatsuki</span>
-      </a>
-      <div className="ak-onboarding__inner">
-        <Heading level={1} variant="display" className="ak-onboarding__title">
-          {waiting ? "Almost there." : "Start your trial."}
-        </Heading>
-        <p className="ak-onboarding__lede">
-          {waiting
-            ? "Stripe is confirming your trial. This page moves on by itself in a few seconds."
-            : `${PRICE_COPY} Your card is needed up front and you can cancel any time before the trial ends.`}
-        </p>
-        <ul className="ak-plan__features">
-          <li>Gmail, Outlook and IMAP in one keyboard-first inbox</li>
-          <li>Split inbox, snooze, reminders, undo send and send later</li>
-          <li>Akatsuki AI included, or bring your own key or local model</li>
-        </ul>
-        <div className="ak-auth__actions">
-          <Button
-            variant="brand"
-            size="lg"
-            loading={busy === "checkout"}
-            disabled={!configured}
-            onClick={() => void go("checkout")}
-          >
-            {waiting ? "Open checkout again" : "Start 14-day free trial"}
-          </Button>
-          <button type="button" className="ak-auth__text" onClick={() => void backend.auth.signOut()}>
-            Sign out
-          </button>
-        </div>
-        {!configured && <p className="ak-onboarding__error">Billing is not configured in this build.</p>}
+    <>
+      <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
+        {waiting ? "Almost there." : "Start your trial."}
+      </Heading>
+      <p className="ak-onboarding__lede">
+        {waiting
+          ? "Stripe is confirming your trial. This page moves on by itself in a few seconds."
+          : `${PRICE_COPY} Your card is needed up front and you can cancel any time before the trial ends.`}
+      </p>
+      <ul className="ak-plan__features ak-onboarding__features">
+        <li>Gmail, Outlook and IMAP in one keyboard-first inbox</li>
+        <li>Split inbox, snooze, reminders, undo send and send later</li>
+        <li>Akatsuki AI included, or bring your own key or local model</li>
+      </ul>
+      <div className="ak-onboarding__actions">
+        <Button
+          variant="brand"
+          size="lg"
+          loading={busy === "checkout"}
+          disabled={!configured}
+          onClick={() => void go("checkout")}
+        >
+          {waiting ? "Open checkout again" : "Start 14-day free trial"}
+        </Button>
       </div>
-    </main>
+      {!configured && <p className="ak-onboarding__error">Billing is not configured in this build.</p>}
+    </>
   );
 }

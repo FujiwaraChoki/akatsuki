@@ -68,6 +68,16 @@ const subscribeRequest = (cb: () => void) => {
 const IDLE: BriefState = { status: "idle" };
 const noSubscribe = () => () => {};
 
+/**
+ * A suggested reply goes into the reply already open on this thread (at the caret, which then has the keyboard);
+ * otherwise it opens a reply with that text. It never sends.
+ */
+function pickSuggestedReply(threadId: ThreadId, body: string) {
+  const open = composer.get().draft;
+  if (open && open.threadId === threadId && open.mode !== "forward") composer.ask("insert", body);
+  else composer.requestReply(threadId, "reply", body);
+}
+
 export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
   const ai = useAi();
   const backend = useBackend();
@@ -137,7 +147,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
       setStamp(s);
       briefStore(mod).ensure(threadId, s, (signal) => {
         const at = latest.current;
-        const vars = mod.briefVars({
+        const vars = mod.threadBriefVars({
           thread,
           replies: plan.replies,
           person: at.mem.person,
@@ -190,7 +200,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
     briefStore(mod).retry(threadId, stamp, (signal) =>
       runRef.current(
         "thread_brief",
-        mod.briefVars({
+        mod.threadBriefVars({
           thread,
           replies,
           person: now.mem.person,
@@ -211,11 +221,12 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
       if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-3]$/.test(e.key)) return;
       const t = e.target as HTMLElement | null;
       if (t?.isContentEditable || (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      // The docked composer is a non-modal dialog: only other dialogs (palette, pickers) own the keys.
+      if (document.querySelector('[role="dialog"]:not(.ak-compose)')) return;
       const body = replies[Number(e.key) - 1]?.body;
       if (!body) return;
       e.preventDefault();
-      composer.requestReply(threadId as ThreadId, "reply", body);
+      pickSuggestedReply(threadId as ThreadId, body);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -322,7 +333,7 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
                 type="button"
                 className="ak-ai__reply"
                 title={x.body}
-                onClick={() => composer.requestReply(threadId as ThreadId, "reply", x.body)}
+                onClick={() => pickSuggestedReply(threadId as ThreadId, x.body)}
               >
                 <span className="ak-ai__reply-label">{x.label}</span>
                 <Kbd keys={String(i + 1)} />

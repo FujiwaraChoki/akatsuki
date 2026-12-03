@@ -2,6 +2,7 @@
 // from a copy of the HTML in a shadow root of the main document, and that host must not let anything inside
 // it paint, whatever the message's CSS says. Checked in a real browser by comparing screenshots.
 import { expect, type Page, test } from "@playwright/test";
+import { connectGmailToInbox } from "../onboarding.ts";
 
 async function openFirstThread(page: Page) {
   await page.goto("/");
@@ -9,7 +10,7 @@ async function openFirstThread(page: Page) {
   await page.getByRole("button", { name: "Email me a code" }).click();
   await page.getByLabel("Code").fill("123456");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.getByRole("button", { name: /Gmail/ }).click();
+  await connectGmailToInbox(page);
   await expect(page).toHaveURL(/\/inbox$/);
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/inbox\/t\/thr\d+$/);

@@ -238,7 +238,8 @@ export default function Compose() {
         selfEmails: mail.selfEmails,
         identityEmail: identity?.email ?? thread.account.email,
       });
-      // A suggested reply (thread AI, D-408) starts the body; the user edits it before sending.
+      // A suggested reply (thread AI, D-408) or the text of Home's inline reply ("Open in composer") starts the
+      // body; the user edits it before sending.
       if (params.body && kind !== "forward")
         s.text = `${params.body.slice(0, 20_000)}${s.text ? `\n\n${s.text}` : ""}`;
       stateRef.current = s;
@@ -897,17 +898,19 @@ export default function Compose() {
               ))}
             </View>
           ) : null}
-          {state.inReplyToMessageId || state.forwardOfMessageId ? (
-            <Txt
-              variant="meta"
-              tone="muted"
-              style={{ paddingHorizontal: t.space[2], paddingBottom: t.space[1] }}
-            >
-              {state.forwardOfMessageId ? "Forwarding" : "Replying to"}{" "}
-              {[...state.to].map(formatAddress).join(", ") || "the conversation"}. Your signature is added
-              when it is sent.
-            </Txt>
-          ) : null}
+          {/* The body is markdown (D-141): one quiet hint on the line that already explains the message. */}
+          <Txt
+            variant="meta"
+            tone="muted"
+            style={{ paddingHorizontal: t.space[2], paddingBottom: t.space[1] }}
+          >
+            {state.inReplyToMessageId || state.forwardOfMessageId
+              ? `${state.forwardOfMessageId ? "Forwarding" : "Replying to"} ${
+                  [...state.to].map(formatAddress).join(", ") || "the conversation"
+                }. Your signature is added when it is sent. `
+              : ""}
+            Markdown supported.
+          </Txt>
         </ScrollView>
         {aiRun ? (
           <View

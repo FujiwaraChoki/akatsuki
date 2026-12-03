@@ -18,6 +18,7 @@ import {
   vAddr,
   vAppError,
   vEntitlement,
+  vGrantedScope,
   vLabelKey,
   vOpPayload,
   vPrefs,
@@ -440,6 +441,14 @@ async function upsertIdentitiesImpl(
   for (const row of existing) if (!seen.has(row.email)) await ctx.db.delete(row._id);
 }
 
+/** Sorted, de-duplicated, and absent rather than empty (D-140). */
+function grantedScopesOf(
+  scopes: Infer<typeof vGrantedScope>[] | undefined,
+): Infer<typeof vGrantedScope>[] | undefined {
+  const out = [...new Set(scopes ?? [])].sort();
+  return out.length > 0 ? out : undefined;
+}
+
 export const createAccount = workerMutation({
   args: {
     userId: v.string(),
@@ -453,6 +462,8 @@ export const createAccount = workerMutation({
     secret: v.object({ kind: vSecretKind, keyId: v.string(), nonce: v.bytes(), ciphertext: v.bytes() }),
     // Set for a reauth (`ConnectStart.accountId`): the grant must be for that same mailbox (D-395).
     reauthAccountId: v.optional(v.id("mailAccounts")),
+    // OAuth only: the extra scopes the provider's token response lists (D-140). Absent for IMAP.
+    grantedScopes: v.optional(v.array(vGrantedScope)),
   },
   returns: v.object({ accountId: v.id("mailAccounts"), reconnected: v.boolean() }),
   handler: async (ctx, args) => {
@@ -488,6 +499,8 @@ export const createAccount = workerMutation({
         displayName: args.displayName ?? existing.displayName,
         imap: args.imap,
         caps: args.caps,
+        // A new grant replaces what the old one allowed (D-140).
+        grantedScopes: grantedScopesOf(args.grantedScopes),
       });
     } else {
       const siblings = await ctx.db
@@ -510,6 +523,7 @@ export const createAccount = workerMutation({
         backfillHorizonAt: now - 365 * DAY,
         caps: args.caps,
         imap: args.imap,
+        grantedScopes: grantedScopesOf(args.grantedScopes),
         createdAt: now,
       });
     }
@@ -1257,8 +1271,14 @@ export const userContext = workerQuery({
   args: { userId: v.string() },
   returns: v.object({
     entitlement: vEntitlement,
-    prefs: v.object({ remoteImages: vPrefs.fields.remoteImages, readReceipts: vPrefs.fields.readReceipts }),
+    prefs: v.object({
+      remoteImages: vPrefs.fields.remoteImages,
+      readReceipts: vPrefs.fields.readReceipts,
+      contactPhotos: v.boolean(), // D-140; false when unset
+    }),
     accountIds: v.array(v.id("mailAccounts")),
+    // Accounts that granted extra scopes (contact photos, D-140); accounts without any are left out.
+    grantedScopes: v.array(v.object({ accountId: v.id("mailAccounts"), scopes: v.array(vGrantedScope) })),
     // IANA zone for search dates (§11.1), so provider search resolves before:/after: like search.threads (D-404).
     timezone: v.string(),
   }),
@@ -1276,8 +1296,12 @@ export const userContext = workerQuery({
       prefs: {
         remoteImages: profile?.prefs.remoteImages ?? "block",
         readReceipts: profile?.prefs.readReceipts ?? { enabled: false },
+        contactPhotos: profile?.prefs.contactPhotos ?? false,
       },
       accountIds: accounts.filter((a) => a.status !== "removing").map((a) => a._id),
+      grantedScopes: accounts
+        .filter((a) => a.status !== "removing" && (a.grantedScopes?.length ?? 0) > 0)
+        .map((a) => ({ accountId: a._id, scopes: a.grantedScopes ?? [] })),
       timezone: profile?.timezone ?? "UTC",
     };
   },

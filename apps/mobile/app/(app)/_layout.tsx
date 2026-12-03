@@ -42,6 +42,7 @@ function GlobalKeys() {
     undo: () => {
       undoLast();
     },
+    "go.home": () => router.navigate("/home"),
     "go.inbox": () => go("go.inbox"),
     "go.starred": () => go("go.starred"),
     "go.sent": () => go("go.sent"),

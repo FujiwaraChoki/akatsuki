@@ -5,6 +5,7 @@
 import {
   applyAction,
   applyContextFor,
+  buildHome,
   diffKeys,
   type Effect,
   inverseAction,
@@ -17,6 +18,7 @@ import {
 import { viewContains } from "@akatsuki/mail-model/optimistic";
 import type {
   AccountId,
+  HomeResult,
   LabelId,
   LabelView,
   ListViewArgs,
@@ -331,6 +333,23 @@ export class MockStore {
       pendingOps: [],
       timers: this.timers.filter((x) => x.threadId === id),
     };
+  }
+
+  /** `mail.home` over the mock threads (D-140), the same `buildHome` Convex runs. */
+  home(dayStart: number, accountId?: string): HomeResult {
+    const threads = this.list({
+      labelKey: SYS.inbox,
+      ...(accountId && { accountId: accountId as AccountId }),
+    });
+    const myEmails = new Set([
+      ...this.accounts.map((a) => a.email.toLowerCase()),
+      ...this.extras.identities.map((i) => i.email.toLowerCase()),
+    ]);
+    const vips = new Set(VIP_SENDERS);
+    for (const [sender, p] of this.senderPrefs)
+      if (p.vip) vips.add(sender.toLowerCase());
+      else vips.delete(sender.toLowerCase());
+    return buildHome(threads, { dayStart, myEmails, vips }) as HomeResult;
   }
 
   unreadCounts(keys: readonly string[], accountId?: string): Record<string, number> {

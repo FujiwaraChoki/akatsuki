@@ -12,7 +12,7 @@ use std::time::Duration;
 use akatsuki_convex_api::WorkerApi;
 use akatsuki_core::convex::values::ConvexBytes;
 use akatsuki_core::convex::worker::PutSecretArgs;
-use akatsuki_core::convex::{ImapSettings, Provider, SecretKind, TlsMode};
+use akatsuki_core::convex::{GrantedScope, ImapSettings, Provider, SecretKind, TlsMode};
 use akatsuki_core::ids::AccountId;
 use akatsuki_core::time::{MINUTE_MS, UnixMs, now_ms};
 use akatsuki_core::wire::ErrorCode;
@@ -35,6 +35,79 @@ const STATE_AAD: &[u8] = b"akatsuki:oauth-state:v1";
 pub const GOOGLE_SCOPES: &str = "openid email https://www.googleapis.com/auth/gmail.modify";
 /// Graph mailbox scopes (§6.7).
 pub const MICROSOFT_SCOPES: &str = "offline_access openid email User.Read Mail.ReadWrite Mail.Send";
+/// Google People API, read-only: people the user has emailed (contact photos, D-140).
+pub const GOOGLE_OTHER_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.other.readonly";
+/// Google People API, read-only: saved contacts (contact photos, D-140).
+pub const GOOGLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
+/// Graph, delegated: personal contacts and their photos (D-140).
+pub const MICROSOFT_CONTACTS_SCOPE: &str = "Contacts.Read";
+/// Graph, delegated: basic profiles and photos of people in the user's organisation (work and school
+/// accounts only, D-140).
+pub const MICROSOFT_DIRECTORY_SCOPE: &str = "User.ReadBasic.All";
+
+/// The provider scope of an extra grant.
+pub fn extra_scope_name(kind: OAuthKind, scope: GrantedScope) -> Option<&'static str> {
+    match (kind, scope) {
+        (OAuthKind::Google, GrantedScope::Contacts) => Some(GOOGLE_CONTACTS_SCOPE),
+        (OAuthKind::Google, GrantedScope::OtherContacts) => Some(GOOGLE_OTHER_CONTACTS_SCOPE),
+        (OAuthKind::Microsoft, GrantedScope::Contacts) => Some(MICROSOFT_CONTACTS_SCOPE),
+        (OAuthKind::Microsoft, GrantedScope::Directory) => Some(MICROSOFT_DIRECTORY_SCOPE),
+        _ => None,
+    }
+}
+
+/// The scopes "Show contact photos" asks for (D-140). `work_account` adds the organisation directory on
+/// Microsoft work and school accounts; personal Microsoft accounts have no directory.
+pub fn contact_photo_scopes(kind: OAuthKind, work_account: bool) -> Vec<GrantedScope> {
+    match kind {
+        OAuthKind::Google => vec![GrantedScope::Contacts, GrantedScope::OtherContacts],
+        OAuthKind::Microsoft if work_account => vec![GrantedScope::Contacts, GrantedScope::Directory],
+        OAuthKind::Microsoft => vec![GrantedScope::Contacts],
+    }
+}
+
+/// Whether a Graph account is a work or school account: their object ids are GUIDs, personal Microsoft
+/// accounts have a 16-hex-digit id.
+pub fn graph_work_account(provider_account_id: &str) -> bool {
+    provider_account_id.len() == 36 && provider_account_id.matches('-').count() == 4
+}
+
+/// The full scope string: mail scopes plus the extra grants.
+pub fn scope_string(kind: OAuthKind, extra: &[GrantedScope]) -> String {
+    let mut out = match kind {
+        OAuthKind::Google => GOOGLE_SCOPES,
+        OAuthKind::Microsoft => MICROSOFT_SCOPES,
+    }
+    .to_owned();
+    for name in extra.iter().filter_map(|s| extra_scope_name(kind, *s)) {
+        if !out.split(' ').any(|have| have == name) {
+            out.push(' ');
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+/// The extra grants a token response's `scope` lists (Microsoft may prefix Graph scopes with
+/// `https://graph.microsoft.com/` and differ in case). Sorted, without duplicates.
+pub fn granted_extras(kind: OAuthKind, scope: &str) -> Vec<GrantedScope> {
+    let mut out: Vec<GrantedScope> = Vec::new();
+    for token in scope.split_whitespace() {
+        let token = token.strip_prefix("https://graph.microsoft.com/").unwrap_or(token);
+        for s in [GrantedScope::Contacts, GrantedScope::OtherContacts, GrantedScope::Directory] {
+            let Some(name) = extra_scope_name(kind, s) else { continue };
+            let hit = match kind {
+                OAuthKind::Google => token == name,
+                OAuthKind::Microsoft => token.eq_ignore_ascii_case(name),
+            };
+            if hit && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out.sort();
+    out
+}
 
 /// Which OAuth provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -158,12 +231,28 @@ impl OAuthClient {
         }
     }
 
-    /// The authorization URL for a sealed `state` and PKCE challenge.
+    /// The authorization URL for a sealed `state` and PKCE challenge (mail scopes only).
     pub fn authorize_url(&self, state: &str, challenge: &str, login_hint: Option<&str>) -> String {
-        let (base, scopes) = match self.kind {
-            OAuthKind::Google => (&self.endpoints.google_auth, GOOGLE_SCOPES),
-            OAuthKind::Microsoft => (&self.endpoints.microsoft_auth, MICROSOFT_SCOPES),
+        self.authorize_url_with(state, challenge, login_hint, &[], false)
+    }
+
+    /// [`Self::authorize_url`] asking for `extra` grants too (incremental consent, D-140). `reauth` keeps
+    /// what an existing account already granted on Google (`include_granted_scopes=true`), so a reconnect
+    /// never silently drops contact access; a first sign-in never sets it and stays mail-only.
+    pub fn authorize_url_with(
+        &self,
+        state: &str,
+        challenge: &str,
+        login_hint: Option<&str>,
+        extra: &[GrantedScope],
+        reauth: bool,
+    ) -> String {
+        let base = match self.kind {
+            OAuthKind::Google => &self.endpoints.google_auth,
+            OAuthKind::Microsoft => &self.endpoints.microsoft_auth,
         };
+        let scopes = scope_string(self.kind, extra);
+        let scopes = scopes.as_str();
         let mut url = url::Url::parse(base).unwrap_or_else(|_| unreachable!("endpoint constants are valid URLs"));
         {
             let mut q = url.query_pairs_mut();
@@ -177,6 +266,9 @@ impl OAuthClient {
             match self.kind {
                 OAuthKind::Google => {
                     q.append_pair("access_type", "offline").append_pair("prompt", "consent");
+                    if reauth || !extra.is_empty() {
+                        q.append_pair("include_granted_scopes", "true");
+                    }
                 }
                 OAuthKind::Microsoft => {
                     q.append_pair("response_mode", "query").append_pair("prompt", "select_account");
@@ -189,12 +281,19 @@ impl OAuthClient {
         url.into()
     }
 
-    async fn token_request(&self, http: &reqwest::Client, form: &[(&str, &str)]) -> Result<TokenResponse, OAuthError> {
+    async fn token_request(
+        &self,
+        http: &reqwest::Client,
+        form: &[(&str, &str)],
+        extra: &[GrantedScope],
+    ) -> Result<TokenResponse, OAuthError> {
         let mut full: Vec<(&str, &str)> =
             vec![("client_id", self.client_id.as_str()), ("client_secret", self.client_secret.as_str())];
         full.extend_from_slice(form);
+        // Microsoft issues a token for the scopes named here; Google's refresh token carries its own.
+        let scopes = scope_string(self.kind, extra);
         if self.kind == OAuthKind::Microsoft {
-            full.push(("scope", MICROSOFT_SCOPES));
+            full.push(("scope", scopes.as_str()));
         }
         let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(full.iter()).finish();
         let resp = http
@@ -227,6 +326,17 @@ impl OAuthClient {
         code: &str,
         verifier: &str,
     ) -> Result<TokenResponse, OAuthError> {
+        self.exchange_code_with(http, code, verifier, &[]).await
+    }
+
+    /// [`Self::exchange_code`] for a flow that asked for `extra` grants (D-140).
+    pub async fn exchange_code_with(
+        &self,
+        http: &reqwest::Client,
+        code: &str,
+        verifier: &str,
+        extra: &[GrantedScope],
+    ) -> Result<TokenResponse, OAuthError> {
         self.token_request(
             http,
             &[
@@ -235,13 +345,24 @@ impl OAuthClient {
                 ("code_verifier", verifier),
                 ("redirect_uri", self.redirect_uri.as_str()),
             ],
+            extra,
         )
         .await
     }
 
     /// Refreshes an access token.
     pub async fn refresh(&self, http: &reqwest::Client, refresh_token: &str) -> Result<TokenResponse, OAuthError> {
-        self.token_request(http, &[("grant_type", "refresh_token"), ("refresh_token", refresh_token)]).await
+        self.refresh_with(http, refresh_token, &[]).await
+    }
+
+    /// Refreshes an access token that also covers `extra` grants (Microsoft names them per request).
+    pub async fn refresh_with(
+        &self,
+        http: &reqwest::Client,
+        refresh_token: &str,
+        extra: &[GrantedScope],
+    ) -> Result<TokenResponse, OAuthError> {
+        self.token_request(http, &[("grant_type", "refresh_token"), ("refresh_token", refresh_token)], extra).await
     }
 }
 
@@ -309,6 +430,9 @@ pub struct OAuthState {
     /// Set for a reauth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<AccountId>,
+    /// Extra grants this flow asked for (incremental consent, D-140).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<GrantedScope>,
     /// Expiry (ms).
     pub exp: UnixMs,
 }
@@ -667,7 +791,21 @@ impl TokenSource for OAuthTokenSource {
         {
             return Ok(t.clone());
         }
-        let resp = match self.client.refresh(&self.http, &st.secret.refresh_token).await {
+        // Microsoft names the scopes per token: keep asking for the extra grants the stored secret lists
+        // (contact photos, D-140). If the user withdrew them at Microsoft, that request fails; mail must
+        // not, so it is retried once with the mail scopes alone and the extras are forgotten.
+        let extra = match self.client.kind {
+            OAuthKind::Microsoft => granted_extras(OAuthKind::Microsoft, &st.secret.scope),
+            OAuthKind::Google => Vec::new(),
+        };
+        let mut result = self.client.refresh_with(&self.http, &st.secret.refresh_token, &extra).await;
+        if !extra.is_empty() && matches!(result, Err(OAuthError::InvalidGrant | OAuthError::Rejected)) {
+            result = self.client.refresh(&self.http, &st.secret.refresh_token).await;
+            if result.is_ok() {
+                st.secret.scope = MICROSOFT_SCOPES.to_owned();
+            }
+        }
+        let resp = match result {
             Ok(r) => r,
             Err(OAuthError::InvalidGrant) => return Err(ProviderError::Auth { reauth_required: true }),
             Err(OAuthError::Rejected) => return Err(ProviderError::Auth { reauth_required: true }),
@@ -734,6 +872,7 @@ mod tests {
             nonce: "v".repeat(43),
             return_to: "https://app.akatsuki.vc/settings".into(),
             account_id: None,
+            extra: vec![],
             exp,
         }
     }
@@ -790,6 +929,112 @@ mod tests {
         let m = OAuthClient::new(OAuthKind::Microsoft, "cid".into(), "s".into(), "https://x", Endpoints::default());
         assert!(m.authorize_url("s", "c", None).contains("Mail.Send"));
         assert!(!format!("{m:?}").contains("\"s\""));
+    }
+
+    #[test]
+    fn contact_photo_scopes_are_incremental_and_parsed_back() {
+        // D-140: the exact scopes the owner chose, and nothing broader (no directory.readonly on Google).
+        assert_eq!(
+            contact_photo_scopes(OAuthKind::Google, false),
+            vec![GrantedScope::Contacts, GrantedScope::OtherContacts]
+        );
+        assert_eq!(contact_photo_scopes(OAuthKind::Microsoft, false), vec![GrantedScope::Contacts]);
+        assert_eq!(
+            contact_photo_scopes(OAuthKind::Microsoft, true),
+            vec![GrantedScope::Contacts, GrantedScope::Directory]
+        );
+        assert!(graph_work_account("6c1f0b8e-2f43-4c4c-9a4e-0d2a3b1c5e7f"));
+        assert!(!graph_work_account("a6bc2f05ff3d0e71"));
+        let g = scope_string(OAuthKind::Google, &contact_photo_scopes(OAuthKind::Google, false));
+        assert_eq!(
+            g,
+            format!("{GOOGLE_SCOPES} {GOOGLE_CONTACTS_SCOPE} {GOOGLE_OTHER_CONTACTS_SCOPE}"),
+            "mail first, extras appended once"
+        );
+        assert!(!g.contains("directory"));
+        // Directory makes no sense on Google and is dropped.
+        assert_eq!(scope_string(OAuthKind::Google, &[GrantedScope::Directory]), GOOGLE_SCOPES);
+        assert_eq!(granted_extras(OAuthKind::Google, &g), vec![GrantedScope::Contacts, GrantedScope::OtherContacts]);
+        assert_eq!(granted_extras(OAuthKind::Google, GOOGLE_SCOPES), vec![]);
+        // Microsoft answers with or without the resource prefix, in any case.
+        assert_eq!(
+            granted_extras(
+                OAuthKind::Microsoft,
+                "https://graph.microsoft.com/contacts.read https://graph.microsoft.com/Mail.ReadWrite User.ReadBasic.All openid"
+            ),
+            vec![GrantedScope::Contacts, GrantedScope::Directory]
+        );
+        assert_eq!(granted_extras(OAuthKind::Microsoft, MICROSOFT_SCOPES), vec![]);
+    }
+
+    #[test]
+    fn incremental_authorize_urls_keep_granted_scopes() {
+        let g = OAuthClient::new(OAuthKind::Google, "cid".into(), "s".into(), "https://x", Endpoints::default());
+        let q = |u: String| -> std::collections::HashMap<String, String> {
+            url::Url::parse(&u).unwrap().query_pairs().into_owned().collect()
+        };
+        // First sign-in: mail only, no include_granted_scopes.
+        let first = q(g.authorize_url("s", "c", None));
+        assert_eq!(first["scope"], GOOGLE_SCOPES);
+        assert!(!first.contains_key("include_granted_scopes"));
+        // Incremental consent for contact photos.
+        let inc = q(g.authorize_url_with(
+            "s",
+            "c",
+            Some("ada@example.com"),
+            &contact_photo_scopes(OAuthKind::Google, false),
+            true,
+        ));
+        assert!(inc["scope"].contains(GOOGLE_CONTACTS_SCOPE) && inc["scope"].contains(GOOGLE_OTHER_CONTACTS_SCOPE));
+        assert_eq!(inc["include_granted_scopes"], "true");
+        assert_eq!(inc["prompt"], "consent");
+        // A plain reauth keeps earlier grants without asking for new ones.
+        let re = q(g.authorize_url_with("s", "c", None, &[], true));
+        assert_eq!(re["scope"], GOOGLE_SCOPES);
+        assert_eq!(re["include_granted_scopes"], "true");
+        let m = OAuthClient::new(OAuthKind::Microsoft, "cid".into(), "s".into(), "https://x", Endpoints::default());
+        let ms = q(m.authorize_url_with("s", "c", None, &[GrantedScope::Contacts, GrantedScope::Directory], true));
+        assert_eq!(ms["scope"], format!("{MICROSOFT_SCOPES} Contacts.Read User.ReadBasic.All"));
+        assert!(!ms.contains_key("include_granted_scopes"));
+    }
+
+    #[tokio::test]
+    async fn microsoft_refresh_keeps_extras_and_falls_back_to_mail_when_withdrawn() {
+        let server = MockServer::start().await;
+        // With the contact scope the token endpoint refuses (consent withdrawn at Microsoft) …
+        Mock::given(method("POST"))
+            .and(path("/mstoken"))
+            .and(body_string_contains("Contacts.Read"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // … mail alone still works, so the mailbox keeps syncing.
+        Mock::given(method("POST"))
+            .and(path("/mstoken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "mail-only", "expires_in": 3600, "scope": "Mail.ReadWrite Mail.Send User.Read"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client =
+            Arc::new(OAuthClient::new(OAuthKind::Microsoft, "c".into(), "s".into(), "https://x", endpoints(&server)));
+        let ts = OAuthTokenSource::new(
+            client,
+            reqwest::Client::new(),
+            Arc::new(Convex::new(MockTransport::new())),
+            Arc::new(SecretKeyring::new(vec![("k1".into(), crate::config::Key32([1; 32]))])),
+            SecretSlot { account_id: "a1".into(), worker_id: "w1".into(), aad: b"aad".to_vec() },
+            OAuthSecret {
+                refresh_token: "rt".into(),
+                scope: format!("{MICROSOFT_SCOPES} Contacts.Read"),
+                obtained_at: 0,
+            },
+            1,
+        );
+        assert_eq!(ts.access_token().await.unwrap().token, "mail-only");
+        server.verify().await;
     }
 
     fn endpoints(server: &MockServer) -> Endpoints {

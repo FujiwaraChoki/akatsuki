@@ -12,6 +12,7 @@
 // foot of the thread, full reader width. One anatomy: a 13/500 title, 36px hairline field rows, the body in the
 // reading size with a dawn caret, then an ink Send, Send later and Write with AI. Rewrite and dictation sit in the
 // Write-with-AI popover; follow-up, read receipt, snippets and discard in More.
+import { markdownToHtml } from "@akatsuki/mail-model";
 import { type AnchorRect, Button, errorMessage, IconButton, Kbd, Spinner, useToast } from "@akatsuki/ui";
 import {
   type ChangeEvent,
@@ -54,7 +55,7 @@ import { RecipientField } from "./RecipientField.tsx";
 import { DraftSaver, type SaveStatus } from "./saver.ts";
 import { type SendDeps, sendDraft } from "./sendFlow.ts";
 import { composer, useComposer } from "./store.ts";
-import { type Addr, builtinVariables, expandVariables, htmlToText, textToHtml } from "./text.ts";
+import { type Addr, builtinVariables, expandVariables, htmlToText } from "./text.ts";
 
 let localStore: KvStore<LocalDraft> | null = null;
 /** The device's compose store (IndexedDB `drafts`, §10.1 step 4). */
@@ -98,9 +99,11 @@ export interface ComposerProps {
   me: MeView;
   accounts: readonly MailAccountView[];
   identities: readonly IdentityView[];
+  /** Shown inside a Home item (D-140) instead of floating; offers "Open in composer". */
+  inline?: boolean;
 }
 
-export function Composer({ initial, me, accounts, identities }: ComposerProps) {
+export function Composer({ initial, me, accounts, identities, inline = false }: ComposerProps) {
   const backend = useBackend();
   const loader = useBodies();
   const m = backend.useMutations();
@@ -123,9 +126,10 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
   const [instruction, setInstruction] = useState("");
   const [aiUndo, setAiUndo] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [, setFocusTick] = useState(0);
   const rootRef = useRef<HTMLElement>(null);
-  const dock = useReplyDock(d.mode, rootRef);
+  const dock = useReplyDock(d.mode, rootRef, inline);
   const toRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const ccRef = useRef<HTMLInputElement>(null);
@@ -158,7 +162,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
         worker: backend.worker,
         local: draftStore(),
         deviceId: deviceId(),
-        html: textToHtml,
+        html: markdownToHtml,
         onChange: (s) => {
           setStatus(s.status);
           setD((cur) =>
@@ -321,7 +325,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     dismiss,
     local: draftStore(),
     deviceId: deviceId(),
-    html: textToHtml,
+    html: markdownToHtml,
     reopen: (draft) => composer.open(draft),
     timezone: tz,
   });
@@ -462,7 +466,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
   // ───────────── AI: write, rewrite, dictation (§12) ─────────────
   const runWrite = async () => {
     const text = instruction.trim();
-    if (!text) return;
+    if (!text || stream.state.status === "running") return;
     const detail = d.threadId ? await backend.fetchThread(d.threadId as never) : null;
     if (detail) await ensureBodies(loader, detail);
     const mod = ai.ai ?? (await loadAi());
@@ -493,7 +497,8 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     runRewrite(style);
     setFocusTick((n) => n + 1);
   };
-  // Stream into the body as it arrives; offer Undo once done.
+  // Stream into the body as it arrives; offer Undo once done. The body then has the keyboard, with the caret after
+  // the new text, so Ctrl/⌘ Enter sends at once (the instruction field it came from is gone).
   useEffect(() => {
     const t = aiTarget.current;
     if (!t || (stream.state.status !== "running" && stream.state.status !== "done")) return;
@@ -506,11 +511,27 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
       setAiUndo(t.before);
       setAiBar(null);
       setInstruction("");
+      focusField(bodyRef, t.start + out.length);
     }
   }, [stream.state, edit]);
+  // A failed write keeps its instruction field for another try; a failed rewrite returns to the body.
   useEffect(() => {
-    if (stream.state.status === "error") aiTarget.current = null;
+    if (stream.state.status !== "error") return;
+    const t = aiTarget.current;
+    aiTarget.current = null;
+    if (t?.kind === "write") queueMicrotask(() => aiInputRef.current?.focus());
+    else if (t) focusField(bodyRef);
   }, [stream.state.status]);
+  // Stop puts the body back as it was (the partial text was never saved) and returns the keyboard.
+  const stopAi = () => {
+    const t = aiTarget.current;
+    stream.cancel();
+    aiTarget.current = null;
+    if (!t) return;
+    setD((cur) => (cur.body === t.before ? cur : { ...cur, body: t.before }));
+    if (t.kind === "write") queueMicrotask(() => aiInputRef.current?.focus());
+    else focusField(bodyRef);
+  };
   const aiBusy = stream.state.status === "running";
   const dictation = useDictation(ai, (text) => insertAtCursor(text.endsWith(" ") ? text : `${text} `));
 
@@ -522,7 +543,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     "compose.close": () => {
       if (picker) return setPicker(null);
       if (panel) return setPanel(null);
-      if (aiBusy) return stream.cancel();
+      if (aiBusy) return stopAi();
       if (aiBar) return setAiBar(null);
       void close();
     },
@@ -540,6 +561,12 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
       setAiBar("write");
       queueMicrotask(() => aiInputRef.current?.focus());
     },
+    ...(inline && {
+      "compose.expand": () => {
+        composer.expand();
+        focusField(bodyRef);
+      },
+    }),
     // Palette-only (D-289): rewrite the selection or the whole body, dictation.
     "composer:rewrite:shorter": () => rewriteFromCommand("shorter"),
     "composer:rewrite:friendlier": () => rewriteFromCommand("friendlier"),
@@ -590,7 +617,7 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     <section
       ref={rootRef}
       className="ak-compose"
-      data-docked={dock?.kind}
+      data-docked={inline ? "inline" : dock?.kind}
       style={
         dock
           ? ({
@@ -620,6 +647,18 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
     >
       <header className="ak-compose__header">
         <h2 className="ak-compose__title">{MODE_TITLE[d.mode]}</h2>
+        <button
+          type="button"
+          className="ak-textbutton ak-compose__preview-toggle"
+          aria-pressed={preview}
+          title="Markdown: **bold**, *italic*, [link](https://…), - lists, > quotes, `code`"
+          onClick={() => {
+            setPreview((p) => !p);
+            if (preview) focusField(bodyRef);
+          }}
+        >
+          {preview ? "Edit" : "Preview"}
+        </button>
         <span className="ak-compose__status" aria-live="polite" data-status={status}>
           {statusText}
           {status === "error" && (
@@ -628,6 +667,15 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
             </button>
           )}
         </span>
+        {inline && (
+          <button
+            type="button"
+            className="ak-textbutton ak-compose__expand"
+            onClick={handlers["compose.expand"]}
+          >
+            Open in composer <Kbd shortcut="compose.expand" />
+          </button>
+        )}
         <button type="button" className="ak-compose__close" aria-label="Close" onClick={() => void close()}>
           <Kbd shortcut="compose.close" />
         </button>
@@ -707,9 +755,19 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
         <label htmlFor="ak-compose-body" className="ak-visually-hidden">
           Message
         </label>
+        {preview && (
+          <section
+            className="ak-compose__preview"
+            aria-label="Preview"
+            // The renderer escapes everything and only emits its own tags and http(s)/mailto links (D-141).
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: markdownToHtml output, see above
+            dangerouslySetInnerHTML={{ __html: markdownToHtml(d.body) || "<p></p>" }}
+          />
+        )}
         <textarea
           id="ak-compose-body"
           ref={bodyRef}
+          hidden={preview}
           className="ak-compose__text"
           value={d.body}
           readOnly={aiBusy}
@@ -812,10 +870,13 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
                   void runWrite();
                 }
               }}
-              disabled={aiBusy}
+              // Read-only, not disabled, while it writes: a disabled field drops the focus to the page, and
+              // Escape (stop) and the compose keys must keep working.
+              readOnly={aiBusy}
+              aria-busy={aiBusy || undefined}
             />
             {aiBusy ? (
-              <Button size="sm" onClick={stream.cancel}>
+              <Button size="sm" onClick={stopAi}>
                 Stop
               </Button>
             ) : (
@@ -929,19 +990,24 @@ export function Composer({ initial, me, accounts, identities }: ComposerProps) {
         >
           <IconChevronDown />
         </button>
-        {aiUndo !== null && !aiBusy && (
-          <button
-            type="button"
-            className="ak-textbutton ak-compose__undo"
-            onClick={() => {
-              edit({ body: aiUndo });
-              setAiUndo(null);
-            }}
-          >
-            Undo AI change
-          </button>
-        )}
-        <span className="ak-compose__spacer" />
+        {/* Undo sits in the spacer, which takes no width when the row wraps, so it never pushes the attach and
+            More buttons to a second line; it shortens with an ellipsis instead. */}
+        <span className="ak-compose__spacer">
+          {aiUndo !== null && !aiBusy && (
+            <button
+              type="button"
+              className="ak-textbutton ak-compose__undo"
+              aria-label="Undo AI change"
+              onClick={() => {
+                edit({ body: aiUndo });
+                setAiUndo(null);
+                focusField(bodyRef);
+              }}
+            >
+              Undo AI
+            </button>
+          )}
+        </span>
         <IconButton
           label="Attach files"
           icon={<IconPaperclip />}
@@ -1035,6 +1101,16 @@ function RewriteButtons({
   );
 }
 
+/** Gives a field the keyboard on the next frame (after the update that changed its text), caret optional. */
+function focusField(ref: { current: HTMLTextAreaElement | null }, caret?: number) {
+  requestAnimationFrame(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (caret !== undefined) el.setSelectionRange(caret, caret);
+  });
+}
+
 function focusList() {
   queueMicrotask(() => {
     const el = document.querySelector<HTMLElement>(".ak-listpane [role='listbox']");
@@ -1063,9 +1139,13 @@ interface Dock {
  * pane on screen (two panes, no thread open), new mail is a sheet on the right (CSS). The composer's height is
  * published as `--ak-compose-h` so toasts can keep clear of it on phones.
  */
-function useReplyDock(mode: LocalDraft["mode"], rootRef: { current: HTMLElement | null }) {
+function useReplyDock(mode: LocalDraft["mode"], rootRef: { current: HTMLElement | null }, inline: boolean) {
   const [dock, setDock] = useState<Dock | null>(null);
   useLayoutEffect(() => {
+    if (inline) {
+      setDock(null);
+      return;
+    }
     if (typeof matchMedia !== "function") return;
     const mq = matchMedia(DOCK_QUERY);
     const update = () => {
@@ -1102,7 +1182,7 @@ function useReplyDock(mode: LocalDraft["mode"], rootRef: { current: HTMLElement 
       mq.removeEventListener?.("change", update);
       window.removeEventListener("resize", update);
     };
-  }, [mode]);
+  }, [mode, inline]);
   const docked = dock?.kind === "bottom";
   useEffect(() => {
     const root = rootRef.current;

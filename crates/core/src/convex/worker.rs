@@ -361,6 +361,8 @@ pub struct CreateAccountArgs {
     pub secret: SecretIn,
     /// Set for a reauth: Convex refuses a grant for a different mailbox (DECISIONS D-395).
     pub reauth_account_id: Option<AccountId>,
+    /// OAuth only: extra scopes the token response lists (contact photos, DECISIONS D-140).
+    pub granted_scopes: Option<Vec<super::schema::GrantedScope>>,
 }
 
 /// `worker.createAccount` result.
@@ -1050,6 +1052,19 @@ pub struct WorkerPrefs {
     pub remote_images: RemoteImages,
     /// Read receipt opt-in.
     pub read_receipts: super::schema::ReadReceiptPrefs,
+    /// `prefs.contactPhotos` (D-140); false when unset.
+    #[serde(default)]
+    pub contact_photos: bool,
+}
+
+/// Extra scopes one account granted (`worker.userContext`, D-140).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountScopes {
+    /// Account.
+    pub account_id: AccountId,
+    /// Granted scopes (never empty).
+    pub scopes: Vec<super::schema::GrantedScope>,
 }
 
 /// `worker.userContext` result.
@@ -1065,6 +1080,16 @@ pub struct UserContext {
     /// `profiles.timezone` (IANA), for search dates (§11.1, D-404). `"UTC"` when absent.
     #[serde(default = "utc_zone")]
     pub timezone: String,
+    /// Accounts with extra scopes (contact photos, D-140).
+    #[serde(default)]
+    pub granted_scopes: Vec<AccountScopes>,
+}
+
+impl UserContext {
+    /// The extra scopes an account granted (empty when none).
+    pub fn scopes_of(&self, account_id: &AccountId) -> &[super::schema::GrantedScope] {
+        self.granted_scopes.iter().find(|a| &a.account_id == account_id).map_or(&[], |a| a.scopes.as_slice())
+    }
 }
 
 fn utc_zone() -> String {

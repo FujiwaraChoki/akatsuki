@@ -8,12 +8,14 @@ import type {
   Backend,
   ListResult,
   ListViewArgs,
+  MailAccountView,
   MessageId,
   Mutations,
   SearchArgs,
   SearchResult,
   ThreadId,
 } from "../types.ts";
+import { mockAvatars } from "./avatars.ts";
 import { mockBody } from "./data.ts";
 import { type MockOptions, MockStore } from "./store.ts";
 
@@ -250,13 +252,27 @@ export function createMockBackend(
       async connectStart(provider, body) {
         // Like the worker's callback: the account is created when the starter redeems the grant (D-395). The
         // handle names the provider so it survives the full-page navigation back from the "provider".
-        const grant = `mock-grant-${provider}`;
+        const grant =
+          body.extraScopes?.includes("contact_photos") && body.accountId
+            ? `mock-grant-photos-${body.accountId}`
+            : `mock-grant-${provider}`;
         const url = new URL(body.returnTo, window.location.origin);
         url.searchParams.set("status", "pending");
         url.searchParams.set("grant", grant);
         return url.toString();
       },
       async connectComplete(grant) {
+        if (grant.startsWith("mock-grant-photos-")) {
+          // Incremental consent for contact photos (D-140): the account keeps its id and records the scopes.
+          const id = grant.slice("mock-grant-photos-".length);
+          const scopes = (a: MailAccountView) =>
+            a.provider === "graph" ? (["contacts"] as const) : (["contacts", "other_contacts"] as const);
+          store.accounts = store.accounts.map((a) =>
+            a._id === id ? { ...a, grantedScopes: [...scopes(a)] } : a,
+          );
+          store.emit();
+          return { accountId: id as AccountId, reconnected: true };
+        }
         const provider =
           grant === "mock-grant-google" ? "google" : grant === "mock-grant-microsoft" ? "microsoft" : null;
         if (!provider) throw Object.assign(new Error("not_found"), { code: "not_found" });
@@ -311,6 +327,10 @@ export function createMockBackend(
         await delay(40);
         return x.send(body);
       },
+      async avatars(emails) {
+        await delay(20);
+        return mockAvatars(emails, store.me()?.profile.prefs.contactPhotos === true);
+      },
     },
     api: x.api(),
     async fetchThread(threadId) {
@@ -353,6 +373,14 @@ export function createMockBackend(
     useThread(threadId) {
       useVersion();
       return threadId ? store.thread(threadId) : null;
+    },
+    useHome(args) {
+      const version = useVersion();
+      // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
+      return useMemo(
+        () => (args ? store.home(args.dayStart, args.accountId) : undefined),
+        [args?.dayStart, args?.accountId, version],
+      );
     },
     useUnreadCounts(keys, accountId) {
       useVersion();

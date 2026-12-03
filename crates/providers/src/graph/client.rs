@@ -266,6 +266,11 @@ impl GraphHttp {
         &self.base
     }
 
+    /// The account's tokens (contact photo lookups, D-140).
+    pub fn tokens(&self) -> &Arc<dyn TokenSource> {
+        &self.tokens
+    }
+
     /// Absolute URL of a relative path (`/me/messages`).
     pub fn url(&self, rel: &str) -> String {
         format!("{}{rel}", self.base)

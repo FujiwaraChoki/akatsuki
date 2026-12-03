@@ -47,7 +47,7 @@ export default function PrivacyPage() {
       current="/privacy"
       crumb="Privacy"
       title="Privacy"
-      meta={`Updated 20 Oct 2026 · ${readMinutes(doc.words)} min read · Draft, pending legal review`}
+      meta={`Updated 2 Dec 2026 · ${readMinutes(doc.words)} min read · Draft, pending legal review`}
       intro={
         // biome-ignore lint/security/noDangerouslySetInnerHtml: our own checked-in documentation, rendered at build time
         <div dangerouslySetInnerHTML={{ __html: doc.intro }} />

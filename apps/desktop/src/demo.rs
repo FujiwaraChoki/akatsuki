@@ -165,7 +165,9 @@ fn specs(now: i64) -> Vec<Spec> {
                     )
                 },
             ],
-            extra: json!({}),
+            // Triaged: Mira asks for something (Home's "Waiting on you").
+            extra: json!({"triageState": "done", "triage": {"category": "important", "needsReply": true,
+                          "source": "client", "model": "demo", "promptVersion": 1, "at": now}}),
         },
         Spec {
             id: "t-hiring".into(),
@@ -334,7 +336,8 @@ fn specs(now: i64) -> Vec<Spec> {
             keys: vec!["sys:inbox"],
             split: None,
             messages: vec![msg(ROBIN, 60 * 6, "Lunch is booked for Friday at 12:30. Vegetarian options included.")],
-            extra: json!({}),
+            // A snooze brought it back a moment ago (Home's "Back today").
+            extra: json!({"returnedAt": now - MINUTE_MS, "sortAt": now - MINUTE_MS}),
         },
         Spec {
             id: "t-roadmap".into(),
@@ -1408,6 +1411,41 @@ impl ClientApi for DemoApi {
     async fn discard_draft(&self, args: &DraftDiscardArgs) -> Result<DraftDiscardResult, ConvexApiError> {
         let _ = &args.client_draft_id;
         Ok(DraftDiscardResult { op_id: "op-discard".into() })
+    }
+}
+
+#[async_trait]
+impl crate::remote::HomeServer for DemoApi {
+    async fn identity_emails(&self) -> Result<Vec<String>, String> {
+        // The demo's identities are its two account addresses.
+        Ok(vec![ME.to_owned(), ME_OUTLOOK.to_owned()])
+    }
+
+    async fn unsnooze(&self, _client_op_id: &str, thread_ids: &[String]) -> Result<(), String> {
+        {
+            let mut s = self.lock();
+            let now = now_ms();
+            for id in thread_ids {
+                let Some(t) = s.threads.get(id) else { continue };
+                if t.snoozed_until.is_none() && t.label_keys.iter().all(|k| k != "sys:snoozed") {
+                    continue;
+                }
+                let action = if t.account_id.as_str() == GMAIL {
+                    ThreadAction::Modify { add: vec!["sys:inbox".into()], remove: vec!["sys:snoozed".into()] }
+                } else {
+                    ThreadAction::Move { to: "sys:inbox".into() }
+                };
+                s.apply(std::slice::from_ref(id), &action);
+                if let Some(t) = s.threads.get_mut(id) {
+                    // Like the server's early timer fire: it comes back now.
+                    t.snoozed_until = None;
+                    t.returned_at = Some(now);
+                    t.sort_at = t.last_message_at.max(now);
+                }
+            }
+        }
+        self.notify();
+        Ok(())
     }
 }
 

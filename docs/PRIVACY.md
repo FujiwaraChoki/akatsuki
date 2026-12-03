@@ -103,6 +103,33 @@ it is your browser's storage; on mobile it is the app's storage. You can turn bo
 Your own AI provider keys are stored only on the device you typed them into (in the OS keychain on desktop,
 secure storage on mobile, and either memory or encrypted browser storage on the web).
 
+### Contact photos
+
+"Show contact photos" is off by default. When you turn it on, Akatsuki asks your mail provider for an extra,
+read-only permission; it is never requested when you first connect a mailbox.
+
+- **Gmail**: Google's People API, for your saved contacts and for the people you have emailed, which Google
+  keeps as "Other contacts".
+- **Outlook**: Microsoft Graph, for your Outlook contacts and, on work or school accounts, the people in your
+  organisation.
+
+The sync service looks up a sender's email address in those contacts and fetches only the photo. It reads
+the email address and the photo; it does not use names, phone numbers or any other contact details, and it
+never changes your contacts. The photo is shrunk to 96 pixels, kept only in the sync service's memory (for up
+to 6 hours) and cached on your device. It is never stored in Convex or on disk on our servers, and never
+shared. Picture links are encrypted, so they do not reveal the address, and stop working after at most 8 days.
+Senders without a picture get their initials instead. Turning the setting off stops all lookups and makes
+existing photo links stop working at once; to withdraw the permission itself, remove Akatsuki in your Google
+or Microsoft account settings.
+
+### Company logos
+
+For mail from organisations, the sync service looks up the sender domain's published brand logo (BIMI, a DNS
+record) or its website icon, and shows it next to the sender. This tells that domain's DNS and web servers that
+Akatsuki's server looked them up, but not who you are or who wrote to you. We never do this for personal mail
+domains (Gmail, Outlook.com, iCloud and similar), and we never use Gravatar. Logos are kept in the sync
+service's memory for up to 24 hours and are never stored in our database.
+
 ### Logs
 
 Our services log ids, counts, timings and error codes. They never log subjects, snippets, addresses, message
@@ -123,7 +150,7 @@ short exchange you already answered. You can turn this off in Settings ("Prepare
 them"); AI then runs only when you ask.
 
 Only what a feature needs is sent: the one conversation in front of you, the text you are writing, or, for
-auto-triage, up to 25 items made of headers and snippets. Triage never sends message bodies. Requests that
+auto-triage and the brief on Home, up to 25 items made of headers and snippets. Neither sends message bodies. Requests that
 summarize or write for you also carry the relevant part of your AI memory (below): who you are, how you
 write, and notes about the people in that one conversation. Notes about other people are not sent.
 
@@ -131,7 +158,7 @@ write, and notes about the people in that one conversation. Notes about other pe
 |---|---|---|
 | **Local model** (Ollama, LM Studio, a local Whisper server, any endpoint on your machine or network) | Nothing | Only you |
 | **Your own provider key** (OpenRouter, Anthropic, OpenAI, Google, Vercel AI Gateway, any OpenAI-compatible endpoint) | The thread or text the feature runs on, sent directly from your device | That provider, under its terms with you. Akatsuki never sees the request or your key. |
-| **Managed AI on Pro, text features** (preparing conversations, writing, rewrite, memory, search, triage) | The thread or text the feature runs on, sent to our API service | Our API service passes it to OpenRouter with zero data retention required and data collection denied, so it is routed only to model providers that do not keep or train on it. Nothing is stored or logged by Akatsuki. |
+| **Managed AI on Pro, text features** (preparing conversations, writing, rewrite, memory, search, triage, the Home brief) | The thread or text the feature runs on, sent to our API service | Our API service passes it to OpenRouter with zero data retention required and data collection denied, so it is routed only to model providers that do not keep or train on it. Nothing is stored or logged by Akatsuki. |
 | **Managed dictation on Pro** | Your audio recording, sent to our API service | Our API service passes it to **OpenAI's transcription API under OpenAI's standard API data policy**. OpenAI does not train on API data, but **may retain inputs for up to 30 days** for abuse monitoring. Akatsuki has not confirmed zero data retention with OpenAI. To keep audio on your machine, choose a local Whisper endpoint for dictation. |
 
 AI results stay on your device. The only AI outputs that reach our database in readable form are the
@@ -231,7 +258,7 @@ We share data only with the services that run Akatsuki, and only what each one n
 | OpenAI | Managed dictation (Pro) | Your audio, retained for up to 30 days under OpenAI's API data policy |
 | Expo, Apple, Google | Mobile push notifications | A device token and, at the "Full" level only, sender and subject |
 | Cloudflare | DNS for `akatsuki.vc` | DNS queries, no application data |
-| Google, Microsoft, your IMAP host | Your mailbox | Requests from our sync service on your behalf |
+| Google, Microsoft, your IMAP host | Your mailbox, and your contacts' photos if you turn on contact photos | Requests from our sync service on your behalf |
 
 We do not sell personal data, we do not share it for advertising, and we do not use it to profile you.
 

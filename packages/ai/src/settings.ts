@@ -208,6 +208,7 @@ const EGRESS_WHAT: Record<EgressFeature, string> = {
   triage: "the headers and snippets of new mail",
   nl_search: "your search and your label and split names",
   voice_profile: "samples of your sent mail",
+  brief: "the headers and snippets of the mail on Home",
   thread_brief: "the conversation you open and what Akatsuki remembers about you",
   write: "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you",
   learn: "samples of your sent mail and what Akatsuki remembers about you",

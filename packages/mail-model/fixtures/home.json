@@ -1,0 +1,573 @@
+{
+  "description": "Home (D-140): homeEntry(thread, ctx) \u2192 {section, reason} | null and homeRestCategory(thread, ctx) for threads not on Home; build: buildHome(threads, ctx) \u2192 ordered ids and rest. ctx.myEmails and ctx.vips are sets of lowercased strings. Run by packages/mail-model (src/home.ts) and crates/core::model::home.",
+  "ctx": {
+    "dayStart": 1764633600000,
+    "myEmails": ["me@example.com", "me@work.example"],
+    "vips": ["boss@work.example", "@board.example"]
+  },
+  "cases": [
+    {
+      "name": "not in the inbox",
+      "thread": {
+        "labelKeys": ["l:work"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "snoozed by field",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "snoozedUntil": 1764720000000,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "snoozed by label",
+      "thread": {
+        "labelKeys": ["sys:inbox", "sys:snoozed"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "returned today wins over everything",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "me@example.com"
+        },
+        "lastMessageAt": 1762041600000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "returnedAt": 1764637200000
+      },
+      "expected": {
+        "section": "today",
+        "reason": "returned"
+      }
+    },
+    {
+      "name": "returned yesterday is not today",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "returnedAt": 1764630000000,
+        "triage": {
+          "category": "personal",
+          "needsReply": false
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "the user wrote last",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "Me@Example.com"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "needs reply",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      "expected": {
+        "section": "reply",
+        "reason": "asked"
+      }
+    },
+    {
+      "name": "needs reply but older than the window",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1763337600000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "important",
+          "needsReply": true
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "vip address, read",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "Boss@Work.example"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "triage": {
+          "category": "updates",
+          "needsReply": false
+        }
+      },
+      "expected": {
+        "section": "important",
+        "reason": "vip"
+      }
+    },
+    {
+      "name": "vip domain",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "chair@board.example"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      "expected": {
+        "section": "important",
+        "reason": "vip"
+      }
+    },
+    {
+      "name": "vip subdomain is not the domain",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "x@news.board.example"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      "expected": null,
+      "rest": "other"
+    },
+    {
+      "name": "triage important unread",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "important",
+          "needsReply": false
+        }
+      },
+      "expected": {
+        "section": "important",
+        "reason": "important"
+      }
+    },
+    {
+      "name": "triage important read",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "triage": {
+          "category": "important",
+          "needsReply": false
+        }
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "triaged as updates, unread: rest",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true,
+        "triage": {
+          "category": "updates",
+          "needsReply": false
+        }
+      },
+      "expected": null,
+      "rest": "updates"
+    },
+    {
+      "name": "triaged personal, no reply needed",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": false
+        }
+      },
+      "expected": null,
+      "rest": "personal"
+    },
+    {
+      "name": "provider important, not triaged",
+      "thread": {
+        "labelKeys": ["sys:inbox", "sys:important"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      "expected": {
+        "section": "important",
+        "reason": "provider_important"
+      }
+    },
+    {
+      "name": "provider important ignored once triaged",
+      "thread": {
+        "labelKeys": ["sys:inbox", "sys:important"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "promotions",
+          "needsReply": false
+        }
+      },
+      "expected": null,
+      "rest": "promotions"
+    },
+    {
+      "name": "not triaged, direct and unread",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false
+      },
+      "expected": {
+        "section": "reply",
+        "reason": "unanswered"
+      }
+    },
+    {
+      "name": "not triaged, bulk",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      "expected": null,
+      "rest": "other"
+    },
+    {
+      "name": "not triaged, read",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false
+      },
+      "expected": null,
+      "rest": null
+    },
+    {
+      "name": "not triaged, no sender",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": false
+      },
+      "expected": null,
+      "rest": "other"
+    },
+    {
+      "name": "rest only counts today",
+      "thread": {
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764630000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      "expected": null,
+      "rest": null
+    }
+  ],
+  "build": {
+    "threads": [
+      {
+        "id": "r_new",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764669600000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      {
+        "id": "i_old",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764460800000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "important",
+          "needsReply": false
+        }
+      },
+      {
+        "id": "t_late",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "returnedAt": 1764662400000
+      },
+      {
+        "id": "r_old",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764374400000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      },
+      {
+        "id": "news",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true,
+        "triage": {
+          "category": "newsletters",
+          "needsReply": false
+        }
+      },
+      {
+        "id": "i_new",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "boss@work.example"
+        },
+        "lastMessageAt": 1764637200000,
+        "unreadCount": 1,
+        "isBulk": false
+      },
+      {
+        "id": "t_early",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 0,
+        "isBulk": false,
+        "returnedAt": 1764640800000
+      },
+      {
+        "id": "news2",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true,
+        "triage": {
+          "category": "newsletters",
+          "needsReply": false
+        }
+      },
+      {
+        "id": "plain",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764666000000,
+        "unreadCount": 1,
+        "isBulk": true
+      },
+      {
+        "id": "r_tie",
+        "labelKeys": ["sys:inbox"],
+        "lastFrom": {
+          "email": "ana@example.org"
+        },
+        "lastMessageAt": 1764669600000,
+        "unreadCount": 1,
+        "isBulk": false,
+        "triage": {
+          "category": "personal",
+          "needsReply": true
+        }
+      }
+    ],
+    "expected": {
+      "order": ["r_old", "r_new", "r_tie", "i_new", "i_old", "t_late", "t_early"],
+      "sections": ["reply", "reply", "reply", "important", "important", "today", "today"],
+      "rest": {
+        "newsletters": 2,
+        "other": 1
+      }
+    }
+  },
+  "why": {
+    "now": 1764670000000,
+    "cases": [
+      {
+        "reason": "asked",
+        "at": 1764668200000,
+        "expected": "asked you just now"
+      },
+      {
+        "reason": "asked",
+        "at": 1764666400000,
+        "expected": "asked you 1 hour ago"
+      },
+      {
+        "reason": "unanswered",
+        "at": 1764651999999,
+        "expected": "wrote 5 hours ago"
+      },
+      {
+        "reason": "asked",
+        "at": 1764583600000,
+        "expected": "asked you yesterday"
+      },
+      {
+        "reason": "asked",
+        "at": 1764479200000,
+        "expected": "asked you 2 days ago"
+      },
+      {
+        "reason": "vip",
+        "at": 1763892400000,
+        "expected": "VIP"
+      },
+      {
+        "reason": "important",
+        "at": 1764670000000,
+        "expected": "important"
+      },
+      {
+        "reason": "provider_important",
+        "at": 1764670000000,
+        "expected": "marked important"
+      },
+      {
+        "reason": "returned",
+        "at": 1764662800000,
+        "expected": "back 2 hours ago"
+      },
+      {
+        "reason": "unanswered",
+        "at": 1764670005000,
+        "expected": "wrote just now"
+      }
+    ]
+  }
+}

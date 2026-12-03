@@ -607,6 +607,17 @@ async fn auth_errors_park_the_account_until_reconnect() {
 }
 
 #[tokio::test]
+async fn reconnecting_a_live_account_restarts_with_the_new_grant() {
+    // D-140: incremental consent on a working mailbox goes through `worker.createAccount`, which sets the
+    // status back to `connecting`; the actor must pick up the new refresh token.
+    let h = harness(AccountStatus::Live, Some("100"), FakeProvider::gmail());
+    let actor = h.actor;
+    h.tx.send(ActorMsg::Account(account(AccountStatus::Live))).unwrap();
+    h.tx.send(ActorMsg::Account(account(AccountStatus::Connecting))).unwrap();
+    assert_eq!(actor.run().await, ExitReason::Restart);
+}
+
+#[tokio::test]
 async fn losing_entitlement_pauses_and_stops_the_watch() {
     let mut a = account(AccountStatus::Live);
     a.entitled = false;

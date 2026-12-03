@@ -23,6 +23,56 @@ pub struct ConnectStart {
     pub login_hint: Option<String>,
     /// Set for a reauth.
     pub account_id: Option<AccountId>,
+    /// Extra permission through incremental consent; only with `account_id` (DECISIONS D-140).
+    pub extra_scopes: Option<Vec<ExtraScopeRequest>>,
+}
+
+/// What a client may ask for on top of mail access (`ConnectStart.extraScopes`, D-140).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtraScopeRequest {
+    /// Google People (`contacts.other.readonly`, `contacts.readonly`); Graph `Contacts.Read` and, on
+    /// work and school accounts, `User.ReadBasic.All`.
+    ContactPhotos,
+}
+
+/// Most addresses in one `POST /v1/avatars` (D-140).
+pub const AVATARS_MAX_EMAILS: usize = 50;
+
+/// `POST /v1/avatars` request (D-140): lowercase sender addresses, at most [`AVATARS_MAX_EMAILS`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarsRequest {
+    /// Sender addresses.
+    pub emails: Vec<String>,
+}
+
+/// What an avatar shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarKind {
+    /// A contact photo from the user's own provider.
+    Photo,
+    /// The sender domain's BIMI logo or favicon.
+    Logo,
+}
+
+/// One sender's picture: a signed, expiring worker URL (`GET /v1/av/{token}`, PNG ≤ 96 px).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Avatar {
+    /// Photo or logo.
+    pub kind: AvatarKind,
+    /// Absolute image URL.
+    pub url: String,
+}
+
+/// `POST /v1/avatars` response: one entry per requested address, `None` (`null`) means initials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarsResponse {
+    /// Address → avatar or `null`.
+    pub avatars: std::collections::BTreeMap<String, Option<Avatar>>,
 }
 
 /// `POST /v1/connect/{provider}/start` response.

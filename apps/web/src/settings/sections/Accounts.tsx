@@ -9,6 +9,7 @@ import type { IdentityView, MailAccountView } from "../../backend/types.ts";
 import { htmlToText, textToHtml } from "../../compose/text.ts";
 import { fullDate } from "../../lib/format.ts";
 import { Empty, Row, Section, Switch } from "../ui.tsx";
+import { ContactPhotosSection } from "./ContactPhotos.tsx";
 
 const PROVIDER: Record<MailAccountView["provider"], string> = {
   gmail: "Gmail",
@@ -30,25 +31,28 @@ export function AccountsSection() {
   const backend = useBackend();
   const accounts = backend.useAccounts();
   return (
-    <Section
-      title="Accounts"
-      description="Akatsuki syncs headers and short previews. Message bodies stay with your provider and on your devices."
-      actions={
-        <Button variant="primary" onClick={() => navigate("/onboarding")}>
-          Connect a mailbox
-        </Button>
-      }
-    >
-      {accounts === undefined ? null : accounts.length === 0 ? (
-        <Empty>No mailbox connected yet.</Empty>
-      ) : (
-        <ul className="ak-settings__cards">
-          {accounts.map((a) => (
-            <AccountCard key={a._id} account={a} />
-          ))}
-        </ul>
-      )}
-    </Section>
+    <>
+      <Section
+        title="Accounts"
+        description="Akatsuki syncs headers and short previews. Message bodies stay with your provider and on your devices."
+        actions={
+          <Button variant="primary" onClick={() => navigate("/onboarding")}>
+            Connect a mailbox
+          </Button>
+        }
+      >
+        {accounts === undefined ? null : accounts.length === 0 ? (
+          <Empty>No mailbox connected yet.</Empty>
+        ) : (
+          <ul className="ak-settings__cards">
+            {accounts.map((a) => (
+              <AccountCard key={a._id} account={a} />
+            ))}
+          </ul>
+        )}
+      </Section>
+      {accounts && accounts.length > 0 && <ContactPhotosSection />}
+    </>
   );
 }
 

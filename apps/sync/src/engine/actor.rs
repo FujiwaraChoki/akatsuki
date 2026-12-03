@@ -419,6 +419,10 @@ impl AccountActor {
         } else if was_paused || (was_reauth && a.status != AccountStatus::ReauthRequired) {
             // Fresh credentials or entitlement: start over with a new actor.
             self.exit = Some(ExitReason::Restart);
+        } else if a.status == AccountStatus::Connecting && self.account.status != AccountStatus::Connecting {
+            // The owner reconnected a working mailbox (`worker.createAccount` sets `connecting`), e.g. to
+            // grant contact photos through incremental consent (D-140): reload the new credentials.
+            self.exit = Some(ExitReason::Restart);
         } else if a.status == AccountStatus::ReauthRequired && !was_reauth {
             self.phase = self.phase.clone().next(PhaseEvent::AuthRejected);
         }

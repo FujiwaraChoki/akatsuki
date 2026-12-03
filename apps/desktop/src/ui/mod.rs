@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod features;
+pub mod home;
 pub mod input;
 pub mod list;
 pub mod overlays;

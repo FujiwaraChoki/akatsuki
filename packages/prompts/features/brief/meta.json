@@ -1,0 +1,10 @@
+{
+  "id": "brief",
+  "version": 1,
+  "tier": "default",
+  "mode": "object",
+  "stream": true,
+  "maxInputChars": 40000,
+  "maxOutputTokens": 1500,
+  "effort": "low"
+}

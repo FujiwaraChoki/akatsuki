@@ -20,5 +20,5 @@ export default function Index() {
         <Spinner />
       </View>
     );
-  return <Redirect href={session.data ? "/inbox" : "/sign-in"} />;
+  return <Redirect href={session.data ? "/home" : "/sign-in"} />;
 }

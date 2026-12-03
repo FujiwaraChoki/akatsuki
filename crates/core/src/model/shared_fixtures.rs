@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::Addr;
 use super::apply_ops::{ApplyContext, Effect, Visible, apply_ops};
+use super::home::{HomeContext, HomeFacts, build_home, home_entry, home_rest_category};
 use super::label_key::{LabelKey, SplitKey, parse_label_key};
 use super::rules::{RuleSubject, match_rule};
 use crate::convex::{Rule, ThreadAction, TriageCategory};
@@ -102,6 +103,105 @@ fn rules_cases() {
         assert_eq!(got, case["expected"].as_bool().unwrap(), "{name}");
     }
     assert!(cases(&fx).len() >= 30);
+}
+
+/// A thread of `home.json`, owned (the fixture's JSON shape of `HomeFacts`).
+struct HomeThread {
+    label_keys: Vec<String>,
+    last_from: Option<String>,
+    last_message_at: i64,
+    unread_count: u32,
+    is_bulk: bool,
+    triage: Option<(TriageCategory, bool)>,
+    snoozed_until: Option<i64>,
+    returned_at: Option<i64>,
+}
+
+impl HomeThread {
+    fn from_json(v: &Value) -> Self {
+        Self {
+            label_keys: strings(&v["labelKeys"]),
+            last_from: v["lastFrom"]["email"].as_str().map(str::to_owned),
+            last_message_at: v["lastMessageAt"].as_i64().unwrap(),
+            unread_count: v["unreadCount"].as_u64().unwrap() as u32,
+            is_bulk: v["isBulk"].as_bool().unwrap(),
+            triage: v.get("triage").map(|t| {
+                (
+                    TriageCategory::from_name(t["category"].as_str().unwrap()).unwrap(),
+                    t["needsReply"].as_bool().unwrap(),
+                )
+            }),
+            snoozed_until: v["snoozedUntil"].as_i64(),
+            returned_at: v["returnedAt"].as_i64(),
+        }
+    }
+
+    fn facts(&self) -> HomeFacts<'_> {
+        HomeFacts {
+            label_keys: &self.label_keys,
+            last_from: self.last_from.as_deref(),
+            last_message_at: self.last_message_at,
+            unread_count: self.unread_count,
+            is_bulk: self.is_bulk,
+            triage: self.triage,
+            snoozed_until: self.snoozed_until,
+            returned_at: self.returned_at,
+        }
+    }
+}
+
+#[test]
+fn home_cases() {
+    let fx = fixture("home.json");
+    let ctx = HomeContext {
+        day_start: fx["ctx"]["dayStart"].as_i64().unwrap(),
+        my_emails: strings(&fx["ctx"]["myEmails"]).into_iter().collect(),
+        vips: strings(&fx["ctx"]["vips"]).into_iter().collect(),
+    };
+    for case in cases(&fx) {
+        let name = case["name"].as_str().unwrap();
+        let t = HomeThread::from_json(&case["thread"]);
+        let got = home_entry(&t.facts(), &ctx).map(|e| serde_json::to_value(e).unwrap()).unwrap_or(Value::Null);
+        assert_eq!(got, case["expected"], "{name}");
+        if case["expected"].is_null() {
+            let rest = home_rest_category(&t.facts(), &ctx).map(|c| json!(c)).unwrap_or(Value::Null);
+            assert_eq!(rest, case.get("rest").cloned().unwrap_or(Value::Null), "{name} (rest)");
+        }
+    }
+    assert!(cases(&fx).len() >= 20);
+
+    let threads: Vec<HomeThread> =
+        fx["build"]["threads"].as_array().unwrap().iter().map(HomeThread::from_json).collect();
+    let ids: Vec<&str> = fx["build"]["threads"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    let facts: Vec<HomeFacts<'_>> = threads.iter().map(HomeThread::facts).collect();
+    let (items, rest) = build_home(&facts, &ctx);
+    let order: Vec<&str> = items.iter().map(|(i, _)| ids[*i]).collect();
+    let sections: Vec<Value> = items.iter().map(|(_, e)| serde_json::to_value(e.section).unwrap()).collect();
+    assert_eq!(json!(order), fx["build"]["expected"]["order"]);
+    assert_eq!(json!(sections), fx["build"]["expected"]["sections"]);
+    assert_eq!(json!(rest), fx["build"]["expected"]["rest"]);
+}
+
+#[test]
+fn markdown_cases() {
+    let fx = fixture("markdown.json");
+    assert!(cases(&fx).len() >= 40);
+    for c in cases(&fx) {
+        let name = c["name"].as_str().unwrap();
+        let got = super::markdown::markdown_to_html(c["md"].as_str().unwrap());
+        assert_eq!(got, c["html"].as_str().unwrap(), "{name}");
+    }
+}
+
+#[test]
+fn home_why_cases() {
+    let fx = fixture("home.json");
+    let now = fx["why"]["now"].as_i64().unwrap();
+    for c in fx["why"]["cases"].as_array().unwrap() {
+        let reason: super::home::HomeReason = serde_json::from_value(c["reason"].clone()).unwrap();
+        let got = super::home::home_why(reason, c["at"].as_i64().unwrap(), now);
+        assert_eq!(got, c["expected"].as_str().unwrap());
+    }
 }
 
 #[test]

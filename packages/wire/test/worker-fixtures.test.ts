@@ -5,6 +5,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  AVATARS_MAX_EMAILS,
+  type AvatarsRequest,
+  type AvatarsResponse,
   type ConnectComplete,
   type ConnectCompleteResponse,
   type ConnectStart,
@@ -44,6 +47,7 @@ const TABLES = {
     returnTo: "required",
     loginHint: "optional",
     accountId: "optional",
+    extraScopes: "optional",
   } satisfies Keys<ConnectStart>,
   ConnectComplete: { grant: "required" } satisfies Keys<ConnectComplete>,
   ConnectCompleteResponse: {
@@ -93,6 +97,9 @@ const TABLES = {
     deviceId: "required",
   } satisfies Keys<SendRequest>,
   SendAccepted: { sendId: "required", sendAt: "required", state: "required" } satisfies Keys<SendAccepted>,
+  AvatarsRequest: { emails: "required" } satisfies Keys<AvatarsRequest>,
+  // A record keyed by address: its entries are checked by the avatar test below.
+  AvatarsResponse: { avatars: "required" } satisfies Record<keyof AvatarsResponse, "required">,
 } satisfies Record<WorkerWireTypeName, unknown>;
 
 const OPTIONAL_OBJECTS = new Set(["SendRequest.draft"]);
@@ -130,10 +137,25 @@ describe("worker fixtures", () => {
     expect(JSON.parse(JSON.stringify(fx.value))).toEqual(fx.value);
     // Optional fields are omitted, never null (Convex and serde reject null for optional fields).
     const nullable = new Set(["html", "text", "htmlStart", "textStart", "listUnsubscribe", "auth"]);
+    // `AvatarsResponse.avatars` maps addresses to an avatar or `null` (draw initials), by design.
+    if (fx.type === "AvatarsResponse") return;
     JSON.stringify(fx.value, (k, v) => {
       if (v === null) expect(nullable.has(k), `${k} is null`).toBe(true);
       return v;
     });
+  });
+
+  it("avatar responses hold a photo, a logo or null per address", () => {
+    const req = files.find(([f]) => f === "avatars-request.json")![2].value as unknown as AvatarsRequest;
+    const res = files.find(([f]) => f === "avatars-response.json")![2].value as unknown as AvatarsResponse;
+    expect(req.emails.length).toBeLessThanOrEqual(AVATARS_MAX_EMAILS);
+    expect(Object.keys(res.avatars).sort()).toEqual([...req.emails].sort());
+    for (const a of Object.values(res.avatars)) {
+      if (a === null) continue;
+      expect(Object.keys(a).sort()).toEqual(["kind", "url"]);
+      expect(["photo", "logo"]).toContain(a.kind);
+      expect(a.url).toMatch(/^https:\/\/.+\/v1\/av\//);
+    }
   });
 
   it("quoted offsets are UTF-8 bytes: the non-ASCII body cuts at the quote", () => {

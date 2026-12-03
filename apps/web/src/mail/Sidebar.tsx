@@ -39,6 +39,8 @@ export interface SidebarProps {
 }
 
 const ENTRIES: { view: MailboxView; shortcut: ShortcutId; countKey?: string }[] = [
+  // `home` is not a label key: MailApp passes the number of Home items under it.
+  { view: { kind: "home" }, shortcut: "go.home", countKey: "home" },
   { view: { kind: "inbox" }, shortcut: "go.inbox", countKey: "sys:inbox" },
   { view: { kind: "sys", name: "starred" }, shortcut: "go.starred" },
   { view: { kind: "sys", name: "snoozed" }, shortcut: "go.snoozed" },
@@ -149,7 +151,7 @@ export function Sidebar(props: SidebarProps) {
           const label =
             e.view.kind === "sys"
               ? VIEW_TITLES[e.view.name]
-              : VIEW_TITLES[e.view.kind as "inbox" | "reminders"];
+              : VIEW_TITLES[e.view.kind as "home" | "inbox" | "reminders"];
           return (
             <li key={label}>
               <Link

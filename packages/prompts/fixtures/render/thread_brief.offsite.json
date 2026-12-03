@@ -1,5 +1,5 @@
 {
-  "feature": "brief",
+  "feature": "thread_brief",
   "name": "offsite",
   "version": 1,
   "vars": {

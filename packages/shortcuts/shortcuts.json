@@ -120,6 +120,15 @@
       "keys": { "default": ["shift+c"] }
     },
     {
+      "id": "go.home",
+      "label": "Go to Home",
+      "group": "Navigation",
+      "scope": "global",
+      "palette": true,
+      "keywords": ["brief", "today", "important"],
+      "keys": { "default": ["g o"] }
+    },
+    {
       "id": "go.inbox",
       "label": "Go to Inbox",
       "group": "Navigation",
@@ -488,6 +497,15 @@
       "palette": true,
       "keywords": ["delete draft"],
       "keys": { "default": ["ctrl+shift+,"], "mac": ["cmd+shift+,"] }
+    },
+    {
+      "id": "compose.expand",
+      "label": "Open in composer",
+      "group": "Compose",
+      "scope": "compose",
+      "palette": true,
+      "keywords": ["full composer", "expand", "pop out"],
+      "keys": { "default": ["ctrl+shift+e"], "mac": ["cmd+shift+e"] }
     },
     {
       "id": "compose.close",

@@ -106,12 +106,15 @@ pub struct GmailConfig {
     pub batch_modify_min_threads: usize,
     /// Messages larger than this go through the `/upload` multipart endpoint.
     pub upload_threshold: usize,
+    /// People API host for contact photos (D-140; a mock server in tests).
+    pub people_base: String,
 }
 
 impl Default for GmailConfig {
     fn default() -> Self {
         Self {
             api_base: GMAIL_API_BASE.into(),
+            people_base: crate::contacts::PEOPLE_API_BASE.into(),
             revoke_url: auth::GOOGLE_REVOKE_URL.into(),
             user_id: "me".into(),
             pubsub_topic: None,
@@ -141,6 +144,8 @@ pub struct GmailProvider {
     cfg: GmailConfig,
     caps: ProviderCaps,
     client: Client,
+    /// People API (contact photos, D-140).
+    people: crate::contacts::PeopleClient,
     clock: Clock,
     labels: Mutex<LabelCache>,
 }
@@ -206,6 +211,7 @@ impl GmailProvider {
         if cfg.pubsub_topic.is_none() {
             caps.push = PushKind::Poll { every: cfg.poll_every };
         }
+        let people = crate::contacts::PeopleClient::new(http.clone(), &cfg.people_base, tokens.clone());
         let client = Client {
             http,
             base: cfg.api_base.trim_end_matches('/').to_owned(),
@@ -213,7 +219,7 @@ impl GmailProvider {
             tokens,
             quota,
         };
-        Self { cfg, caps, client, clock: system_clock(), labels: Mutex::new(LabelCache::default()) }
+        Self { cfg, caps, client, people, clock: system_clock(), labels: Mutex::new(LabelCache::default()) }
     }
 
     /// Replaces the clock (tests).
@@ -1075,5 +1081,13 @@ impl MailProvider for GmailProvider {
             r => r?,
         };
         auth::revoke_token(&self.client.http, &self.cfg.revoke_url, &token.token).await
+    }
+
+    async fn contact_photo(
+        &self,
+        email: &str,
+        sources: crate::contacts::ContactSources,
+    ) -> Result<Option<crate::contacts::ContactPhoto>, ProviderError> {
+        self.people.photo(email, sources).await
     }
 }

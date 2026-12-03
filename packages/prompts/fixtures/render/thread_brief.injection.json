@@ -1,5 +1,5 @@
 {
-  "feature": "brief",
+  "feature": "thread_brief",
   "name": "injection",
   "version": 1,
   "vars": {

@@ -88,6 +88,8 @@ fn worker_values_round_trip() {
             "DraftSaved" => round_trip::<worker::DraftSaved>(value),
             "SendRequest" => round_trip::<worker::SendRequest>(value),
             "SendAccepted" => round_trip::<worker::SendAccepted>(value),
+            "AvatarsRequest" => round_trip::<worker::AvatarsRequest>(value),
+            "AvatarsResponse" => round_trip::<worker::AvatarsResponse>(value),
             other => panic!("{name}: no Rust type for {other}"),
         };
         assert_eq!(&back, value, "{name}");

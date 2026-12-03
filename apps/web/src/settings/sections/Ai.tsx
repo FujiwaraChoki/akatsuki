@@ -83,6 +83,7 @@ const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
   { id: "rewrite", label: "Rewrite" },
   { id: "nl_search", label: "Search with AI" },
   { id: "triage", label: "Auto-triage" },
+  { id: "brief", label: "Home brief" },
   { id: "learn", label: "Memory" },
   { id: "dictation", label: "Dictation" },
 ];

@@ -4,6 +4,8 @@
 //! - [`apply_ops`]: visible state as a pure function of synced state and pending actions (§5.1).
 //! - [`rules`]: split and filter rule matching on metadata (§3.4).
 //! - [`aggregates`]: thread-level label keys derived from message keys (§4.4 step 3).
+//! - [`home`]: which inbox conversations are on Home, and why (D-140).
+//! - [`markdown`]: the composer's markdown subset → the HTML part of a message (D-141).
 //! - [`codes`]: the verification code in a sign-in email, for the reader's "Copy code" button.
 //!
 //! The TypeScript twin is `packages/mail-model` (interim: `convex/lib/model.ts`, D-126). Both run the
@@ -12,7 +14,9 @@
 pub mod aggregates;
 pub mod apply_ops;
 pub mod codes;
+pub mod home;
 pub mod label_key;
+pub mod markdown;
 pub mod rules;
 #[cfg(test)]
 mod shared_fixtures;

@@ -5,6 +5,7 @@
 //! through `worker.resolveThread`, accounts through `worker.userContext`. Ids the user does not own
 //! look exactly like ids that do not exist (`404 not_found`).
 
+pub mod avatars;
 pub mod bodies;
 pub mod compose;
 pub mod connect;
@@ -75,6 +76,8 @@ pub struct Services {
     pub(crate) connect: connect::ConnectFlows,
     /// Per-user limits (§13.4, D-397).
     pub limits: crate::limits::Limits,
+    /// Sender avatars: logo and photo lookups and their cache (D-140).
+    pub avatars: crate::avatars::Avatars,
 }
 
 impl std::fmt::Debug for Services {
@@ -116,6 +119,7 @@ impl Services {
             img_rate: Mutex::new(HashMap::new()),
             connect: connect::ConnectFlows::default(),
             limits: crate::limits::Limits::default(),
+            avatars: crate::avatars::Avatars::default(),
         }
     }
 
@@ -190,6 +194,7 @@ impl Services {
     /// Drops the cached context of a user, after their accounts changed (connect, D-383).
     pub fn forget_user(&self, user_id: &str) {
         self.contexts.lock().unwrap_or_else(|e| e.into_inner()).remove(user_id);
+        self.avatars.forget_context(user_id);
     }
 
     /// The entitled context of a user who must own `account_id`. A cached context that does not list

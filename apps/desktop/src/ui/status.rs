@@ -31,7 +31,11 @@ impl Workspace {
         let now = now_ms();
         let echo = self.toasts.last().filter(|toast| now - toast.at < ECHO_MS).map(|toast| toast.text.clone());
         let n = self.vm.ids.len();
-        let what = format!("{} · {} conversation{}", self.vm.folder.title(), n, if n == 1 { "" } else { "s" });
+        let what = match self.vm.folder {
+            crate::vm::mail::Folder::Home if n == 0 => "Home · all clear".to_owned(),
+            crate::vm::mail::Folder::Home => format!("Home · {n} need{} you", if n == 1 { "s" } else { "" }),
+            _ => format!("{} · {} conversation{}", self.vm.folder.title(), n, if n == 1 { "" } else { "s" }),
+        };
         let (left, left_color) = match echo {
             Some(e) => (e, t.secondary),
             None => (what, t.tertiary),

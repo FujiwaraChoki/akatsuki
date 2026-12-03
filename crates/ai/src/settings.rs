@@ -283,13 +283,16 @@ fn egress_what(feature: AiRouteFeature) -> &'static str {
         AiRouteFeature::Feature(f) => match f {
             AiFeature::Summarize | AiFeature::InstantReply | AiFeature::ExtractActions => "the thread you run this on",
             AiFeature::ThreadBrief => "the conversation you open and what Akatsuki remembers about you",
-            AiFeature::Write => "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you",
+            AiFeature::Write => {
+                "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you"
+            }
             AiFeature::Learn => "samples of your sent mail and what Akatsuki remembers about you",
             AiFeature::Compose => "your instruction, your draft and the thread you reply to",
             AiFeature::Rewrite => "the text you rewrite",
             AiFeature::Triage => "the headers and snippets of new mail",
             AiFeature::NlSearch => "your search and your label and split names",
             AiFeature::VoiceProfile => "samples of your sent mail",
+            AiFeature::Brief => "the headers and snippets of the mail on Home",
             AiFeature::Dictation => "your recording",
         },
     }

@@ -1,0 +1,17 @@
+{
+  "description": "D-140: POST /v1/avatars 200 body; null means draw initials. Must round-trip unchanged (crates/core::wire::worker, packages/wire/src/worker.ts).",
+  "type": "AvatarsResponse",
+  "value": {
+    "avatars": {
+      "ada@example.org": {
+        "kind": "photo",
+        "url": "https://sync.akatsuki.vc/v1/av/eyJhIjoiYiJ9.c2lnbmF0dXJl"
+      },
+      "billing@shop.example": {
+        "kind": "logo",
+        "url": "https://sync.akatsuki.vc/v1/av/eyJjIjoiZCJ9.c2lnbmF0dXJl"
+      },
+      "friend@gmail.com": null
+    }
+  }
+}

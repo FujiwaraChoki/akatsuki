@@ -15,6 +15,9 @@ use crate::commands::ids as cmd;
 /// A list in the sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Folder {
+    /// Home (D-140): the conversations that need the user today, with the brief. The default view on
+    /// launch; its rows come from [`MailVm::home_ids`].
+    Home,
     /// The inbox (with split tabs when the user has splits).
     #[default]
     Inbox,
@@ -50,7 +53,8 @@ pub enum Folder {
 
 impl Folder {
     /// The system lists in sidebar order.
-    pub const SYSTEM: [Folder; 9] = [
+    pub const SYSTEM: [Folder; 10] = [
+        Folder::Home,
         Folder::Inbox,
         Folder::Starred,
         Folder::Snoozed,
@@ -65,6 +69,7 @@ impl Folder {
     /// Title.
     pub fn title(&self) -> String {
         match self {
+            Folder::Home => "Home".into(),
             Folder::Inbox => "Inbox".into(),
             Folder::Starred => "Starred".into(),
             Folder::Sent => "Sent".into(),
@@ -90,13 +95,14 @@ impl Folder {
             Folder::Spam => "sys:spam",
             Folder::Trash => "sys:trash",
             Folder::Label { key, .. } => key,
-            Folder::Reminders | Folder::All | Folder::Search { .. } => return None,
+            Folder::Home | Folder::Reminders | Folder::All | Folder::Search { .. } => return None,
         })
     }
 
     /// The folder a `go.*` command opens.
     pub fn for_command(id: &str) -> Option<Folder> {
         Some(match id {
+            sc::GO_HOME => Folder::Home,
             sc::GO_INBOX => Folder::Inbox,
             sc::GO_STARRED => Folder::Starred,
             sc::GO_SENT => Folder::Sent,
@@ -243,9 +249,16 @@ pub struct MailVm {
     pub open: Option<String>,
     /// Search hits (for `Folder::Search`).
     pub hits: Vec<String>,
+    /// Home's rows in screen order (for `Folder::Home`), set by the workspace before each refresh.
+    pub home_ids: Vec<String>,
 }
 
 impl MailVm {
+    /// The view on launch: Home.
+    pub fn home() -> Self {
+        Self { folder: Folder::Home, ..Self::default() }
+    }
+
     /// Sets the split tabs from `splits.list`. The "Other" tab comes last.
     pub fn set_splits(&mut self, splits: &[SplitView]) {
         let mut sorted: Vec<&SplitView> = splits.iter().collect();
@@ -273,7 +286,7 @@ impl MailVm {
     pub fn query(&self) -> Option<ListQuery> {
         let label_key = match (&self.folder, &self.tab) {
             (Folder::Inbox, Some(tab)) if !self.tabs.is_empty() => Some(tab.clone()),
-            (Folder::Reminders | Folder::Search { .. }, _) => return None,
+            (Folder::Home | Folder::Reminders | Folder::Search { .. }, _) => return None,
             (f, _) => f.label_key().map(str::to_owned),
         };
         Some(ListQuery { label_key, account_id: self.account.clone(), unread_only: false })
@@ -286,6 +299,7 @@ impl MailVm {
         let ids = match self.query() {
             Some(q) => store.list_ids(&q)?,
             None if matches!(self.folder, Folder::Reminders) => store.reminder_ids(self.account.as_deref())?,
+            None if matches!(self.folder, Folder::Home) => self.home_ids.clone(),
             None => {
                 // Search hits that still exist and are not deleted.
                 let known: BTreeSet<String> = store.summaries(&self.hits)?.into_iter().map(|s| s.id).collect();
@@ -422,7 +436,7 @@ impl MailVm {
                     if !self.selected.is_empty() {
                         self.selected.clear();
                         self.anchor = None;
-                    } else if !matches!(self.folder, Folder::Inbox) {
+                    } else if !matches!(self.folder, Folder::Inbox | Folder::Home) {
                         self.go(Folder::Inbox, store)?;
                     }
                 }
@@ -737,6 +751,28 @@ mod tests {
         assert_eq!(vm.handle(sc::THREAD_REPLY, &store).unwrap(), Intent::None);
         assert_eq!(vm.handle(sc::COMPOSE_NEW, &store).unwrap(), Intent::Compose);
         assert_eq!(vm.handle("nonsense", &store).unwrap(), Intent::Unhandled);
+    }
+
+    #[test]
+    fn home_is_a_list_of_its_own() {
+        let (store, mut vm) = seeded();
+        vm.home_ids = vec!["t-review".into(), "t-board".into()];
+        vm.handle(sc::GO_HOME, &store).unwrap();
+        assert_eq!(vm.folder, Folder::Home);
+        assert_eq!(vm.ids, vec!["t-review", "t-board"], "screen order, not date order");
+        assert_eq!(Folder::SYSTEM[0], Folder::Home);
+        vm.handle(sc::NAV_NEXT, &store).unwrap();
+        let intent = vm.handle(sc::THREAD_ARCHIVE, &store).unwrap();
+        assert_eq!(intent, Intent::Apply { thread_ids: vec!["t-board".into()], kind: ActionKind::Archive });
+        assert_eq!(
+            vm.handle(sc::THREAD_REPLY, &store).unwrap(),
+            Intent::Reply { thread_id: "t-board".into(), all: false }
+        );
+        assert_eq!(vm.handle(sc::NAV_OPEN, &store).unwrap(), Intent::Open("t-board".into()));
+        vm.handle(sc::NAV_BACK, &store).unwrap();
+        vm.handle(sc::NAV_BACK, &store).unwrap();
+        assert_eq!(vm.folder, Folder::Home, "Escape does not leave Home");
+        assert_eq!(MailVm::home().folder, Folder::Home);
     }
 
     #[test]

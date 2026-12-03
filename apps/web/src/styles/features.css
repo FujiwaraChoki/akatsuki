@@ -273,9 +273,6 @@ fieldset.ak-thread__reply {
 .ak-auth__column {
   min-height: 72vh;
 }
-.ak-onboarding__inner {
-  width: min(520px, 100%);
-}
 .ak-auth__headline {
   margin: 0;
   font-family: var(--text-brand-title-font);
@@ -330,7 +327,7 @@ fieldset.ak-thread__reply {
 .ak-auth__actions .ak-button--lg {
   width: 100%;
 }
-/* Quiet text buttons: "Send a sign-in link instead", "I'll do this later". */
+/* Quiet text buttons: "Send a sign-in link instead", "Sign out". */
 .ak-auth__text {
   justify-self: center;
   min-height: 28px;
@@ -463,25 +460,493 @@ fieldset.ak-thread__reply {
   }
 }
 
+/* ───────────── onboarding (D-142): five steps under a rising dawn ───────────── */
+
+.ak-onboarding {
+  --ak-rise: 0;
+  --ak-horizon-y: 14vh;
+}
+.ak-onboarding__top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 72px;
+  margin: 0 calc(-1 * var(--ak-auth-pad));
+  padding: 0 var(--space-3);
+  background: linear-gradient(var(--background) 60%, transparent);
+}
+.ak-onboarding__dot {
+  position: static;
+  margin: 0 0 0 -6px;
+}
+.ak-onboarding__aside {
+  justify-self: end;
+}
+.ak-onboarding__inner {
+  width: min(560px, 100%);
+  padding: max(var(--space-5), calc(16vh - 72px)) 0 calc(var(--ak-horizon-y) + 22vh);
+}
+/* Each step arrives: its blocks rise in, one after another. */
+.ak-onboarding__inner > * {
+  animation: ak-ob-in 640ms var(--ease-cine) both;
+}
+.ak-onboarding__inner > :nth-child(2) {
+  animation-delay: 60ms;
+}
+.ak-onboarding__inner > :nth-child(3) {
+  animation-delay: 120ms;
+}
+.ak-onboarding__inner > :nth-child(4) {
+  animation-delay: 180ms;
+}
+.ak-onboarding__inner > :nth-child(n + 5) {
+  animation-delay: 240ms;
+}
+@keyframes ak-ob-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* The steps: a hairline each, the current one in dawn, the done ones in ink. */
+.ak-steps {
+  display: flex;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ak-steps__item {
+  display: grid;
+  gap: 7px;
+  width: 72px;
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size);
+  line-height: 1;
+}
+.ak-steps__bar {
+  position: relative;
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: var(--ak-line);
+  overflow: hidden;
+}
+.ak-steps__bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--fg-text);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 600ms var(--ease-cine);
+}
+.ak-steps__item[data-state="done"] {
+  color: var(--ak-fg-70);
+}
+.ak-steps__item[data-state="done"] .ak-steps__bar::after {
+  transform: none;
+}
+.ak-steps__item[data-state="current"] {
+  color: var(--fg-text);
+}
+.ak-steps__item[data-state="current"] .ak-steps__bar::after {
+  background: var(--dawn);
+  transform: none;
+  transition-delay: 120ms;
+}
+
 .ak-onboarding__title {
   margin: 0;
 }
 .ak-onboarding__title--step {
   font-size: var(--text-app-empty-size);
   line-height: var(--text-app-empty-line-height);
+  letter-spacing: var(--text-app-empty-tracking);
 }
 .ak-onboarding__lede {
-  max-width: 44ch;
+  max-width: 46ch;
   margin: var(--space-2) 0 var(--space-4);
   color: var(--ak-fg-70);
   font-size: 15px;
   line-height: 1.55;
 }
-.ak-onboarding__skip {
-  display: block;
-  margin: var(--space-3) auto 0;
+.ak-onboarding__lede .ak-kbd {
+  margin: 0 2px;
 }
-/* Providers: the landing's ruled specimen rows. */
+.ak-onboarding__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.ak-onboarding__actions .ak-button--lg {
+  min-width: 200px;
+}
+.ak-onboarding__actions .ak-button__kbd {
+  margin-left: 10px;
+}
+.ak-onboarding__features {
+  margin-bottom: 0;
+}
+.ak-onboarding__fine {
+  max-width: 52ch;
+  margin: var(--space-3) 0 0;
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size);
+  line-height: 1.6;
+}
+.ak-onboarding__status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: var(--space-2) 0 0;
+  color: var(--ak-fg-70);
+}
+/* A living dot: syncing, finishing. */
+.ak-onboarding__pulse {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--dawn);
+  animation: ak-ob-pulse 1.6s var(--ease-in-out, ease-in-out) infinite;
+}
+@keyframes ak-ob-pulse {
+  50% {
+    opacity: 0.25;
+    transform: scale(0.7);
+  }
+}
+.ak-onboarding__mark {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--ak-line);
+  border-radius: var(--radius-xl);
+  color: var(--fg-text);
+}
+
+/* The dawn: a glow on the horizon that grows with every step, and the sun that clears it at the end. */
+.ak-dawn {
+  position: fixed;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--ak-horizon-y);
+  height: 46vh;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ak-dawn__band {
+  position: absolute;
+  inset: 0;
+  opacity: calc(0.35 + var(--ak-rise) * 0.65);
+  background:
+    radial-gradient(
+      14% 34% at 50% 100%,
+      color-mix(in srgb, var(--dawn) calc(var(--ak-wash) * 0.9), transparent) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      38% 62% at 50% 100%,
+      color-mix(in srgb, var(--dawn) var(--ak-wash), transparent) 0%,
+      color-mix(in srgb, var(--dawn) calc(var(--ak-wash) * 0.45), transparent) 35%,
+      color-mix(in srgb, var(--dawn) calc(var(--ak-wash) * 0.12), transparent) 70%,
+      transparent 100%
+    );
+  transition: opacity 1.2s var(--ease-cine);
+  animation: ak-fade-in var(--duration-slow) var(--ease-cine) both;
+}
+.ak-dawn__sun {
+  --ak-sun: min(30vmin, 280px);
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: var(--ak-sun);
+  height: var(--ak-sun);
+  border-radius: var(--radius-full);
+  background: radial-gradient(
+    circle,
+    var(--dawn) 0%,
+    var(--dawn) 52%,
+    color-mix(in srgb, var(--dawn) 40%, transparent) 62%,
+    transparent 71%
+  );
+  transform: translate(-50%, calc(100% - var(--ak-rise) * var(--ak-rise) * 48%));
+  transition: transform 1.6s var(--ease-cine);
+}
+.ak-dawn__line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  opacity: var(--ak-horizon-o);
+  background: linear-gradient(
+    90deg,
+    transparent 2%,
+    color-mix(in srgb, var(--dawn) 35%, transparent) 18%,
+    var(--dawn) 36%,
+    var(--dawn) 64%,
+    color-mix(in srgb, var(--dawn) 35%, transparent) 82%,
+    transparent 98%
+  );
+  animation: ak-draw var(--duration-slow) var(--ease-cine) both;
+}
+/* Below the horizon: the faintest reflection. */
+.ak-onboarding::after {
+  content: "";
+  position: fixed;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--ak-horizon-y);
+  background: radial-gradient(
+    40% 60% at 50% 0%,
+    color-mix(in srgb, var(--dawn) calc(var(--ak-wash) * 0.25 * var(--ak-rise)), transparent),
+    transparent
+  );
+  pointer-events: none;
+}
+
+/* Welcome: three promises as ruled rows. */
+.ak-promises {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ak-line);
+}
+.ak-promises__item {
+  --i: 0;
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: var(--space-1-5);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--ak-line);
+  animation: ak-ob-in 640ms var(--ease-cine) both;
+  animation-delay: calc(180ms + var(--i) * 90ms);
+}
+.ak-promises__num {
+  padding-top: 2px;
+  color: var(--dawn);
+  font-family: var(--font-mono);
+  font-size: var(--text-app-meta-size);
+}
+.ak-promises__text {
+  display: grid;
+  gap: 4px;
+}
+.ak-promises__title {
+  font-size: 15px;
+  font-weight: var(--text-app-body-strong-weight);
+}
+.ak-promises__body {
+  color: var(--ak-fg-70);
+  line-height: 1.55;
+}
+
+/* Keys: a practice inbox and the five keys under it. */
+.ak-practice {
+  position: relative;
+  border: 1px solid var(--ak-line);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  overflow: hidden;
+}
+.ak-practice__list {
+  min-height: 212px;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+.ak-practice__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 128px 1fr auto;
+  gap: var(--space-1-5);
+  align-items: center;
+  height: 40px;
+  padding: 0 var(--space-2);
+  color: var(--ak-fg-80);
+  transition:
+    height 220ms var(--ease-out),
+    opacity 220ms var(--ease-out),
+    transform 220ms var(--ease-out);
+}
+.ak-practice__row[data-current] {
+  background: var(--ak-surface-strong);
+  color: var(--fg-text);
+}
+.ak-practice__row[data-current]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--dawn);
+}
+.ak-practice__row[data-leaving] {
+  height: 0;
+  opacity: 0;
+  transform: translateX(24px);
+}
+.ak-practice__from {
+  overflow: hidden;
+  font-weight: var(--text-app-body-strong-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-practice__subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-practice__time {
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size);
+  font-variant-numeric: tabular-nums;
+}
+.ak-practice__reply {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 var(--space-2);
+  border-top: 1px solid var(--ak-line);
+  color: var(--ak-fg-70);
+  animation: ak-ob-in 260ms var(--ease-out) both;
+}
+.ak-practice__caret {
+  width: 1px;
+  height: 18px;
+  background: var(--dawn);
+  animation: ak-caret 1s steps(1) infinite;
+}
+.ak-practice__palette {
+  position: absolute;
+  z-index: 2;
+  top: 18px;
+  left: 50%;
+  display: grid;
+  width: min(300px, 80%);
+  padding: 6px;
+  border: 1px solid var(--ak-line);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  box-shadow: var(--ak-pop);
+  transform: translateX(-50%);
+  animation: ak-ob-pop 180ms var(--ease-out) both;
+}
+@keyframes ak-ob-pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -4px) scale(0.98);
+  }
+}
+.ak-practice__search {
+  padding: 8px 10px 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--ak-line);
+  color: var(--ak-fg-60);
+}
+.ak-practice__cmd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: var(--ak-fg-80);
+}
+.ak-practice__cmd[data-current] {
+  background: var(--ak-surface-strong);
+  color: var(--fg-text);
+}
+.ak-keys {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ak-keys__key {
+  position: relative;
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: var(--space-1-5) 12px;
+  border: 1px solid var(--ak-line);
+  border-radius: var(--radius-lg);
+  /* Opaque: on a phone the cards scroll across the fixed horizon. */
+  background: var(--background);
+  color: var(--fg-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 200ms var(--ease-out),
+    background 200ms var(--ease-out);
+}
+.ak-keys__key:hover {
+  border-color: var(--ak-stroke);
+}
+.ak-keys__key::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  box-shadow: inset 0 0 0 1px var(--ak-line-strong);
+  transition:
+    background 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out);
+}
+.ak-keys__key[data-tried] {
+  border-color: color-mix(in srgb, var(--dawn) 28%, var(--ak-line));
+}
+.ak-keys__key[data-tried]::after {
+  background: var(--dawn);
+  box-shadow: none;
+  animation: ak-ob-tick 360ms var(--ease-cine);
+}
+@keyframes ak-ob-tick {
+  from {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+.ak-keys__cap .ak-kbd__key {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+.ak-keys__label {
+  font-weight: var(--text-app-body-strong-weight);
+}
+.ak-keys__does {
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size);
+  line-height: 1.4;
+}
+
+/* Mailbox: the landing's ruled specimen rows, each with its provider's mark. */
 .ak-connect {
   display: grid;
   margin: 0;
@@ -490,20 +955,24 @@ fieldset.ak-thread__reply {
   border-top: 1px solid var(--ak-line);
 }
 .ak-connect > li {
+  --i: 0;
   border-bottom: 1px solid var(--ak-line);
+  animation: ak-ob-in 640ms var(--ease-cine) both;
+  animation-delay: calc(160ms + var(--i) * 80ms);
 }
 .ak-connect__card {
   display: flex;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
   width: 100%;
-  min-height: 64px;
-  padding: var(--space-1) var(--space-1-5);
+  min-height: 80px;
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-1);
   border: 0;
   background: none;
   color: var(--fg-text);
   text-align: left;
   cursor: pointer;
+  transition: background 160ms var(--ease-out);
 }
 .ak-connect__card:hover {
   background: var(--ak-surface);
@@ -515,10 +984,28 @@ fieldset.ak-thread__reply {
   opacity: var(--opacity-fg-muted);
   cursor: progress;
 }
+.ak-connect__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid var(--ak-line);
+  border-radius: var(--radius-xl);
+  background: var(--background);
+  color: var(--fg-text);
+  transition:
+    border-color 160ms var(--ease-out),
+    transform 260ms var(--ease-cine);
+}
+.ak-connect__card:hover .ak-connect__icon {
+  border-color: var(--ak-stroke);
+  transform: translateY(-2px);
+}
 .ak-connect__text {
   display: grid;
   flex: 1;
-  gap: 2px;
+  gap: 3px;
 }
 .ak-connect__title {
   font-size: 15px;
@@ -533,6 +1020,100 @@ fieldset.ak-thread__reply {
 }
 .ak-connect__arrow {
   color: var(--ak-fg-60);
+  transition: transform 260ms var(--ease-cine);
+}
+.ak-connect__card:hover .ak-connect__arrow {
+  color: var(--fg-text);
+  transform: translateX(3px);
+}
+
+/* Ready: the mailboxes that just arrived. */
+.ak-ready {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ak-line);
+}
+.ak-ready__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: 56px;
+  border-bottom: 1px solid var(--ak-line);
+}
+.ak-ready__icon {
+  flex: none;
+  color: var(--fg-text);
+}
+.ak-ready__email {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--text-app-body-strong-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-ready__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ak-fg-70);
+  font-size: var(--text-app-meta-size);
+}
+.ak-onboarding[data-step="ready"] .ak-auth__period::after {
+  animation: ak-ob-sun 1.4s var(--ease-cine) 400ms both;
+}
+@keyframes ak-ob-sun {
+  from {
+    transform: translateY(0.35em);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 719px) {
+  .ak-onboarding__top {
+    grid-template-columns: auto 1fr auto;
+  }
+  .ak-steps__item {
+    width: auto;
+    flex: 1;
+  }
+  .ak-steps__item:not([data-state="current"]) .ak-steps__label {
+    visibility: hidden;
+  }
+  .ak-keys {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ak-practice__row {
+    grid-template-columns: 96px 1fr auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ak-onboarding__inner > *,
+  .ak-promises__item,
+  .ak-connect > li,
+  .ak-dawn__band,
+  .ak-dawn__line,
+  .ak-onboarding__pulse,
+  .ak-practice__reply,
+  .ak-practice__palette,
+  .ak-practice__caret,
+  .ak-keys__key[data-tried]::after,
+  .ak-onboarding[data-step="ready"] .ak-auth__period::after {
+    animation: none;
+  }
+  .ak-steps__bar::after,
+  .ak-steps__item[data-state="current"] .ak-steps__bar::after,
+  .ak-dawn__band,
+  .ak-dawn__sun,
+  .ak-practice__row,
+  .ak-keys__key,
+  .ak-keys__key::after,
+  .ak-connect__card,
+  .ak-connect__icon,
+  .ak-connect__arrow {
+    transition: none;
+  }
 }
 .ak-imap {
   width: 100%;
@@ -1065,7 +1646,12 @@ fieldset.ak-thread__reply {
   color: var(--fg-text);
 }
 .ak-compose__undo {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-size: var(--text-app-meta-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* A narrow composer keeps the footer on one line: Send later and Write with AI drop their keycaps first. */
 @container (max-width: 420px) {
@@ -1091,7 +1677,9 @@ fieldset.ak-thread__reply {
   }
 }
 .ak-compose__spacer {
+  display: flex;
   flex: 1;
+  min-width: 0;
 }
 .ak-compose__where {
   margin: 6px 0 0;
@@ -1266,6 +1854,11 @@ fieldset.ak-thread__reply {
 }
 .ak-ai__suggest {
   margin: var(--space-2) 0 0;
+}
+/* Scrolled into view above the sticky reply box (.ak-thread__reply: 40px box, its padding, a little air). */
+.ak-ai__suggest,
+.ak-ai__found {
+  scroll-margin-bottom: calc(40px + var(--space-3) + 20px + var(--space-2));
 }
 .ak-ai__replies {
   display: flex;
@@ -1937,5 +2530,112 @@ p.ak-memory__code {
   .ak-sum__text[data-streaming]::after,
   .ak-code:focus-within .ak-code__cell[data-current]:not([data-filled])::after {
     animation: none;
+  }
+}
+
+/* ───────────── composer: inline in a Home item (D-140), markdown preview (D-141) ───────────── */
+.ak-compose-home,
+.ak-compose-host {
+  display: contents;
+}
+/* On wide screens the inline composer sits in the item's slot; on phones it stays the full-screen sheet. */
+@media (min-width: 769px) {
+  .ak-compose[data-docked="inline"] {
+    position: static;
+    z-index: auto;
+    width: auto;
+    max-height: 420px;
+    margin-top: var(--space-1-5);
+    padding: var(--space-1-5) var(--space-2) var(--space-1);
+    border: 1px solid var(--ak-line-strong);
+    border-radius: var(--radius-lg);
+    animation: ak-pop-in var(--duration-quick) var(--ease-out);
+  }
+  .ak-compose[data-docked="inline"] .ak-compose__text {
+    min-height: 84px;
+  }
+}
+.ak-compose__preview-toggle,
+.ak-compose__expand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ak-fg-60);
+  font-size: var(--text-app-meta-size, 12px);
+}
+.ak-compose__preview-toggle[aria-pressed="true"] {
+  color: var(--fg-text);
+}
+.ak-compose__expand {
+  order: 1;
+}
+.ak-compose__close {
+  order: 2;
+}
+.ak-compose__preview {
+  flex: 1;
+  min-height: 84px;
+  overflow: auto;
+  color: var(--fg-text);
+  font-family: var(--text-app-reading-font);
+  font-size: var(--text-app-reading-size);
+  line-height: var(--text-app-reading-line-height);
+  overflow-wrap: anywhere;
+}
+.ak-compose__preview > :first-child {
+  margin-top: 0;
+}
+.ak-compose__preview p,
+.ak-compose__preview ul,
+.ak-compose__preview ol,
+.ak-compose__preview pre,
+.ak-compose__preview blockquote {
+  margin: 0 0 0.75em;
+}
+.ak-compose__preview h1,
+.ak-compose__preview h2,
+.ak-compose__preview h3 {
+  margin: 0 0 0.5em;
+  font-size: 1.15em;
+  font-weight: 600;
+}
+.ak-compose__preview h1 {
+  font-size: 1.3em;
+}
+.ak-compose__preview ul,
+.ak-compose__preview ol {
+  padding-left: 1.4em;
+}
+/* Quotes are indent and a muted colour, never a rule (D-135). */
+.ak-compose__preview blockquote {
+  margin-left: 0;
+  padding-left: 1em;
+  color: var(--ak-fg-70);
+}
+.ak-compose__preview code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--ak-surface-strong);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.ak-compose__preview pre {
+  padding: var(--space-1) var(--space-1-5);
+  border-radius: var(--radius-md);
+  background: var(--ak-surface);
+  overflow-x: auto;
+}
+.ak-compose__preview pre code {
+  padding: 0;
+  background: none;
+}
+.ak-compose__preview a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+/* Inline on Home the reply is short: the subject is the thread's, so its row is hidden (it stays in the draft). */
+@media (min-width: 769px) {
+  .ak-compose[data-docked="inline"] .ak-compose__row:has(> .ak-compose__subject) {
+    display: none;
   }
 }

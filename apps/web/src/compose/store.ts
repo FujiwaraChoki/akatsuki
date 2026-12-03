@@ -20,8 +20,20 @@ export interface ComposerState {
   session: number;
   /** Focus is inside the composer: its keys (compose scope) win over the mail list's. */
   focused: boolean;
-  /** A reply, reply-all or forward waiting for its thread to load. */
-  pending: { threadId: ThreadId; mode: "reply" | "reply_all" | "forward"; body?: string } | null;
+  /** A reply, reply-all or forward waiting for its thread to load. `inline`: open it inside Home's item. */
+  pending: {
+    threadId: ThreadId;
+    mode: "reply" | "reply_all" | "forward";
+    body?: string;
+    inline?: boolean;
+  } | null;
+  /**
+   * The thread whose Home item shows the open draft inline (D-140), or null when the draft is in the regular
+   * composer. "Open in composer" (`compose.expand`) clears it; the editor keeps its state either way.
+   */
+  inline: ThreadId | null;
+  /** Where Home wants the inline composer (the selected item's slot). */
+  slot: HTMLElement | null;
   /** A new message waiting for the accounts to load (deep link, `c` on a cold start). */
   pendingNew: { to?: string; subject?: string; body?: string } | null;
   sends: PendingSend[];
@@ -37,6 +49,8 @@ let state: ComposerState = {
   pendingNew: null,
   sends: [],
   request: null,
+  inline: null,
+  slot: null,
 };
 const listeners = new Set<() => void>();
 let seq = 0;
@@ -57,17 +71,32 @@ export const composer = {
     };
   },
   open(draft: LocalDraft) {
-    set({ draft, session: state.session + 1, pending: null, pendingNew: null, request: null });
+    const inline = state.pending?.inline && draft.threadId ? (draft.threadId as ThreadId) : null;
+    set({ draft, session: state.session + 1, pending: null, pendingNew: null, request: null, inline });
   },
   /** Keeps the open draft object in sync with the editor (no remount). */
   update(draft: LocalDraft) {
     if (state.draft?.clientDraftId === draft.clientDraftId) state = { ...state, draft };
   },
   close() {
-    set({ draft: null, focused: false, request: null });
+    set({ draft: null, focused: false, request: null, inline: null });
   },
-  requestReply(threadId: ThreadId, mode: "reply" | "reply_all" | "forward", body?: string) {
-    set({ pending: { threadId, mode, ...(body !== undefined && { body }) } });
+  requestReply(
+    threadId: ThreadId,
+    mode: "reply" | "reply_all" | "forward",
+    body?: string,
+    opts: { inline?: boolean } = {},
+  ) {
+    set({
+      pending: { threadId, mode, ...(body !== undefined && { body }), ...(opts.inline && { inline: true }) },
+    });
+  },
+  /** Moves an inline draft into the regular composer (the editor is not remounted). */
+  expand() {
+    if (state.inline) set({ inline: null });
+  },
+  setSlot(slot: HTMLElement | null) {
+    if (state.slot !== slot) set({ slot });
   },
   requestNew(p: { to?: string; subject?: string; body?: string } = {}) {
     set({ pendingNew: p });
@@ -103,6 +132,8 @@ export const composer = {
       pendingNew: null,
       sends: [],
       request: null,
+      inline: null,
+      slot: null,
     };
     for (const l of [...listeners]) l();
   },

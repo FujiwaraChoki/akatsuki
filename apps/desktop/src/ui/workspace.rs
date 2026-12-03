@@ -25,7 +25,8 @@ use crate::keys::{self, MatchResult, Matcher};
 use crate::render::message::Rendered;
 use crate::theme::{Theme, ThemePref};
 use crate::vm::actions::{self, AccountCtx};
-use crate::vm::compose::{Attachment, AttachmentState, Draft, PendingSend};
+use crate::vm::compose::{Attachment, AttachmentState, ComposeKind, Draft, PendingSend};
+use crate::vm::home::{HandledVerb, HomeVm};
 use crate::vm::mail::{ActionKind, Folder, Intent, MailVm, plan};
 use crate::vm::time;
 
@@ -248,6 +249,8 @@ pub struct ComposeState {
     pub dictation: Option<crate::backend::DictationState>,
     /// The worker holds a newer copy (version); saving waits for "Keep this one".
     pub conflict: Option<u64>,
+    /// A reply written in place on Home ("Open in composer" clears it).
+    pub inline: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -323,6 +326,13 @@ pub struct Workspace {
     pub(crate) nl_request: Option<u64>,
     pub(crate) forms: super::settings_extra::Forms,
     pub(crate) hud: Vec<(String, i64)>,
+    /// Home (the view on launch).
+    pub(crate) home: HomeVm,
+    /// The user's send-as addresses (lowercased).
+    pub(crate) identities: Vec<String>,
+    pub(crate) home_scroll: ScrollHandle,
+    /// The child index of each Home row in the scrolled page (for scrolling to the cursor).
+    pub(crate) home_children: Vec<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -399,7 +409,7 @@ impl Workspace {
             paths,
             session: SessionState::Connecting,
             signin: SignIn { email, code, code_sent: false, status: None },
-            vm: MailVm::default(),
+            vm: MailVm::home(),
             focus: cx.focus_handle(),
             list_scroll: UniformListScrollHandle::new(),
             reading_scroll: ScrollHandle::new(),
@@ -431,6 +441,10 @@ impl Workspace {
             nl_request: None,
             forms: super::settings_extra::Forms::new(cx),
             hud: Vec::new(),
+            home: HomeVm::default(),
+            identities: Vec::new(),
+            home_scroll: ScrollHandle::new(),
+            home_children: Vec::new(),
             _subs: subs,
         };
         this.apply_motion();
@@ -564,7 +578,9 @@ impl Workspace {
                     self.refresh(cx);
                     window.focus(&self.focus);
                 } else {
-                    self.vm = MailVm::default();
+                    self.vm = MailVm::home();
+                    self.home = HomeVm::default();
+                    self.identities.clear();
                     self.thread = None;
                     self.compose = None;
                     self.overlay = Overlay::None;
@@ -578,7 +594,14 @@ impl Workspace {
                 self.splits = splits;
                 self.refresh(cx);
             }
-            Event::AiSettings(s) => self.ai_settings = s,
+            Event::AiSettings(s) => {
+                self.ai_settings = s;
+                self.maybe_brief();
+            }
+            Event::Identities(ids) => {
+                self.identities = ids;
+                self.refresh(cx);
+            }
             Event::Body { message_id, result } => {
                 if let Some(t) = &mut self.thread
                     && t.messages.iter().any(|m| m.id.as_str() == message_id)
@@ -621,6 +644,11 @@ impl Workspace {
                 if self.pending_send.as_ref().is_some_and(|p| p.client_send_id == client_send_id) {
                     self.pending_send = None;
                 }
+                // An undone reply from Home brings its conversation back.
+                if let Some(ComposeKind::Reply { thread_id, .. }) = reopen.as_ref().map(|d| &d.kind) {
+                    self.home.unhandle(thread_id);
+                    self.refresh(cx);
+                }
                 match (reopen, error) {
                     (Some(draft), None) => {
                         self.open_compose(draft, window, cx);
@@ -636,7 +664,7 @@ impl Workspace {
                 }
             }
             Event::Ai { request, event } => {
-                if !self.on_feature_ai(request, &event, window, cx) {
+                if !self.on_home_ai(request, &event) && !self.on_feature_ai(request, &event, window, cx) {
                     self.on_ai(request, event);
                 }
             }
@@ -685,7 +713,9 @@ impl Workspace {
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         let before_open = self.vm.open.clone();
         {
-            let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
+            let store = self.backend.store.clone();
+            let store = store.lock().unwrap_or_else(|e| e.into_inner());
+            self.refresh_home(&store);
             let _ = self.vm.refresh(&store);
             let mut keys: Vec<String> =
                 ["sys:inbox", "sys:drafts", "sys:spam"].iter().map(|s| (*s).to_owned()).collect();
@@ -711,6 +741,7 @@ impl Workspace {
                 }
             }
         }
+        self.maybe_brief();
         cx.notify();
     }
 
@@ -1140,6 +1171,7 @@ impl Workspace {
                 return cx.notify();
             }
             sc::COMPOSE_ATTACH => return self.attach_dialog(window, cx),
+            sc::COMPOSE_EXPAND => return self.expand_compose(window, cx),
             _ => {}
         }
         if self.run_feature_command(id, window, cx) {
@@ -1174,6 +1206,7 @@ impl Workspace {
             self.thread = None;
             return cx.notify();
         }
+        let was_home = self.vm.folder == Folder::Home;
         let intent = {
             let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
             self.vm.handle(id, &store).unwrap_or(Intent::None)
@@ -1185,7 +1218,10 @@ impl Workspace {
             }
         } else {
             self.thread = None;
-            self.list_scroll.scroll_to_item(self.vm.cursor, gpui::ScrollStrategy::Center);
+            self.home_after_command();
+        }
+        if !was_home && self.vm.folder == Folder::Home {
+            self.maybe_brief();
         }
         cx.notify();
     }
@@ -1196,6 +1232,9 @@ impl Workspace {
             Intent::Open(id) => self.open_thread(&id, cx),
             Intent::Apply { thread_ids, kind } => {
                 let here = self.vm.folder.clone();
+                if here == Folder::Home && kind == ActionKind::Archive {
+                    self.home.handle(&thread_ids, HandledVerb::Done, now_ms());
+                }
                 let plans = plan(kind, &thread_ids, &here, &self.store());
                 match plans {
                     Ok(p) => {
@@ -1209,11 +1248,17 @@ impl Workspace {
                     Err(e) => self.toast(e.to_string(), false, cx),
                 }
             }
+            // On Home, `h` is "tomorrow morning" without a picker.
+            Intent::Snooze(ids) if self.vm.folder == Folder::Home => self.home_snooze(ids, cx),
             Intent::Snooze(ids) => self.open_palette(Overlay::Picker(PickerKind::Snooze(ids)), window, cx),
             Intent::Remind(id) => self.open_palette(Overlay::Picker(PickerKind::Remind(id)), window, cx),
             Intent::Label(ids) => self.open_palette(Overlay::Picker(PickerKind::Label(ids)), window, cx),
             Intent::Move(ids) => self.open_palette(Overlay::Picker(PickerKind::Move(ids)), window, cx),
             Intent::GoLabel => self.open_palette(Overlay::Picker(PickerKind::GoLabel), window, cx),
+            // On Home, `r` writes in place under the conversation.
+            Intent::Reply { thread_id, all: false } if self.vm.folder == Folder::Home && self.vm.open.is_none() => {
+                self.home_reply(&thread_id, window, cx)
+            }
             Intent::Reply { thread_id, all } => self.reply(&thread_id, Some(all), window, cx),
             Intent::Forward(thread_id) => self.reply(&thread_id, None, window, cx),
             Intent::Unsubscribe(thread_id) => {
@@ -1484,6 +1529,7 @@ impl Workspace {
             ai_undo: None,
             dictation: None,
             conflict: None,
+            inline: false,
             _subs: subs,
         });
         if let Some(c) = &self.compose {
@@ -1573,8 +1619,17 @@ impl Workspace {
         self.backend.cancel_dictation();
         let draft = Self::read_draft(c, cx);
         self.backend.save_local_draft(&draft);
+        let reply_to = match &draft.kind {
+            ComposeKind::Reply { thread_id, .. } if self.vm.folder == Folder::Home => Some(thread_id.clone()),
+            _ => None,
+        };
         match self.backend.send(draft, self.settings.undo_send_seconds, at) {
             Ok(p) => {
+                // A reply sent from Home folds its conversation into "Handled".
+                if let Some(t) = reply_to {
+                    self.home.handle(&[t], HandledVerb::Replied, now_ms());
+                    self.refresh(cx);
+                }
                 if p.later {
                     let when = time::full_time(p.send_at, &self.tz);
                     self.toast(format!("Scheduled for {when}"), true, cx);
@@ -1650,7 +1705,32 @@ impl Workspace {
         }
         let t = self.theme;
         let width = f32::from(window.viewport_size().width);
-        let content: AnyElement = if self.three_panes(window) {
+        let on_home = self.vm.folder == Folder::Home;
+        let content: AnyElement = if on_home && self.three_panes(window) {
+            // Home is one centred column; an open conversation takes its place, the composer its side.
+            let slot = (width * 0.38).clamp(420., 720.);
+            let main =
+                if self.vm.open.is_some() { self.render_reading(window, cx) } else { self.render_home(window, cx) };
+            let composer = self.compose.is_some() && self.inline_reply_thread().is_none();
+            div()
+                .size_full()
+                .flex()
+                .child(div().flex_1().min_w(px(0.)).h_full().child(main))
+                .when(composer, |d| {
+                    d.child(
+                        div()
+                            .w(px(slot))
+                            .flex_none()
+                            .h_full()
+                            .border_l_1()
+                            .border_color(t.line)
+                            .child(self.render_compose_slot(window, cx)),
+                    )
+                })
+                .into_any_element()
+        } else if on_home {
+            if self.vm.open.is_some() { self.render_reading(window, cx) } else { self.render_home(window, cx) }
+        } else if self.three_panes(window) {
             // ≥ 1100 px: list and reader side by side; compose takes the reader slot (§5.1).
             let slot = (width * 0.38).clamp(420., 720.);
             let reader = if self.compose.is_some() {

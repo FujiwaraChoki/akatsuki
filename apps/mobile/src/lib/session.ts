@@ -1,6 +1,6 @@
 // Sign-out (§16.1): forget this device on the server (its push token goes with it, D-403), revoke the session,
-// then wipe bodies, the AI keys on this device, the outbox, list caches, the prepared conversations (briefs) and
-// this device's memory-vault key (§12.8): the next sign-in enrolls a new key and waits for approval.
+// then wipe bodies, the AI keys on this device, the Home brief, the outbox, list caches, the prepared conversations
+// (thread briefs) and this device's memory-vault key (§12.8): the next sign-in enrolls a new key and waits for approval.
 import { api } from "@akatsuki/convex";
 import { clearAccessToken } from "@akatsuki/wire";
 import { VAULT_PUBLIC_KEY, VAULT_SECRET_KEY } from "../vm/assistant";
@@ -10,6 +10,7 @@ import { briefStore } from "./brief";
 import { convex } from "./clients";
 import { wipeLocalData } from "./db";
 import { getDeviceId } from "./device";
+import { clearHomeBrief } from "./homeBrief";
 import { secureDelete, secureGet, secureSet } from "./secure";
 
 const AI_KEYS_INDEX = "ai.keys";
@@ -43,8 +44,9 @@ export async function signOutEverywhereOnDevice(): Promise<void> {
   clearAccessToken();
   convex?.clearAuth();
   clearMemoryBodies();
+  clearHomeBrief();
   briefStore.clear();
-  // Stored briefs live in the key-value table, which this wipes.
+  // Stored thread briefs live in the key-value table, which this wipes.
   await wipeLocalData().catch(() => {});
   for (const name of [VAULT_SECRET_KEY, VAULT_PUBLIC_KEY]) await secureDelete(name).catch(() => {});
   for (const name of await keyIndex()) await secureDelete(name).catch(() => {});

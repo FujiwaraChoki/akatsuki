@@ -21,6 +21,7 @@ export type AiFeatureId =
   | "triage"
   | "nl_search"
   | "voice_profile"
+  | "brief"
   | "thread_brief"
   | "write"
   | "learn";

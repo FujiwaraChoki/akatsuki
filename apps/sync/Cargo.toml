@@ -60,6 +60,8 @@ futures.workspace = true
 bytes.workspace = true
 uuid.workspace = true
 jsonwebtoken.workspace = true
+image.workspace = true
+resvg.workspace = true
 
 [dev-dependencies]
 # The in-process fake IMAP server: engine tests run the real IMAP adapter (D-410).

@@ -12,6 +12,7 @@ export type AiFeature =
   | "triage"
   | "nl_search"
   | "voice_profile"
+  | "brief"
   | "thread_brief"
   | "write"
   | "learn"

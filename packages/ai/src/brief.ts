@@ -6,7 +6,7 @@ import { promptVersion } from "@akatsuki/prompts";
 import type { AaspEvent } from "./aasp.ts";
 import type { AiConsent } from "./settings.ts";
 
-export interface Brief {
+export interface ThreadBrief {
   tldr: string;
   points: string[];
   asks: string[];
@@ -60,7 +60,7 @@ export function briefStamp(
 }
 
 /** Clamps a (possibly partial) model answer into a Brief. */
-export function normalizeBrief(value: unknown): Brief {
+export function normalizeBrief(value: unknown): ThreadBrief {
   const o = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const strings = (v: unknown, max: number) =>
     (Array.isArray(v) ? v : [])
@@ -94,8 +94,8 @@ export function normalizeBrief(value: unknown): Brief {
 export type BriefState =
   | { status: "idle" }
   /** `brief` fills in as the answer streams (tldr first, replies last). */
-  | { status: "running"; brief: Brief }
-  | { status: "done"; brief: Brief }
+  | { status: "running"; brief: ThreadBrief }
+  | { status: "done"; brief: ThreadBrief }
   | { status: "error"; code: string; message: string; retryable: boolean };
 
 /** Device storage for finished briefs (IndexedDB on web, SQLite on mobile). Values are opaque strings. */

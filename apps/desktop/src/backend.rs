@@ -34,7 +34,7 @@ use akatsuki_search::{IndexDoc, SearchContext, SearchIndex};
 use crate::auth::{AuthApi, AuthError, Jwt, Loopback, Session, SocialProvider};
 use crate::config::{self, Endpoints, Paths};
 use crate::demo::DemoApi;
-use crate::remote::{JwtCell, LiveMailServer, MailServer};
+use crate::remote::{HomeServer, JwtCell, LiveHomeServer, LiveMailServer, MailServer};
 use crate::render::message::{Rendered, render_raw};
 use crate::secrets::SecretStore;
 use crate::vm::actions::{AccountCtx, snooze_overlay};
@@ -44,6 +44,7 @@ use crate::worker::{WorkerClient, WorkerError};
 
 mod ai_extra;
 mod features;
+mod home;
 mod search;
 #[cfg(test)]
 mod tests_features;
@@ -178,6 +179,8 @@ pub enum Event {
     },
     /// Dictation progress.
     Dictation(DictationState),
+    /// The user's send-as addresses, lowercased (Home leaves out mail they wrote last).
+    Identities(Vec<String>),
 }
 
 /// What can be undone with `z`.
@@ -185,18 +188,26 @@ pub enum Event {
 enum Undoable {
     Gesture { ops: Vec<String>, at: i64 },
     Send(PendingSend),
+    Snooze { op: String, thread_ids: Vec<String>, at: i64 },
 }
 
 struct Remote {
     api: Arc<dyn ClientApi>,
     mail: Arc<dyn MailServer>,
     live: Option<Arc<Convex<ConvexClientTransport>>>,
+    home: Arc<dyn HomeServer>,
     demo: bool,
 }
 
 impl Clone for Remote {
     fn clone(&self) -> Self {
-        Self { api: self.api.clone(), mail: self.mail.clone(), live: self.live.clone(), demo: self.demo }
+        Self {
+            api: self.api.clone(),
+            mail: self.mail.clone(),
+            live: self.live.clone(),
+            home: self.home.clone(),
+            demo: self.demo,
+        }
     }
 }
 
@@ -381,7 +392,13 @@ impl Backend {
     /// Opens the demo mailbox (no server, nothing leaves the machine).
     pub fn start_demo(self: &Arc<Self>) {
         let demo = DemoApi::new();
-        let remote = Remote { api: Arc::new(demo.clone()), mail: Arc::new(demo), live: None, demo: true };
+        let remote = Remote {
+            api: Arc::new(demo.clone()),
+            mail: Arc::new(demo.clone()),
+            live: None,
+            home: Arc::new(demo),
+            demo: true,
+        };
         *self.remote.write().unwrap_or_else(|e| e.into_inner()) = Some(remote.clone());
         self.emit(Event::Session(SessionState::SignedIn { email: crate::demo::ME.into(), demo: true }));
         self.start_sync(remote);
@@ -499,7 +516,13 @@ impl Backend {
             WorkerClient::new(self.http.clone(), self.endpoints.sync()),
             self.jwt.clone(),
         ));
-        let remote = Remote { api: convex.clone(), mail, live: Some(convex.clone()), demo: false };
+        let remote = Remote {
+            api: convex.clone(),
+            mail,
+            live: Some(convex.clone()),
+            home: Arc::new(LiveHomeServer::new(convex.clone())),
+            demo: false,
+        };
         *self.remote.write().unwrap_or_else(|e| e.into_inner()) = Some(remote.clone());
         let _ = remote
             .api
@@ -630,6 +653,9 @@ impl Backend {
             self.emit(Event::AiSettings(ai));
         }
         self.refresh_me(r).await;
+        if let Ok(ids) = r.home.identity_emails().await {
+            self.emit(Event::Identities(ids));
+        }
         self.refresh_snippets_now(r).await;
         for a in accounts {
             let id = a.id.as_str().to_owned();
@@ -898,7 +924,7 @@ impl Backend {
         let item = {
             let mut stack = self.undo.lock().unwrap_or_else(|e| e.into_inner());
             stack.retain(|u| match u {
-                Undoable::Gesture { at, .. } => now - at <= UNDO_WINDOW_MS,
+                Undoable::Gesture { at, .. } | Undoable::Snooze { at, .. } => now - at <= UNDO_WINDOW_MS,
                 Undoable::Send(p) => p.undo_until > now,
             });
             stack.pop()
@@ -926,6 +952,21 @@ impl Backend {
                 self.toast("Undone", false);
                 true
             }
+            Some(Undoable::Snooze { op, thread_ids, .. }) => {
+                // Not acknowledged yet: the overlay goes; the server brings the threads back either way.
+                let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).drop_overlay(&op);
+                self.emit(Event::MirrorChanged);
+                let me = self.clone();
+                self.rt.spawn(async move {
+                    let client_op_id = uuid::Uuid::now_v7().to_string();
+                    match r.home.unsnooze(&client_op_id, &thread_ids).await {
+                        Ok(()) => me.toast("Back in the inbox", false),
+                        Err(_) => me.toast("The snooze could not be undone. Try again from Snoozed.", false),
+                    }
+                    me.emit(Event::MirrorChanged);
+                });
+                true
+            }
             Some(Undoable::Send(p)) => {
                 let me = self.clone();
                 self.rt.spawn(async move {
@@ -946,6 +987,11 @@ impl Backend {
 
     /// Snoozes threads until `until` (`mail.snooze`), with the same overlay the server enqueues.
     pub fn snooze(self: &Arc<Self>, thread_ids: Vec<String>, until: i64) {
+        self.snooze_with(thread_ids, until, "Snoozed");
+    }
+
+    /// [`Backend::snooze`] with the toast's text. `z` brings the threads back (`mail.unsnooze`).
+    pub fn snooze_with(self: &Arc<Self>, thread_ids: Vec<String>, until: i64, label: &str) {
         let Some(r) = self.remote() else { return };
         let client_op_id = uuid::Uuid::now_v7().to_string();
         {
@@ -967,7 +1013,12 @@ impl Backend {
             }
         }
         self.emit(Event::MirrorChanged);
-        self.toast("Snoozed", false);
+        self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Snooze {
+            op: client_op_id.clone(),
+            thread_ids: thread_ids.clone(),
+            at: now_ms(),
+        });
+        self.toast(label, true);
         let me = self.clone();
         self.rt.spawn(async move {
             let args = MailSnoozeArgs {
@@ -1439,7 +1490,13 @@ mod tests {
                 model: None,
                 enabled: true,
             }],
-            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
+            consent: AiConsent {
+                granted_at: Some(1),
+                version: Some(1),
+                auto_triage: false,
+                sync_voice_profile: false,
+                proactive: None,
+            },
             ..AiSettings::default()
         };
         assert!(trusted_ai_settings(Some(managed(None))).is_some());
@@ -1620,7 +1677,13 @@ mod tests {
                 model: None,
                 enabled: true,
             }],
-            consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
+            consent: AiConsent {
+                granted_at: Some(1),
+                version: Some(1),
+                auto_triage: false,
+                sync_voice_profile: false,
+                proactive: None,
+            },
             ..AiSettings::default()
         });
         assert_eq!(b.ai_egress(AiFeature::Summarize).as_deref(), Some("Stays on this device"));

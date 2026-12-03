@@ -11,13 +11,14 @@
 //! | Uploads | 200 MB/h; at most 50 files and 250 MB alive (24 h) per user; 2 GiB in the spool |
 //! | `/v1/connect/*` (OAuth start, IMAP connect) | 10/h |
 //! | IMAP discovery | 60/h |
+//! | Sender addresses in `POST /v1/avatars` | 300/min (like the image proxy, D-140) |
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use akatsuki_core::sync::budget::TokenBucket;
-use akatsuki_core::time::{DAY_MS, HOUR_MS, now_ms};
+use akatsuki_core::time::{DAY_MS, HOUR_MS, MINUTE_MS, now_ms};
 use akatsuki_core::wire::ErrorCode;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -47,6 +48,8 @@ pub const SPOOL_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const CONNECTS_PER_HOUR: u32 = 10;
 /// IMAP discovery lookups per user per hour.
 pub const DISCOVERS_PER_HOUR: u32 = 60;
+/// Sender addresses looked up per user per minute (`POST /v1/avatars`, D-140), the image proxy's rate.
+pub const AVATAR_LOOKUPS_PER_MINUTE: u32 = 300;
 /// Keys kept per table before idle entries are dropped.
 const MAX_KEYS: usize = 50_000;
 
@@ -94,6 +97,7 @@ pub struct Limits {
     reads: Buckets,
     connects: Buckets,
     discovers: Buckets,
+    avatars: Buckets,
     upload_bytes: Buckets,
     alive: Mutex<HashMap<String, Alive>>,
     egress: Mutex<HashMap<String, (i64, u64)>>,
@@ -109,6 +113,7 @@ impl Default for Limits {
             reads: Buckets::new(READS_BURST, i64::from(READS_BURST) * 1000 / i64::from(READS_PER_SEC)),
             connects: Buckets::new(CONNECTS_PER_HOUR, HOUR_MS),
             discovers: Buckets::new(DISCOVERS_PER_HOUR, HOUR_MS),
+            avatars: Buckets::new(AVATAR_LOOKUPS_PER_MINUTE, MINUTE_MS),
             upload_bytes: Buckets::new(UPLOAD_BYTES_PER_HOUR, HOUR_MS),
             alive: Mutex::new(HashMap::new()),
             egress: Mutex::new(HashMap::new()),
@@ -140,6 +145,11 @@ impl Limits {
     /// One IMAP discovery lookup.
     pub fn connect_discover(&self, user: &str) -> Result<(), ApiError> {
         self.discovers.take(user, 1)
+    }
+
+    /// `addresses` sender lookups (`POST /v1/avatars`, D-140).
+    pub fn avatars(&self, user: &str, addresses: u32) -> Result<(), ApiError> {
+        self.avatars.take(user, addresses.max(1))
     }
 
     /// Waits for a raw-read slot (per user and per process), at most [`RAW_WAIT`].

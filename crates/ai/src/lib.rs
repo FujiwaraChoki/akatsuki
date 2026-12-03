@@ -9,6 +9,7 @@
 //! - [`prompts`]: the shared prompt pack in `packages/prompts` (plain files, embedded in the
 //!   binary) and its `{{var}}` renderer.
 //! - [`transcript`]: the shared transcript and triage-item renderers.
+//! - [`brief`]: the Home brief's variables and the mapping of its answer back to threads.
 //! - [`client`]: streaming calls to OpenAI-compatible endpoints (OpenAI, OpenRouter, Google,
 //!   AI Gateway, Ollama `/v1`, LM Studio, llama.cpp, vLLM), Anthropic's Messages API, and the
 //!   managed path through apps/api, all producing AASP events.
@@ -16,6 +17,7 @@
 //!
 //! Keys never leave the device: the caller reads them from the OS keychain and passes them in.
 
+pub mod brief;
 pub mod client;
 pub mod error;
 pub mod partial_json;

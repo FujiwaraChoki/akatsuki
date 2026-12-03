@@ -825,6 +825,15 @@ impl MailProvider for GraphProvider {
     async fn revoke(&self) -> Result<(), ProviderError> {
         Ok(())
     }
+
+    async fn contact_photo(
+        &self,
+        email: &str,
+        sources: crate::contacts::ContactSources,
+    ) -> Result<Option<crate::contacts::ContactPhoto>, ProviderError> {
+        crate::contacts::graph_photo(&self.http.http, self.http.base(), self.http.tokens().as_ref(), email, sources)
+            .await
+    }
 }
 
 #[cfg(test)]

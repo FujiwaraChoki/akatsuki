@@ -28,7 +28,13 @@ fn settings(kind: AiProviderKind, base_url: Option<String>, model: Option<&str>)
             model: None,
             enabled: true,
         }],
-        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage: false, sync_voice_profile: false, proactive: None },
+        consent: AiConsent {
+            granted_at: Some(1),
+            version: Some(1),
+            auto_triage: false,
+            sync_voice_profile: false,
+            proactive: None,
+        },
         ..Default::default()
     }
 }

@@ -4,7 +4,6 @@
 // Nothing here talks to a network or to storage.
 import {
   type AiConsent,
-  type Brief,
   type BriefState,
   briefPlan,
   type Correspondent,
@@ -16,6 +15,7 @@ import {
   type Person,
   proactiveAllowed,
   type SentSample,
+  type ThreadBrief,
 } from "@akatsuki/ai";
 
 interface Addr {
@@ -154,7 +154,7 @@ const NO_PANEL: BriefPanel = {
   error: null,
 };
 
-function deadlineText(d: Brief["deadlines"][number]): string {
+function deadlineText(d: ThreadBrief["deadlines"][number]): string {
   return d.due ? `${d.text} (${d.due})` : d.text;
 }
 

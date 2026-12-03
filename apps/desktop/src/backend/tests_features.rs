@@ -92,7 +92,13 @@ fn settings(kind: AiProviderKind, base: String, auto_triage: bool) -> AiSettings
             key_on_devices: vec![],
         }],
         routes: vec![AiRoute { feature: AiRouteFeature::DEFAULT, profile_id: "p1".into(), model: None, enabled: true }],
-        consent: AiConsent { granted_at: Some(1), version: Some(1), auto_triage, sync_voice_profile: false, proactive: None },
+        consent: AiConsent {
+            granted_at: Some(1),
+            version: Some(1),
+            auto_triage,
+            sync_voice_profile: false,
+            proactive: None,
+        },
         ..AiSettings::default()
     }
 }
@@ -288,6 +294,19 @@ async fn byo_triage_claims_sends_headers_only_and_stores_results() {
         .await;
     let (b, _rx) = started().await;
     let r = b.remote().unwrap();
+    let triaged = |b: &Arc<Backend>| {
+        let ids = inbox(b);
+        let store = b.store.lock().unwrap();
+        store.summaries(&ids).unwrap().iter().filter(|s| s.triage.is_some()).count()
+    };
+    // The demo ships some conversations already triaged.
+    let b0 = b.clone();
+    until("both demo mailboxes", move || {
+        let ids = inbox(&b0);
+        ids.iter().any(|i| i == "t-board") && ids.iter().any(|i| i == "t-quarter")
+    })
+    .await;
+    let before = triaged(&b);
     *b.ai_settings.write().unwrap() =
         Some(settings(AiProviderKind::OpenaiCompatible, format!("{}/v1", server.uri()), false));
     assert!(!b.triage_once(&r).await, "nothing runs while the switch is off");
@@ -298,12 +317,7 @@ async fn byo_triage_claims_sends_headers_only_and_stores_results() {
     assert!(sent.contains("snippet:"), "headers and snippets");
     assert!(!sent.contains("Content-Type: text/html"), "never bodies");
     let b2 = b.clone();
-    until("triage in the mirror", move || {
-        let ids = inbox(&b2);
-        let store = b2.store.lock().unwrap();
-        store.summaries(&ids).unwrap().iter().filter(|s| s.triage.is_some()).count() == 2
-    })
-    .await;
+    until("triage in the mirror", move || triaged(&b2) == before + 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -374,4 +388,73 @@ async fn dictation_checks_consent_and_transcribes_on_the_local_route() {
     b.transcribe_wav(wav).await;
     let Event::Dictation(state) = next(&mut rx, |e| matches!(e, Event::Dictation(_))).await else { unreachable!() };
     assert_eq!(state, DictationState::Text("Thursday works for me.".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_home_brief_sends_headers_and_reasons_and_is_cached_per_inputs() {
+    let server = MockServer::start().await;
+    let answer = json!({
+        "brief": [{"text": "Mira", "key": "1"}, {"text": " needs the board deck tonight.", "key": null}],
+        "items": [{"key": "1", "what": "Mira asks for the board deck."}]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(chat(&answer.to_string()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (b, mut rx) = started().await;
+    let b0 = b.clone();
+    until("the board thread", move || inbox(&b0).iter().any(|i| i == "t-board")).await;
+    let view = {
+        let store = b.store.lock().unwrap();
+        let now = akatsuki_core::time::now_ms();
+        let ctx = crate::vm::home::context(crate::vm::home::day_start(now, &jiff::tz::TimeZone::UTC), []);
+        crate::vm::home::load(&store, ctx, &crate::demo::splits(), None).unwrap()
+    };
+    let board = view.items.iter().find(|i| i.thread_id == "t-board").unwrap();
+    let items = vec![board.brief_item(&b.newest_recipients("t-board"))];
+    assert!(!b.brief_ready(), "AI off: no brief");
+    *b.ai_settings.write().unwrap() =
+        Some(settings(AiProviderKind::OpenaiCompatible, format!("{}/v1", server.uri()), false));
+    assert!(b.brief_ready());
+    for _ in 0..2 {
+        let (req, keys) = b.run_brief(&items, "Sam", "UTC").unwrap();
+        let Event::Ai { event: AaspEvent::Done(d), .. } =
+            next(&mut rx, |e| matches!(e, Event::Ai { request, event: AaspEvent::Done(_) } if *request == req)).await
+        else {
+            unreachable!()
+        };
+        let brief = akatsuki_ai::brief::brief_result(&keys, &d.object.unwrap());
+        assert_eq!(brief.segments[0].thread_id.as_deref(), Some("t-board"));
+        assert_eq!(brief.what["t-board"], "Mira asks for the board deck.");
+    }
+    let sent = String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body).into_owned();
+    assert!(sent.contains("1: asked, today") && sent.contains("snippet:"), "reasons, headers and snippets");
+    assert!(!sent.contains("Could you send me the latest board deck"), "never older message bodies");
+    // `expect(1)` on drop: the second run came from the device cache.
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snooze_is_undone_with_z_and_identities_arrive() {
+    let (b, mut rx) = started().await;
+    let Event::Identities(ids) = next(&mut rx, |e| matches!(e, Event::Identities(_))).await else { unreachable!() };
+    assert!(ids.contains(&crate::demo::ME.to_owned()));
+    let b0 = b.clone();
+    until("the review thread", move || inbox(&b0).iter().any(|i| i == "t-review")).await;
+    b.snooze_with(vec!["t-review".into()], akatsuki_core::time::now_ms() + 86_400_000, "Snoozed until tomorrow");
+    assert!(!inbox(&b).contains(&"t-review".to_owned()), "gone at once");
+    let b1 = b.clone();
+    until("the snooze in the mirror", move || {
+        b1.store.lock().unwrap().summary("t-review").unwrap().is_some_and(|s| s.snoozed_until.is_some())
+    })
+    .await;
+    assert!(b.undo_last());
+    let b2 = b.clone();
+    until("back in the inbox", move || {
+        let store = b2.store.lock().unwrap();
+        store.thread("t-review").unwrap().is_some_and(|t| t.returned_at.is_some() && t.snoozed_until.is_none())
+            && inbox(&b2).contains(&"t-review".to_owned())
+    })
+    .await;
 }

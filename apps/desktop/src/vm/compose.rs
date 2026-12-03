@@ -431,7 +431,8 @@ impl Draft {
             cc,
             bcc,
             subject: self.subject.trim().to_owned(),
-            html: None,
+            // The body is markdown (D-141): the text part is what was typed, the HTML part its rendering.
+            html: Some(akatsuki_core::model::markdown::markdown_to_html(&self.body)),
             text: self.body.clone(),
             in_reply_to_message_id: in_reply_to,
             forward_of_message_id: forward_of,
@@ -601,6 +602,18 @@ mod tests {
         assert_eq!(content_type_for("noext"), "application/octet-stream");
         assert_eq!(file_size(2048), "2 KB");
         assert_eq!(file_size(3 * 1024 * 1024 + 1), "3.0 MB");
+    }
+
+    #[test]
+    fn the_body_is_markdown_with_the_typed_text_as_the_plain_part() {
+        let mut d = Draft::new("d1".into(), "a1", "me@example.com");
+        d.to = "ada@example.com".into();
+        d.body = "Hi **Ada**,\n\n- one\n- two".into();
+        let c = d.content().unwrap();
+        assert_eq!(c.text, d.body, "the plain part is what was typed");
+        let html = c.html.unwrap();
+        assert!(html.contains("<strong>Ada</strong>") && html.contains("<li>one</li>"), "{html}");
+        assert_eq!(d.autosave_content().unwrap().html.as_deref(), Some(html.as_str()), "drafts carry it too");
     }
 
     #[test]

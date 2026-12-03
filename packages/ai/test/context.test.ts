@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AaspEvent } from "../src/aasp.ts";
 import { briefPlan, briefStamp, createBriefStore, normalizeBrief, proactiveAllowed } from "../src/brief.ts";
-import { briefVars, learn, writeVars } from "../src/features.ts";
+import { learn, threadBriefVars, writeVars } from "../src/features.ts";
 import {
   EMPTY_MEMORY,
   type Memory,
@@ -153,7 +153,13 @@ describe("memory", () => {
 
 describe("brief", () => {
   it("builds valid vars for brief and write", () => {
-    const b = briefVars({ thread, replies: true, person, memory, now: new Date(Date.UTC(2026, 9, 14, 9)) });
+    const b = threadBriefVars({
+      thread,
+      replies: true,
+      person,
+      memory,
+      now: new Date(Date.UTC(2026, 9, 14, 9)),
+    });
     expect(b.today).toBe("2026-10-14");
     expect(b.replies).toBe("yes");
     expect(validateVars("thread_brief", b).ok).toBe(true);

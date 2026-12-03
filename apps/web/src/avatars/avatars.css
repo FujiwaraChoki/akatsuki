@@ -1,0 +1,21 @@
+/* Sender avatars (D-140). Monochrome only (D-480): logos sit on the neutral avatar tile, unread is an ink dot. */
+.ak-sender-avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.ak-sender-avatar[data-kind="logo"] .ak-avatar__img {
+  object-fit: contain;
+}
+
+.ak-sender-avatar__unread {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1.5px var(--background);
+}

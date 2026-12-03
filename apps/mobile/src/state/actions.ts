@@ -103,8 +103,11 @@ export function useThreadActions() {
     };
   }, []);
 
-  /** Shows "<text> · Undo" for 10 s; `undo` runs at most once (toast button or `z`). */
-  const offerUndo = useCallback((text: string, undo: () => void) => {
+  /**
+   * Shows "<text> · Undo" for 10 s; `undo` runs at most once (toast button, `z`, or the returned function, which
+   * Home's "Handled" list keeps). `onUndo` is told whichever way it ran.
+   */
+  const offerUndo = useCallback((text: string, undo: () => void, onUndo?: () => void): (() => void) => {
     const id = `undo:${newClientId()}`;
     let done = false;
     const run = () => {
@@ -113,10 +116,12 @@ export function useThreadActions() {
       dismissToast(id);
       if (lastUndo?.id === id) lastUndo = null;
       undo();
+      onUndo?.();
       haptics.tick();
     };
     showToast({ id, text, durationMs: UNDO_MS, actions: [{ label: "Undo", run }] });
     lastUndo = { id, run, at: Date.now() };
+    return run;
   }, []);
 
   const undoOps = useCallback(
@@ -133,9 +138,16 @@ export function useThreadActions() {
     [undoMutation, fail],
   );
 
-  /** Runs one named action on threads (grouped per account: actions differ between Gmail and folder accounts). */
+  /**
+   * Runs one named action on threads (grouped per account: actions differ between Gmail and folder accounts).
+   * Resolves to its undo (null when it offers none or did not run).
+   */
   const run = useCallback(
-    async (name: ActionName, threads: readonly ThreadRef[], opts: { undo?: boolean } = {}) => {
+    async (
+      name: ActionName,
+      threads: readonly ThreadRef[],
+      opts: { undo?: boolean; onUndo?: () => void } = {},
+    ): Promise<(() => void) | null> => {
       const spec: ActionSpec = ACTIONS[name];
       const byAccount = new Map<string, string[]>();
       for (const t of threads) byAccount.set(t.accountId, [...(byAccount.get(t.accountId) ?? []), t._id]);
@@ -149,7 +161,7 @@ export function useThreadActions() {
         } catch (err) {
           const text = err instanceof ActionUnavailableError ? err.message : errorText(err);
           showToast({ id: `unavail:${name}`, text, tone: "error" });
-          return;
+          return null;
         }
         for (let i = 0; i < ids.length; i += 500) {
           const clientOpId = newClientId();
@@ -158,30 +170,35 @@ export function useThreadActions() {
           outbox.run("mail.apply", clientOpId, args, () => applyMutation(args)).catch(fail(clientOpId));
         }
       }
-      if (clientOpIds.length === 0) return;
+      if (clientOpIds.length === 0) return null;
       haptics.success();
-      if (opts.undo !== false) offerUndo(spec.done, undoOps(clientOpIds));
+      return opts.undo !== false ? offerUndo(spec.done, undoOps(clientOpIds), opts.onUndo) : null;
     },
     [mail, applyMutation, offerUndo, undoOps, fail],
   );
 
+  /** Snoozes threads until `until`; returns its undo (`mail.unsnooze`). */
   const snooze = useCallback(
-    (threads: readonly ThreadRef[], until: number) => {
+    (threads: readonly ThreadRef[], until: number, opts: { onUndo?: () => void } = {}): (() => void) => {
       const clientOpId = newClientId();
       const threadIds = threads.map((t) => t._id) as Id<"threads">[];
       const args = { clientOpId, threadIds, until, returnUnread: false };
       outbox.run("mail.snooze", clientOpId, args, () => snoozeMutation(args)).catch(fail(clientOpId));
       haptics.success();
-      offerUndo(`Snoozed until ${describeTime(until, Date.now(), mail.timeZone)}`, () => {
-        const undoId = newClientId();
-        unsnoozeOf.set(undoId, clientOpId);
-        outbox
-          .run("mail.unsnooze", undoId, { clientOpId: undoId, threadIds }, () =>
-            unsnoozeMutation({ clientOpId: undoId, threadIds }),
-          )
-          .catch(fail(undoId))
-          .finally(() => unsnoozeOf.delete(undoId));
-      });
+      return offerUndo(
+        `Snoozed until ${describeTime(until, Date.now(), mail.timeZone)}`,
+        () => {
+          const undoId = newClientId();
+          unsnoozeOf.set(undoId, clientOpId);
+          outbox
+            .run("mail.unsnooze", undoId, { clientOpId: undoId, threadIds }, () =>
+              unsnoozeMutation({ clientOpId: undoId, threadIds }),
+            )
+            .catch(fail(undoId))
+            .finally(() => unsnoozeOf.delete(undoId));
+        },
+        opts.onUndo,
+      );
     },
     [snoozeMutation, unsnoozeMutation, offerUndo, fail, mail.timeZone],
   );

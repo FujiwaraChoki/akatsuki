@@ -3,7 +3,7 @@
 // opens and `briefPlan` says it is worth it; otherwise a single menu item runs it. BYO and local profiles go
 // from this device straight to the provider, the managed profile goes to apps/api. The result is shared by every
 // surface showing the thread and kept on this device only (`lib/brief.ts`).
-import { type AaspEvent, type BriefState, briefStamp, briefVars, runFeature } from "@akatsuki/ai";
+import { type AaspEvent, type BriefState, briefStamp, runFeature, threadBriefVars } from "@akatsuki/ai";
 import { api } from "@akatsuki/convex";
 import { useQuery } from "convex/react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -93,7 +93,7 @@ export function useThreadBrief(input: ThreadBriefInput) {
       (async function* () {
         const cur = inputs.current;
         const ids = cur.messages.map((m) => m.id);
-        const vars = briefVars({
+        const vars = threadBriefVars({
           thread: threadForAi(cur.messages, (i) => cur.bodyOf(ids[i]!), timeZone),
           replies,
           person: personOf(userName, selfEmails),

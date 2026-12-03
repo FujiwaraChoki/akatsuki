@@ -25,6 +25,9 @@
     "voice_profile": {
       "version": 1
     },
+    "brief": {
+      "version": 1
+    },
     "thread_brief": {
       "version": 1
     },

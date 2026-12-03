@@ -1,4 +1,4 @@
-// The bottom tab bar: Inbox, Settings and Search, drawn by the system (UITabBar; Liquid Glass on iOS 26+, with
+// The bottom tab bar: Home (D-140), Inbox, Settings and Search, drawn by the system (UITabBar; Liquid Glass on iOS 26+, with
 // Search as its own trailing button). Ink on paper: the selected tab is ink, the rest muted, no accent.
 // On iOS 27 the system moves it into the vertical bar rail on a folded iPhone Duo and in landscape. Placement stays
 // a tab bar: three tabs do not earn a sidebar, and on an open Duo or an iPad the width goes to the list and the
@@ -25,6 +25,10 @@ export default function TabsLayout() {
           minimizeBehavior="onScrollDown"
           preferredPlacement="tabBar"
         >
+          <NativeTabs.Trigger name="home">
+            <NativeTabs.Trigger.Icon sf={{ default: "house", selected: "house.fill" }} />
+            <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
+          </NativeTabs.Trigger>
           <NativeTabs.Trigger name="inbox">
             <NativeTabs.Trigger.Icon sf={{ default: "tray", selected: "tray.fill" }} />
             <NativeTabs.Trigger.Label>Inbox</NativeTabs.Trigger.Label>

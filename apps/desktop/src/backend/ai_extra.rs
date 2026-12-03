@@ -100,7 +100,8 @@ impl Backend {
 
     /// The device cache key of a feature run, when the feature's output is cached (§16.2).
     fn cache_key(&self, feature: AiFeature, vars: &serde_json::Map<String, Value>) -> Option<String> {
-        if !matches!(feature, AiFeature::Summarize | AiFeature::ExtractActions) {
+        // The Home brief is cached per day and inputs (`today` and the items are in its vars).
+        if !matches!(feature, AiFeature::Summarize | AiFeature::ExtractActions | AiFeature::Brief) {
             return None;
         }
         let settings = self.ai_settings()?;
