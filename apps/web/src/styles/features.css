@@ -213,10 +213,11 @@
   }
 }
 
+/* Not fieldset.ak-thread__reply: this reset outranks a class rule, and that box places itself with margin and
+   padding (see "under an open thread"). */
 fieldset.ak-compose__rewrite,
 fieldset.ak-compose__panel,
-fieldset.ak-ai__replies,
-fieldset.ak-thread__reply {
+fieldset.ak-ai__replies {
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -303,12 +304,8 @@ fieldset.ak-thread__reply {
   line-height: var(--text-app-empty-line-height);
   letter-spacing: var(--text-app-empty-tracking);
 }
-.ak-auth__lead {
-  max-width: 36ch;
-  margin: var(--space-2) 0 var(--space-1);
-  color: var(--ak-fg-70);
-  font-size: 15px;
-  line-height: 1.55;
+.ak-auth__column .ak-auth__headline + .ak-field__label {
+  margin-top: var(--space-4);
 }
 .ak-auth__note {
   margin: var(--space-1-5) 0 var(--space-1);
@@ -485,6 +482,10 @@ fieldset.ak-thread__reply {
 }
 .ak-onboarding__aside {
   justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
 }
 .ak-onboarding__inner {
   width: min(560px, 100%);
@@ -718,42 +719,6 @@ fieldset.ak-thread__reply {
   pointer-events: none;
 }
 
-/* Welcome: three promises as ruled rows. */
-.ak-promises {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--ak-line);
-}
-.ak-promises__item {
-  --i: 0;
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: var(--space-1-5);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--ak-line);
-  animation: ak-ob-in 640ms var(--ease-cine) both;
-  animation-delay: calc(180ms + var(--i) * 90ms);
-}
-.ak-promises__num {
-  padding-top: 2px;
-  color: var(--dawn);
-  font-family: var(--font-mono);
-  font-size: var(--text-app-meta-size);
-}
-.ak-promises__text {
-  display: grid;
-  gap: 4px;
-}
-.ak-promises__title {
-  font-size: 15px;
-  font-weight: var(--text-app-body-strong-weight);
-}
-.ak-promises__body {
-  color: var(--ak-fg-70);
-  line-height: 1.55;
-}
-
 /* Keys: a practice inbox and the five keys under it. */
 .ak-practice {
   position: relative;
@@ -907,8 +872,8 @@ fieldset.ak-thread__reply {
 .ak-keys__key::after {
   content: "";
   position: absolute;
-  right: 12px;
-  bottom: 12px;
+  right: 8px;
+  top: 8px;
   width: 7px;
   height: 7px;
   border-radius: var(--radius-full);
@@ -940,12 +905,6 @@ fieldset.ak-thread__reply {
 .ak-keys__label {
   font-weight: var(--text-app-body-strong-weight);
 }
-.ak-keys__does {
-  color: var(--ak-fg-60);
-  font-size: var(--text-app-meta-size);
-  line-height: 1.4;
-}
-
 /* Mailbox: the landing's ruled specimen rows, each with its provider's mark. */
 .ak-connect {
   display: grid;
@@ -1088,9 +1047,18 @@ fieldset.ak-thread__reply {
     grid-template-columns: 96px 1fr auto;
   }
 }
+@media (max-width: 540px) {
+  .ak-onboarding__top {
+    grid-template-columns: auto 1fr;
+    row-gap: var(--space-1);
+  }
+  .ak-steps {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .ak-onboarding__inner > *,
-  .ak-promises__item,
   .ak-connect > li,
   .ak-dawn__band,
   .ak-dawn__line,
@@ -1173,7 +1141,7 @@ fieldset.ak-thread__reply {
 
 /* ───────────── composer (landing .ib-compose) ───────────── */
 
-/* Without a reading pane on screen (two panes, nothing open): a sheet on the right, between the bars. */
+/* Without a reading pane on screen (two panes, nothing open): a sheet on the right, under the toolbar. */
 .ak-compose {
   position: fixed;
   z-index: 40;
@@ -1227,8 +1195,9 @@ fieldset.ak-thread__reply {
 .ak-reading[data-docked] {
   padding-bottom: var(--ak-dock-h, 0px);
 }
+/* The composer stands where the reply box was, so the newest message ends right above it. */
 .ak-reading[data-docked] .ak-thread__reply {
-  visibility: hidden;
+  display: none;
 }
 /* Phones: the composer is a full-screen sheet. */
 @media (max-width: 768px) {
@@ -1241,6 +1210,9 @@ fieldset.ak-thread__reply {
     padding: var(--space-2) var(--space-2) calc(var(--space-1-5) + env(safe-area-inset-bottom));
     border: 0;
   }
+  .ak-compose .ak-compose__expand {
+    display: none;
+  }
 }
 .ak-compose[data-dragging] {
   box-shadow: inset 0 0 0 2px var(--ak-stroke);
@@ -1248,6 +1220,7 @@ fieldset.ak-thread__reply {
 .ak-compose__header {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   padding-bottom: var(--space-1);
@@ -1260,6 +1233,7 @@ fieldset.ak-thread__reply {
 }
 .ak-compose__status {
   display: inline-flex;
+  align-items: center;
   gap: var(--space-1);
   margin-left: auto;
   color: var(--ak-fg-60);
@@ -1268,20 +1242,6 @@ fieldset.ak-thread__reply {
 .ak-compose__status[data-status="error"],
 .ak-compose__status[data-status="conflict"] {
   color: var(--accent-text);
-}
-.ak-compose__close {
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  cursor: pointer;
-}
-.ak-compose__close:hover .ak-kbd__key {
-  border-color: var(--ak-stroke);
-  color: var(--fg-text);
 }
 .ak-compose__conflict {
   flex-wrap: wrap;
@@ -1349,7 +1309,14 @@ fieldset.ak-thread__reply {
   align-items: center;
   gap: var(--space-0-5);
   min-width: 0;
-  padding: 5px 72px 5px 0;
+  padding: 1px 0;
+}
+.ak-compose__fields:has(.ak-compose__more) .ak-recipients:first-of-type .ak-recipients__box,
+.ak-compose__fields:has(.ak-compose__more) .ak-compose__row + .ak-recipients .ak-recipients__box {
+  padding-right: 64px;
+}
+.ak-recipients__input {
+  min-width: 72px;
 }
 .ak-recipients__list {
   position: absolute;
@@ -1544,6 +1511,9 @@ fieldset.ak-thread__reply {
   display: grid;
   gap: 1px;
   width: 260px;
+  max-width: calc(100% - var(--space-4));
+  max-height: calc(100% - 64px);
+  overflow-y: auto;
   padding: var(--space-0-5);
   border: 1px solid var(--ak-line-strong);
   border-radius: var(--radius-lg);
@@ -1628,9 +1598,10 @@ fieldset.ak-thread__reply {
   height: 30px;
 }
 .ak-compose__toggle {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 24px;
   height: 28px;
   margin-left: -6px;
   padding: 0;
@@ -1639,6 +1610,10 @@ fieldset.ak-thread__reply {
   background: none;
   color: var(--ak-fg-60);
   cursor: pointer;
+}
+.ak-compose__footer > .ak-button--secondary + .ak-compose__toggle {
+  margin-left: 0;
+  padding: 0 6px;
 }
 .ak-compose__toggle:hover,
 .ak-compose__toggle[aria-expanded="true"] {
@@ -1655,6 +1630,19 @@ fieldset.ak-thread__reply {
 }
 /* A narrow composer keeps the footer on one line: Send later and Write with AI drop their keycaps first. */
 @container (max-width: 420px) {
+  .ak-compose__status[data-status="error"] {
+    order: 3;
+    width: 100%;
+  }
+  @media (min-width: 769px) {
+    .ak-compose__header:has(.ak-compose__expand) .ak-compose__status:not(:empty) {
+      order: 3;
+      width: 100%;
+    }
+    .ak-compose__expand {
+      margin-left: auto;
+    }
+  }
   .ak-compose__footer {
     gap: 4px;
   }
@@ -1690,17 +1678,39 @@ fieldset.ak-thread__reply {
 
 /* ───────────── under an open thread ───────────── */
 
-/* Reply, Reply all, Forward: a row of quiet outlined buttons right under the last message, lined up with its body
-   (48px in when the pane is wide enough to indent bodies, D-147/D-148). Each shows its key. */
+/* The reply box is pinned to the foot of the reading pane (SPEC §3.1.5): on the pane's bottom edge under a short
+   thread, floating over a long one. It is the thread's last item, so at the end of the scroll the last lines, the
+   quote toggle and the footers all stand clear above it. --ak-reply-h is everything it covers: the fade, the 40px
+   box and the inset under it. */
+:root {
+  --ak-reply-fade: var(--space-2);
+  --ak-reply-inset: calc(20px + env(safe-area-inset-bottom, 0px));
+  --ak-reply-h: calc(var(--ak-reply-fade) + 40px + var(--ak-reply-inset));
+}
 .ak-thread__reply {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  order: 99;
+  flex: none;
+  min-width: 0;
+  /* Pane-wide, so nothing (a hovered row's surface) shows beside the fade while mail scrolls under it. */
+  margin: auto calc(-1 * var(--ak-thread-pad, 0px)) 0;
+  padding: var(--ak-reply-fade) var(--ak-thread-pad, 0px) var(--ak-reply-inset);
+  border: 0;
+  background: linear-gradient(to bottom, transparent, var(--background) var(--ak-reply-fade));
+}
+/* What focus or a script scrolls into view lands above the box, not under it. */
+.ak-reading:has(.ak-thread__reply):not([data-docked]) {
+  scroll-padding-bottom: var(--ak-reply-h);
+}
+.ak-replybox {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-  order: 99;
-  padding: 0 0 var(--space-5);
 }
 @container (min-width: 620px) {
-  .ak-thread__reply {
+  .ak-replybox {
     padding-left: 48px;
   }
 }
@@ -1708,7 +1718,7 @@ fieldset.ak-thread__reply {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 32px;
+  height: 40px;
   padding: 0 6px 0 10px;
   border: 1px solid var(--ak-line-strong);
   border-radius: var(--radius-full);
@@ -1731,6 +1741,48 @@ fieldset.ak-thread__reply {
 }
 .ak-replybtn:hover > svg {
   color: var(--fg-text);
+}
+@container (max-width: 450px) {
+  .ak-thread__reply .ak-kbd {
+    display: none;
+  }
+  .ak-replybtn {
+    padding-inline: 10px;
+  }
+}
+@container (max-width: 360px) {
+  .ak-replybtn > svg {
+    display: none;
+  }
+}
+@media (hover: none), (max-width: 768px) {
+  .ak-thread__reply .ak-kbd {
+    display: none;
+  }
+}
+@media (max-width: 768px) {
+  :root {
+    --ak-reply-inset: calc(var(--space-2) + env(safe-area-inset-bottom, 0px));
+  }
+}
+/* Where the reader is a sheet over the list (two panes, phones, Home), toasts rise above the box. */
+@media (max-width: 1099px) {
+  :root:has(.ak-shell[data-pane="open"] .ak-thread__reply) {
+    --ak-toast-offset: calc(40px + var(--ak-reply-inset));
+  }
+}
+:root:has(.ak-shell[data-view="home"][data-pane="open"] .ak-thread__reply) {
+  --ak-toast-offset: calc(40px + var(--ak-reply-inset));
+}
+/* A pane too short to give a fifth of itself to the box (a phone on its side): it ends the thread, unpinned. */
+@media (max-height: 420px) {
+  .ak-thread__reply {
+    position: relative;
+    bottom: auto;
+  }
+  .ak-reading:has(.ak-thread__reply):not([data-docked]) {
+    scroll-padding-bottom: 0;
+  }
 }
 /* Notices under a thread: one line, ruled, never tinted. */
 .ak-thread__draft,
@@ -1833,10 +1885,10 @@ fieldset.ak-thread__reply {
 .ak-ai__suggest {
   margin: var(--space-2) 0 0;
 }
-/* Scrolled into view above the sticky reply box (.ak-thread__reply: 40px box, its padding, a little air). */
+/* Scrolled into view above the pinned reply box (the pane's scroll-padding), with a little air. */
 .ak-ai__suggest,
 .ak-ai__found {
-  scroll-margin-bottom: calc(40px + var(--space-3) + 20px + var(--space-2));
+  scroll-margin-bottom: var(--space-2);
 }
 .ak-ai__replies {
   display: flex;
@@ -2015,6 +2067,10 @@ p.ak-memory__code {
   font-size: var(--text-app-body-size);
   line-height: var(--text-app-body-line-height);
 }
+.ak-settings[data-view="setup"] {
+  grid-template-columns: minmax(0, 720px);
+  justify-content: center;
+}
 .ak-settings__nav {
   display: flex;
   flex-direction: column;
@@ -2030,6 +2086,9 @@ p.ak-memory__code {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.ak-settings__nav ul + ul {
+  margin-top: var(--space-1-5);
 }
 .ak-settings__back {
   display: inline-flex;
@@ -2251,6 +2310,9 @@ p.ak-memory__code {
   justify-content: space-between;
   gap: var(--space-1);
 }
+.ak-settings__card-head + .ak-settings__row {
+  margin-top: var(--space-1);
+}
 .ak-settings__group + .ak-settings__group {
   margin-top: var(--space-3);
 }
@@ -2297,25 +2359,39 @@ p.ak-memory__code {
   min-width: 168px;
 }
 
-/* AI provider rows (the model-picker anatomy). */
-.ak-provider {
-  justify-content: flex-start;
-  gap: var(--space-1-5);
+/* Keep destinations visible even when provider controls are closed. */
+.ak-settings__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  cursor: pointer;
+  list-style: none;
 }
-.ak-provider__tile {
+.ak-settings__summary::-webkit-details-marker {
+  display: none;
+}
+.ak-settings__summary > svg {
   flex: none;
-  margin-top: 2px;
+  color: var(--ak-fg-70);
+}
+details[open] > .ak-settings__summary > svg {
+  transform: rotate(180deg);
+}
+details[open] > .ak-settings__summary {
+  margin-bottom: var(--space-1);
 }
 .ak-provider__text {
   display: grid;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ak-provider__egress {
   color: var(--ak-fg-70);
   font-size: var(--text-app-meta-size);
 }
-/* "No provider yet": one plain sans row with a secondary button. */
+/* No provider yet. */
 .ak-settings__emptystate {
   display: flex;
   flex-wrap: wrap;
@@ -2390,29 +2466,61 @@ p.ak-memory__code {
   }
 }
 
-.ak-routes {
+.ak-routes table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 .ak-routes th,
 .ak-routes td {
-  padding: var(--space-1) var(--space-1) var(--space-1) 0;
+  padding: var(--space-1-5) 0;
   border-bottom: 1px solid var(--ak-line);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
   font-weight: normal;
 }
-.ak-routes thead th {
-  font-size: var(--text-app-section-size);
-  font-weight: var(--text-app-section-weight);
+.ak-routes th {
+  padding-right: var(--space-1-5);
+  overflow-wrap: anywhere;
+}
+.ak-settings__option:not([open]) {
+  border-bottom: 1px solid var(--ak-line);
+}
+.ak-settings__option > .ak-settings__summary {
+  min-height: 40px;
+  margin-bottom: 0;
+  padding-right: var(--space-2);
   color: var(--ak-fg-70);
+}
+.ak-settings__option > .ak-settings__summary:hover {
+  color: var(--fg-text);
 }
 .ak-routes .ak-egress {
   display: block;
-  max-width: 260px;
 }
-.ak-routes .ak-input {
+.ak-routes__controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+.ak-routes__controls .ak-input {
+  width: 156px;
+  max-width: 100%;
+  min-width: 0;
   height: 32px;
+}
+@media (max-width: 560px) {
+  .ak-routes tr {
+    display: grid;
+  }
+  .ak-routes th {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .ak-routes__controls {
+    justify-content: flex-start;
+  }
 }
 
 /* Billing: the plan, with the price allowed in serif (SPEC §3.10). */
@@ -2449,19 +2557,13 @@ p.ak-memory__code {
   }
 }
 @media (max-width: 900px) {
-  .ak-settings {
-    grid-template-columns: 1fr;
-  }
-  .ak-settings__nav {
-    border-right: 0;
-    border-bottom: 1px solid var(--ak-line);
-  }
   .ak-settings__main {
     padding: var(--space-2) var(--space-2) var(--space-10);
   }
-  .ak-settings__row {
+  .ak-settings__row:not(:has(.ak-switch)) {
     flex-direction: column;
     align-items: flex-start;
+    gap: var(--space-1);
   }
   .ak-settings__control {
     max-width: 100%;
@@ -2487,12 +2589,15 @@ p.ak-memory__code {
   height: 16px;
 }
 @media (max-width: 719px) {
+  .ak-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .ak-settings[data-view="page"] .ak-settings__nav,
   .ak-settings[data-view="list"] .ak-settings__main {
     display: none;
   }
   .ak-settings[data-view="list"] .ak-settings__nav {
-    border-bottom: 0;
+    border-right: 0;
   }
   .ak-settings__link {
     height: 40px;
@@ -2519,7 +2624,8 @@ p.ak-memory__code {
 /* On wide screens the inline composer sits in the item's slot; on phones it stays the full-screen sheet. */
 @media (min-width: 769px) {
   .ak-compose[data-docked="inline"] {
-    position: static;
+    position: relative;
+    inset: auto;
     z-index: auto;
     width: auto;
     max-height: 420px;

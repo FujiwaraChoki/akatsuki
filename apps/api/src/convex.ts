@@ -66,6 +66,13 @@ export interface ConvexGateway {
     entitlement: Entitlement;
   }>;
   linkStripeCustomer(a: { userId: string; stripeCustomerId: string }): Promise<null>;
+  beginBillingChange(a: { userId: string; token: string }): Promise<boolean>;
+  endBillingChange(a: {
+    userId: string;
+    token: string;
+    canceledCustomerId?: string;
+    trialUsed?: boolean;
+  }): Promise<null>;
   recordStripeEvent(a: { eventId: string; type: string }): Promise<{ duplicate: boolean }>;
   applyStripeSubscription(a: {
     stripeCustomerId: string;
@@ -83,6 +90,8 @@ export const SERVICE_FUNCTIONS = {
   aiRecordUsage: ["mutation", "ee/service:aiRecordUsage"],
   billingIdentity: ["query", "ee/service:billingIdentity"],
   linkStripeCustomer: ["mutation", "ee/service:linkStripeCustomer"],
+  beginBillingChange: ["mutation", "ee/service:beginBillingChange"],
+  endBillingChange: ["mutation", "ee/service:endBillingChange"],
   recordStripeEvent: ["mutation", "ee/service:recordStripeEvent"],
   applyStripeSubscription: ["mutation", "ee/service:applyStripeSubscription"],
   trialWillEnd: ["mutation", "ee/service:trialWillEnd"],
@@ -107,6 +116,8 @@ export function createConvexGateway(opts: {
     aiRecordUsage: (a) => call("aiRecordUsage", { ...a }),
     billingIdentity: (a) => call("billingIdentity", a),
     linkStripeCustomer: (a) => call("linkStripeCustomer", a),
+    beginBillingChange: (a) => call("beginBillingChange", a),
+    endBillingChange: (a) => call("endBillingChange", a),
     recordStripeEvent: (a) => call("recordStripeEvent", a),
     applyStripeSubscription: (a) => call("applyStripeSubscription", { ...a }),
     trialWillEnd: (a) => call("trialWillEnd", a),

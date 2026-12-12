@@ -16,7 +16,7 @@
   display: none;
 }
 .ak-shell[data-view="home"][data-pane="open"] .ak-reading {
-  display: block;
+  display: flex;
   animation: ak-sheet-in 160ms var(--ease-out);
 }
 /* "Back to Home" over the reader at every width (on narrow screens app.css already shows it). */
@@ -25,6 +25,7 @@
   top: 0;
   z-index: 2;
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3) 0;
@@ -67,9 +68,10 @@
   outline: none;
 }
 .ak-home__inner {
-  max-width: 640px;
+  container-type: inline-size;
+  max-width: 696px;
   margin: 0 auto;
-  padding: 56px 32px 96px;
+  padding: 48px 32px 56px;
 }
 
 .ak-home__greeting {
@@ -94,11 +96,12 @@
 }
 
 .ak-home__brief-text {
-  margin: 22px 0 0;
+  margin: 16px 0 0;
   color: var(--ak-fg-80);
   font-size: 16px;
   line-height: 1.65;
   text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 .ak-home__name-link {
   display: inline;
@@ -125,13 +128,9 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin: 48px 0 6px;
+  margin: 34px 0 6px;
   color: var(--ak-fg-80);
   font: 500 13px / 1.4 var(--font-sans);
-}
-.ak-home__section-count {
-  color: var(--ak-fg-60);
-  font: 400 11px / 1 var(--font-mono);
 }
 .ak-home__section-title::after {
   content: "";
@@ -154,7 +153,7 @@
   margin: 0 -18px;
   padding: 16px 18px 17px;
   border-radius: var(--radius-lg);
-  cursor: default;
+  cursor: pointer;
   transition: background var(--duration-quick) var(--ease-out);
 }
 .ak-home__item + .ak-home__item::before {
@@ -245,28 +244,50 @@
   font-weight: 600;
 }
 .ak-home__why {
+  flex: none;
   white-space: nowrap;
 }
-.ak-home__hints {
-  display: inline-flex;
-  gap: 4px;
-  margin-left: auto;
-  white-space: nowrap;
-}
-.ak-home__hint {
-  display: inline-flex;
+.ak-home__actions {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  padding: 0 4px;
+  margin: var(--space-1) 0 0 -6px;
+  gap: 2px;
+}
+.ak-home__actions button {
+  min-height: 28px;
+  padding: 0 6px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: none;
-  color: var(--ak-fg-60);
-  font-size: 12px;
+  color: var(--ak-fg-70);
+  font-size: var(--text-app-meta-size);
   cursor: pointer;
 }
-.ak-home__hint:hover {
+.ak-home__actions button:first-child {
+  font-weight: var(--text-app-body-strong-weight);
   color: var(--fg-text);
+}
+.ak-home__actions button:hover {
+  background: var(--background);
+  color: var(--fg-text);
+}
+/* Keep the active row the same height as its neighbours when there is room beside the sender. */
+@container (min-width: 570px) {
+  .ak-home__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+  }
+  .ak-home__actions {
+    grid-area: 1 / 2;
+    margin: -6px -6px -6px 8px;
+  }
+  .ak-home__what,
+  .ak-home__subject,
+  .ak-home__slot {
+    grid-column: 1 / -1;
+  }
 }
 .ak-home__what {
   max-width: 62ch;
@@ -275,6 +296,7 @@
   font-size: 15px;
   line-height: 1.55;
   text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 .ak-home__subject {
   margin: 4px 0 0;
@@ -288,11 +310,6 @@
   display: none;
 }
 
-.ak-home__empty {
-  margin: 48px 0 0;
-  color: var(--ak-fg-70);
-  font-size: 15px;
-}
 .ak-home__handled {
   display: flex;
   flex-wrap: wrap;
@@ -331,23 +348,9 @@
 .ak-home__rest:hover {
   color: var(--fg-text);
 }
-.ak-home__keys {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  margin: 18px 0 0;
-  color: var(--ak-fg-60);
-  font-size: 12px;
-}
-.ak-home__keys > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 @media (max-width: 768px) {
   .ak-home__inner {
-    padding: 32px 20px 96px;
+    padding: 32px 20px 48px;
   }
   .ak-home__greeting {
     font-size: 38px;
@@ -364,8 +367,8 @@
     left: 60px;
     right: 12px;
   }
-  .ak-home__keys {
-    display: none;
+  .ak-home__actions button {
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

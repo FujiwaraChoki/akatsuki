@@ -12,7 +12,8 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { Dot, DotHeadline, Horizon } from "../src/components/Brand";
+import { Dot } from "../src/components/Brand";
+import { Icon } from "../src/components/Icon";
 import { Button, Field, Screen, Txt } from "../src/components/ui";
 import { ENV } from "../src/env";
 import { authClient, sendMagicLink, sendOtp, signInSocial, verifyOtp } from "../src/lib/auth";
@@ -28,7 +29,7 @@ const PROVIDER_TITLES = { google: "Continue with Google", microsoft: "Continue w
 
 export default function SignIn() {
   const t = useTheme();
-  const { width, height } = useWindowDimensions();
+  const { width } = useWindowDimensions();
   // On an open iPhone Duo the form sits on the right-hand page, never across the fold.
   const fold = useFold();
   const page = overlayFrame(width, { left: 0, right: 0 }, fold).left;
@@ -92,81 +93,119 @@ export default function SignIn() {
     if (!r.ok) setError(r.error);
   }
 
+  function changeAddress() {
+    setCode("");
+    setError(null);
+    setStep({ kind: "email" });
+  }
+
+  const providers = ENV.env?.loginProviders ?? [];
+  const enteringEmail = step.kind === "email";
+  const title = enteringEmail ? "Akatsuki" : step.kind === "otp" ? "Enter your code" : AUTH_COPY.checkEmail;
+  const subtitle = enteringEmail
+    ? "Mail at the speed of thought."
+    : step.kind === "otp"
+      ? `We sent a sign-in code to ${address}.`
+      : `We sent a link to ${address}. Open it on this device within 15 minutes.`;
+
   return (
     <Screen edges={["top", "bottom", "left", "right"]}>
-      {/* The horizon (spec §2.10): static, behind the footer. */}
-      <Horizon style={{ top: Math.round(height * 0.78) - 64 }} />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={{ flex: 1, marginLeft: page }}
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={{
             flexGrow: 1,
             paddingHorizontal: t.space[3],
-            paddingTop: t.space[3],
-            paddingBottom: t.space[3],
-            gap: t.space[3],
-            maxWidth: 480,
+            paddingTop: t.space[4],
+            paddingBottom: t.space[2],
+            maxWidth: 456,
             width: "100%",
             alignSelf: "center",
           }}
         >
-          <Dot size={12} />
-          <View style={{ gap: t.space["1_5"], marginTop: Math.round(height * 0.12) }}>
-            <DotHeadline text="Mail at the speed of thought." />
-            <Txt variant="reading" tone="tertiary" style={{ fontSize: 15 }}>
-              Sign in to Akatsuki with your email address.
+          <View style={{ flexGrow: 1 }} />
+          <View style={{ marginBottom: 36, alignItems: "center", gap: t.space[1] }}>
+            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 3 }}>
+              <Txt
+                accessibilityRole="header"
+                variant="display"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={{
+                  flexShrink: 1,
+                  fontSize: enteringEmail ? 68 : 44,
+                  lineHeight: enteringEmail ? 76 : 52,
+                  letterSpacing: enteringEmail ? -1.5 : -0.8,
+                }}
+              >
+                {title}
+              </Txt>
+              <Dot size={enteringEmail ? 11 : 7} />
+            </View>
+            <Txt tone="tertiary" style={{ textAlign: "center", fontSize: 17, lineHeight: 23 }}>
+              {subtitle}
             </Txt>
           </View>
 
           {step.kind === "email" ? (
-            <View style={{ gap: t.space[2] }}>
-              <Field
-                label="Email"
-                value={email}
-                onChangeText={(v) => {
-                  setEmail(v);
-                  setError(null);
-                }}
-                placeholder="you@example.com"
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="email"
-                keyboardType="email-address"
-                textContentType="emailAddress"
-                returnKeyType="send"
-                onSubmitEditing={otp}
-                error={error}
-                autoFocus
-              />
-              {/* The email code is the primary method on every client (web, desktop, mobile; D-399). */}
+            <View style={{ gap: 12 }}>
+              <View>
+                <Field
+                  accessibilityLabel="Email"
+                  value={email}
+                  onChangeText={(v) => {
+                    setEmail(v);
+                    setError(null);
+                  }}
+                  placeholder="Email address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="email"
+                  keyboardType="email-address"
+                  textContentType="emailAddress"
+                  returnKeyType="send"
+                  clearButtonMode="while-editing"
+                  editable={!busy}
+                  onSubmitEditing={otp}
+                  error={error}
+                  style={{ paddingLeft: 50, minHeight: 54, fontSize: 17, borderRadius: 17 }}
+                />
+                <View
+                  pointerEvents="none"
+                  style={{ position: "absolute", left: 17, height: 54, justifyContent: "center" }}
+                >
+                  <Icon name="mail" size={20} color={t.colors.muted} />
+                </View>
+              </View>
               <Button
                 title={AUTH_COPY.sendCode}
                 variant="brand"
                 onPress={otp}
                 busy={busy === "otp"}
-                disabled={!valid}
+                disabled={!!busy && busy !== "otp"}
+                style={{ minHeight: 54 }}
               />
               <Button
                 title={AUTH_COPY.sendLink}
                 variant="ghost"
                 onPress={link}
                 busy={busy === "link"}
-                disabled={!valid}
+                disabled={!!busy && busy !== "link"}
               />
-              {(ENV.env?.loginProviders ?? []).length > 0 ? (
-                <View style={{ gap: t.space[1], marginTop: t.space[1] }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: t.space[1] }}>
-                    <View style={{ flex: 1, height: 1, backgroundColor: t.colors.borderSubtle }} />
-                    <Txt variant="meta" tone="muted">
-                      or
-                    </Txt>
-                    <View style={{ flex: 1, height: 1, backgroundColor: t.colors.borderSubtle }} />
-                  </View>
-                  {ENV.env!.loginProviders.map((p) => (
-                    <Button key={p} title={PROVIDER_TITLES[p]} onPress={() => social(p)} busy={busy === p} />
+              {providers.length ? (
+                <View style={{ gap: t.space[1] }}>
+                  {providers.map((p) => (
+                    <Button
+                      key={p}
+                      title={PROVIDER_TITLES[p]}
+                      onPress={() => social(p)}
+                      busy={busy === p}
+                      disabled={!!busy && busy !== p}
+                    />
                   ))}
                 </View>
               ) : null}
@@ -174,11 +213,7 @@ export default function SignIn() {
           ) : null}
 
           {step.kind === "link_sent" ? (
-            <View style={{ gap: t.space[2] }} accessibilityLiveRegion="polite">
-              <Txt variant="heading">{AUTH_COPY.checkEmail}</Txt>
-              <Txt variant="reading" tone="secondary">
-                We sent a sign-in link to {address}. Open it on this device within 15 minutes.
-              </Txt>
+            <View style={{ gap: t.space[1] }} accessibilityLiveRegion="polite">
               {error ? (
                 <Txt variant="meta" tone="error">
                   {error}
@@ -187,7 +222,7 @@ export default function SignIn() {
               <Button
                 title={cooldown > 0 ? `Send again in ${cooldown} s` : "Send again"}
                 onPress={link}
-                disabled={cooldown > 0}
+                disabled={cooldown > 0 || busy === "otp"}
                 busy={busy === "link"}
               />
               <Button
@@ -195,28 +230,27 @@ export default function SignIn() {
                 variant="ghost"
                 onPress={otp}
                 busy={busy === "otp"}
-                disabled={cooldown > 0}
+                disabled={cooldown > 0 || busy === "link"}
               />
               <Button
                 title={AUTH_COPY.otherEmail}
                 variant="ghost"
-                onPress={() => setStep({ kind: "email" })}
+                onPress={changeAddress}
+                disabled={!!busy}
               />
             </View>
           ) : null}
 
           {step.kind === "otp" ? (
-            <View style={{ gap: t.space[2] }}>
-              <Txt variant="reading" tone="secondary">
-                Enter the code we sent to {address}.
-              </Txt>
+            <View style={{ gap: 12 }}>
               <Field
-                label="Code"
+                accessibilityLabel="Code"
                 value={code}
                 onChangeText={(v) => {
                   setCode(v);
                   setError(null);
                 }}
+                style={{ minHeight: 54, textAlign: "center", fontSize: 22, letterSpacing: 5 }}
                 keyboardType="number-pad"
                 textContentType="oneTimeCode"
                 autoComplete="one-time-code"
@@ -226,38 +260,50 @@ export default function SignIn() {
                 error={error}
                 autoFocus
               />
-              <Button title={AUTH_COPY.verify} variant="brand" onPress={verify} busy={busy === "verify"} />
+              <Button
+                title={AUTH_COPY.verify}
+                variant="brand"
+                onPress={verify}
+                busy={busy === "verify"}
+                disabled={busy === "otp"}
+                style={{ minHeight: 54 }}
+              />
               <Button
                 title={cooldown > 0 ? `Send a new code in ${cooldown} s` : AUTH_COPY.resendCode}
                 variant="ghost"
                 onPress={otp}
-                disabled={cooldown > 0}
+                busy={busy === "otp"}
+                disabled={cooldown > 0 || busy === "verify"}
               />
               <Button
                 title={AUTH_COPY.otherEmail}
                 variant="ghost"
-                onPress={() => setStep({ kind: "email" })}
+                onPress={changeAddress}
+                disabled={!!busy}
               />
             </View>
           ) : null}
 
-          <View style={{ flex: 1 }} />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: t.space[2] }}>
-            <Pressable accessibilityRole="link" onPress={() => Linking.openURL("https://akatsuki.vc/terms")}>
-              <Txt variant="meta" tone="muted">
-                Terms
-              </Txt>
-            </Pressable>
-            <Pressable
-              accessibilityRole="link"
-              onPress={() => Linking.openURL("https://akatsuki.vc/privacy")}
-            >
-              <Txt variant="meta" tone="muted">
-                Privacy
-              </Txt>
-            </Pressable>
+          <View style={{ flexGrow: 1.4, minHeight: 24 }} />
+          <View style={{ flexDirection: "row", justifyContent: "center", gap: t.space[3] }}>
+            {(["Terms", "Privacy"] as const).map((page) => (
+              <Pressable
+                key={page}
+                accessibilityRole="link"
+                onPress={() => Linking.openURL(`https://akatsuki.vc/${page.toLowerCase()}`)}
+                style={({ pressed }) => ({
+                  minHeight: 44,
+                  justifyContent: "center",
+                  opacity: pressed ? 0.5 : 1,
+                })}
+              >
+                <Txt variant="meta" tone="tertiary">
+                  {page}
+                </Txt>
+              </Pressable>
+            ))}
           </View>
-          <Txt variant="caption" tone="muted" style={{ marginTop: -t.space[2] }}>
+          <Txt variant="caption" tone="muted" style={{ textAlign: "center" }}>
             Open source, free for personal use.
           </Txt>
         </ScrollView>

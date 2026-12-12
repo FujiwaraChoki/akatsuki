@@ -9,7 +9,8 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { EmptyState } from "../../../src/components/EmptyState";
-import { Header, HeaderButton } from "../../../src/components/Header";
+import { Header } from "../../../src/components/Header";
+import { MailHeading, MailNavigation, useMailInset } from "../../../src/components/MailNavigation";
 import { ReadingSplit } from "../../../src/components/ReadingSplit";
 import { ThreadList } from "../../../src/components/ThreadList";
 import { Button, Screen, Spinner, Txt } from "../../../src/components/ui";
@@ -54,7 +55,7 @@ function NotEntitled() {
       <Txt variant="meta" tone="muted" style={{ textAlign: "center", maxWidth: 320 }}>
         Signed in as {mail.me?.email}.
       </Txt>
-      <Button title="Settings" onPress={() => router.navigate("/settings")} />
+      <Button title="Settings" variant="primary" onPress={() => router.navigate("/settings")} />
       <Button
         title="Sign out"
         variant="ghost"
@@ -88,7 +89,6 @@ export default function Inbox() {
   });
   const liveReady = list.status !== "LoadingFirstPage";
   const rows = useCachedFirstPage(labelKey, list.results as ThreadRowLike[], liveReady);
-  const order = useMemo(() => rows.map((r) => r._id as string), [rows]);
   const [refreshing, setRefreshing] = useState(false);
   const [selecting, setSelecting] = useState(false);
 
@@ -111,7 +111,9 @@ export default function Inbox() {
     if (list.status === "CanLoadMore") list.loadMore(PAGE);
   }, [list]);
 
+  const order = useMemo(() => rows.map((r) => r._id as string), [rows]);
   useHideTabBar(selecting);
+  const bottomInset = useMailInset();
 
   if (mail.me === undefined)
     return (
@@ -125,49 +127,51 @@ export default function Inbox() {
   if (!mail.entitled)
     return (
       <Screen>
-        <Header variant="large" title="Akatsuki" />
+        <Header title="Akatsuki" />
         <NotEntitled />
       </Screen>
     );
 
-  // Splits as quiet words under the title: ink for the one you are in, muted for the rest, a count only when
-  // there is something unread. No underline, no hairline.
   const splitBar =
     tabs.length > 1 ? (
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: 20, gap: 20 }}
-        style={{ flexGrow: 0, marginBottom: t.space[1] }}
+        contentContainerStyle={{ paddingHorizontal: 18, gap: 4, paddingVertical: 4 }}
+        style={{ flexGrow: 0 }}
         accessibilityRole="tablist"
       >
         {tabs.map((x) => {
           const on = x.key === activeTab;
+          const label = x.key === SYS.inbox ? "All" : x.title;
           return (
             <Pressable
               key={x.key}
+              hitSlop={{ top: 4, bottom: 4 }}
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
-              accessibilityLabel={x.count ? `${x.title}, ${x.count} unread` : x.title}
+              accessibilityLabel={x.count ? `${label}, ${x.count} unread` : label}
               onPress={() => setTab(x.key)}
-              hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
-              style={({ pressed }) => ({
+              style={{
                 minHeight: 36,
+                paddingHorizontal: 13,
+                borderRadius: 22,
+                backgroundColor: on ? t.colors.surfaceStrong : "transparent",
+                justifyContent: "center",
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 5,
-                opacity: pressed ? 0.55 : 1,
-              })}
+                gap: 6,
+              }}
             >
-              <Txt variant={on ? "bodyStrong" : "body"} tone={on ? "text" : "muted"}>
-                {x.title}
+              <Txt
+                variant={on ? "unread" : "bodyStrong"}
+                tone={on ? "text" : "muted"}
+                style={{ fontSize: 15 }}
+              >
+                {label}
               </Txt>
               {x.count ? (
-                <Txt
-                  variant="caption"
-                  tone={on ? "secondary" : "muted"}
-                  style={{ fontVariant: ["tabular-nums"] }}
-                >
+                <Txt variant="meta" tone={on ? "accent" : "muted"} style={{ fontVariant: ["tabular-nums"] }}>
                   {x.count}
                 </Txt>
               ) : null}
@@ -183,7 +187,7 @@ export default function Inbox() {
         <Spinner />
       </View>
     ) : mail.accounts.length === 0 ? (
-      <EmptyState title="Connect a mailbox" body="Add Gmail, Outlook or any IMAP account to start.">
+      <EmptyState title="No mailboxes yet">
         <Button title="Connect a mailbox" variant="primary" onPress={() => router.navigate("/settings")} />
       </EmptyState>
     ) : (
@@ -197,22 +201,16 @@ export default function Inbox() {
   return (
     <ReadingSplit owner="inbox" order={order}>
       <Screen>
-        <Header
-          variant="large"
-          title={title}
-          onTitlePress={() => router.push("/mailboxes")}
-          onTitleLongPress={() => router.push({ pathname: "/palette", params: { scopes: "list" } })}
-          titleHint="Choose a mailbox. Long press for the command palette"
-          right={
-            selecting ? null : (
-              <HeaderButton label="Compose" icon="compose" onPress={() => router.push("/compose")} />
-            )
-          }
-        />
-        {splitBar}
+        {!selecting ? (
+          <View style={{ paddingHorizontal: 22 }}>
+            <MailHeading current={params.labelKey ?? mailbox.id} title={title} />
+          </View>
+        ) : null}
+        {!selecting ? splitBar : null}
         <View style={{ flex: 1 }}>
           <ThreadList
             rows={rows}
+            bottomInset={bottomInset}
             viewLabelKey={labelKey}
             onEndReached={loadMore}
             empty={empty}
@@ -229,6 +227,9 @@ export default function Inbox() {
             }
           />
         </View>
+        {!selecting ? (
+          <MailNavigation active={isInbox ? "inbox" : "mailbox"} onReselect={() => setTab(null)} />
+        ) : null}
       </Screen>
     </ReadingSplit>
   );

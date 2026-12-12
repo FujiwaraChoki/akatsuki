@@ -43,7 +43,7 @@ describe("sign-in", () => {
   it("signs in with an email code", async () => {
     const { user } = setup({ signedIn: false, onboarded: false });
     await waitFor(() => expect(window.location.pathname).toBe("/signin"));
-    expect(screen.getByRole("heading", { name: "Mail at the speed of thought." })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Sign in to Akatsuki." })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Continue with Google" })).toBeTruthy();
     await user.type(screen.getByLabelText("Email"), "you@example.com");
     await user.click(screen.getByRole("button", { name: "Email me a code" }));
@@ -87,7 +87,7 @@ describe("onboarding", () => {
     act(() => navigate("/onboarding"));
     await user.click(screen.getByRole("button", { name: /Begin/ }));
 
-    expect(await screen.findByRole("heading", { name: "Five keys, then you fly." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Try five shortcuts." })).toBeTruthy();
     const next = screen.getByRole("button", { name: /Try all five keys/ });
     expect((next as HTMLButtonElement).disabled).toBe(true);
     for (const k of ["j", "k", "e", "r"]) key(k);
@@ -96,7 +96,7 @@ describe("onboarding", () => {
     expect((go as HTMLButtonElement).disabled).toBe(false);
     await user.click(go);
 
-    expect(await screen.findByRole("heading", { name: "Bring your inbox." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Connect your mailbox." })).toBeTruthy();
     for (const name of ["Gmail", "Outlook", "IMAP and SMTP"])
       expect(screen.getByRole("button", { name: new RegExp(name) })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /later|skip/i })).toBeNull();
@@ -310,7 +310,7 @@ describe("mail", () => {
     const dialog = await screen.findByRole("dialog", { name: "Snooze until" });
     await user.click(within(dialog).getByRole("button", { name: /Tomorrow/ }));
     await waitFor(() => expect(backend.store.threads.get(id)!.row.labelKeys).toContain(SYS.snoozed));
-    expect(await screen.findByText("Snoozed.")).toBeTruthy();
+    expect(await screen.findByText(/^Snoozed until /)).toBeTruthy();
     key("z");
     await waitFor(() => expect(backend.store.threads.get(id)!.row.labelKeys).toContain(SYS.inbox));
   });

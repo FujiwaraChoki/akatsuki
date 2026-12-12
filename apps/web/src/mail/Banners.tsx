@@ -1,5 +1,4 @@
-// Status lines above the list: offline, accounts that need a reconnect, delayed sync (§15). First Light: one quiet
-// hairline-ruled line each, no tinted fills. Accounts still syncing show in the status pill instead (D-148).
+// Connection problems appear above the list and reader. The status pill shows sync progress.
 import { Button, maskAccount } from "@akatsuki/ui";
 import { useEffect, useState } from "react";
 import { useBackend } from "../backend/context.tsx";
@@ -53,12 +52,12 @@ export function Banners({
     <div className="ak-banners">
       {offline && (
         <p className="ak-banner ak-banner--warn" role="status">
-          You are offline. Changes are saved on this device and sent when the connection is back.
+          Offline. Changes will sync when you reconnect.
         </p>
       )}
       {reauth.map((a) => (
         <div key={a._id} className="ak-banner ak-banner--error" role="alert">
-          <span>{maskAccount(a.email)} needs to be reconnected before it can sync again.</span>
+          <span>Sync paused for {maskAccount(a.email)}.</span>
           <Button size="sm" variant="secondary" onClick={() => onReconnect(a)}>
             Reconnect
           </Button>
@@ -66,7 +65,7 @@ export function Banners({
       ))}
       {degraded.map((a) => (
         <p key={a._id} className="ak-banner" role="status">
-          Sync for {maskAccount(a.email)} is delayed. New mail may take a little longer.
+          Sync delayed for {maskAccount(a.email)}.
         </p>
       ))}
     </div>

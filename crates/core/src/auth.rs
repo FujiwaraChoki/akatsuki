@@ -298,13 +298,13 @@ mod tests {
     }
 
     fn rsa_key(kid: &str) -> TestKey {
+        use rsa::Generate;
         use rsa::pkcs8::EncodePrivateKey;
         use rsa::traits::PublicKeyParts;
-        let mut rng = rand08::rngs::OsRng;
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let private = rsa::PrivateKey::generate();
         let pem = private.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
-        let n = URL_SAFE_NO_PAD.encode(private.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(private.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(private.n_bytes());
+        let e = URL_SAFE_NO_PAD.encode(private.e_bytes());
         let jwks: JwkSet = serde_json::from_value(serde_json::json!({
             "keys": [{"kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig", "n": n, "e": e}]
         }))
@@ -378,16 +378,17 @@ mod tests {
 
         let mut hs = Header::new(Algorithm::HS256);
         hs.kid = Some("k1".into());
-        let token =
-            jsonwebtoken::encode(&hs, &claims(ISS, "convex", "u", 900), &EncodingKey::from_secret(b"x")).unwrap();
+        let key = EncodingKey::from_secret(b"x").unwrap();
+        let token = jsonwebtoken::encode(&hs, &claims(ISS, "convex", "u", 900), &key).unwrap();
         assert!(matches!(v.verify(&token).await, Err(AuthError::AlgorithmNotAllowed)));
         assert!(matches!(v.verify("not-a-jwt").await, Err(AuthError::Malformed)));
     }
 
     #[test]
     fn mints_es256_service_tokens() {
+        use p256::elliptic_curve::Generate;
         use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
-        let signing = p256::ecdsa::SigningKey::random(&mut rand08::rngs::OsRng);
+        let signing = p256::ecdsa::SigningKey::generate();
         let pem = signing.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap().to_string();
         let public = signing.verifying_key().to_public_key_pem(p256::pkcs8::LineEnding::LF).unwrap();
 

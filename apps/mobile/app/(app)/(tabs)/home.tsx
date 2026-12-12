@@ -1,9 +1,5 @@
-// Home (D-140): the first screen after sign-in. The greeting (the screen's one serif) with the dawn dot and the
-// mono date; the AI brief with its names linking to the items, and a quiet provenance line, or with AI off the
-// local count sentence; then "Waiting on you", "Important" and "Back today" from `mail.home`, each item with its
-// why line and the brief's "what" line (the snippet without a brief). Reply opens an inline reply that can move
-// to the full composer; Done archives; Tomorrow snoozes to tomorrow morning. Handled items fold into "Handled N"
-// with Undo; "Also today" counts the rest. Layout per the approved mockup "B · Briefing v3" in phone mode.
+// Home groups the conversations that need attention. The summary is optional.
+// Counts stay beside the group names when there is no AI brief.
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { useQuery } from "convex/react";
@@ -22,9 +18,9 @@ import {
 } from "react-native";
 import { EgressLine } from "../../../src/components/Egress";
 import { EmptyState } from "../../../src/components/EmptyState";
-import { Header, HeaderButton } from "../../../src/components/Header";
 import { type HomeAction, HomeItem } from "../../../src/components/HomeItem";
 import { Icon } from "../../../src/components/Icon";
+import { MailHeading, MailNavigation, useMailInset } from "../../../src/components/MailNavigation";
 import { SenderAvatar } from "../../../src/components/SenderAvatar";
 import { openThread } from "../../../src/components/ThreadList";
 import { Button, Screen, Spinner, Txt } from "../../../src/components/ui";
@@ -110,7 +106,8 @@ export default function Home() {
   const [selected, setSelected] = useState<string | null>(null);
   const [replying, setReplying] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<string | null>(null);
+  const pendingReplies = useRef(new Set<string>());
+  const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const [refreshing, setRefreshing] = useState(false);
 
   // A new day starts with nothing handled.
@@ -177,7 +174,7 @@ export default function Home() {
   const handle = useCallback(
     async (
       m: HomeItemModel,
-      verb: HandledVerb,
+      verb: Exclude<HandledVerb, "Replied">,
       run: (onUndo: () => void) => Promise<(() => void) | null>,
     ) => {
       const unhandle = () => setHandled((h) => removeHandled(h, m.id));
@@ -186,7 +183,7 @@ export default function Home() {
       if (selected === m.id) setSelected(null);
       const undo = await run(unhandle);
       // The action did not run (not available for this account): the item stays on Home.
-      if (!undo && verb !== "Replied") return unhandle();
+      if (!undo) return unhandle();
       setHandled((h) => h.map((x) => (x.id === m.id ? { ...x, undo } : x)));
     },
     [replying, selected],
@@ -208,8 +205,8 @@ export default function Home() {
         setReplying(id);
         return;
       }
-      if (action === "done")
-        return void handle(m, "Done", (onUndo) => actions.run("archive", [ref], { onUndo }));
+      if (action === "archive")
+        return void handle(m, "Archived", (onUndo) => actions.run("archive", [ref], { onUndo }));
       return void handle(m, "Snoozed until tomorrow", async (onUndo) =>
         actions.snooze([ref], tomorrowAt(), { onUndo }),
       );
@@ -222,6 +219,7 @@ export default function Home() {
   const onCancelReply = useCallback((id: string) => setReplying((r) => (r === id ? null : r)), []);
   const onOpenInComposer = useCallback(
     (id: string) => {
+      if (pendingReplies.current.has(id)) return;
       const text = drafts[id] ?? "";
       setReplying(null);
       setDrafts((d) => ({ ...d, [id]: "" }));
@@ -233,21 +231,34 @@ export default function Home() {
     (id: string) => {
       const m = byId.get(id);
       const text = drafts[id] ?? "";
-      if (!m || !text.trim() || sending) return;
-      setSending(id);
+      if (!m || !text.trim() || pendingReplies.current.has(id)) return;
+      pendingReplies.current.add(id);
+      setSending(new Set(pendingReplies.current));
       sendQuickReply(id, text, mail)
-        .then(() => {
-          setDrafts((d) => ({ ...d, [id]: "" }));
-          // A sent reply cannot be undone from Handled: the send toast has its own Undo, which reopens it.
-          return handle(m, "Replied", async () => null);
+        .then((result) => {
+          // A confirmed undo reopens the saved draft in the composer.
+          if (result === "cancelled" || result === "sent") setReplying((r) => (r === id ? null : r));
+          // Keep both the conversation and its draft available unless delivery was confirmed.
+          if (result !== "sent") return;
+          setDrafts((d) => (d[id] === text ? { ...d, [id]: "" } : d));
+          setSelected((s) => (s === id ? null : s));
+          // Keep any newer archive or snooze (including its Undo) intact.
+          setHandled((h) =>
+            h.some((entry) => entry.id === id && entry.item.lastMessageAt >= m.lastMessageAt)
+              ? h
+              : addHandled(h, { id, item: m, verb: "Replied", undo: null }),
+          );
         })
         .catch((e) => {
           haptics.warning();
           showToast({ id: "home-reply", text: errorText(e), tone: "error" });
         })
-        .finally(() => setSending(null));
+        .finally(() => {
+          pendingReplies.current.delete(id);
+          setSending(new Set(pendingReplies.current));
+        });
     },
-    [byId, drafts, sending, mail, handle],
+    [byId, drafts, mail],
   );
 
   const jump = useCallback(
@@ -266,7 +277,7 @@ export default function Home() {
     setTimeout(() => setRefreshing(false), 600);
   }, [mail.accounts]);
 
-  // iPad keyboard: J/K move, Enter opens, E done, H tomorrow, R reply (Z undo is global).
+  // iPad keyboard: J/K move, Enter opens, E archive, H tomorrow, R reply (Z undo is global).
   const cursor = selected ? flat.findIndex((m) => m.id === selected) : -1;
   const move = (delta: number) => {
     const next = moveSelection(flat.length, cursor, delta);
@@ -276,53 +287,26 @@ export default function Home() {
   const onCursor = (action: HomeAction) => () => {
     if (selected) onAction(selected, action);
   };
+  // Only register the compose scope while typing. It suppresses single-key navigation and undo.
   useShortcuts(
-    "list",
-    replying
-      ? {}
-      : {
-          "nav.next": () => move(1),
-          "nav.prev": () => move(-1),
-          "nav.open": onCursor("open"),
-          "thread.archive": onCursor("done"),
-          "thread.snooze": onCursor("tomorrow"),
-          "thread.reply": onCursor("reply"),
-        },
-  );
-  // While the inline reply is open: ⌘↵ sends, ⌘⇧E moves it to the composer, Esc closes it.
-  useShortcuts(
-    "compose",
+    replying ? "compose" : "list",
     replying
       ? {
           "compose.send": () => onSend(replying),
           "compose.expand": () => onOpenInComposer(replying),
           "compose.close": () => onCancelReply(replying),
         }
-      : {},
+      : {
+          "nav.next": () => move(1),
+          "nav.prev": () => move(-1),
+          "nav.open": onCursor("open"),
+          "thread.archive": onCursor("archive"),
+          "thread.snooze": onCursor("tomorrow"),
+          "thread.reply": onCursor("reply"),
+        },
   );
 
-  const headerRight = (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Search"
-        accessibilityHint="Long press for the command palette"
-        onPress={() => router.push("/search")}
-        onLongPress={() => router.push({ pathname: "/palette", params: { scopes: "list" } })}
-        hitSlop={8}
-        style={({ pressed }) => ({
-          minWidth: 44,
-          minHeight: 44,
-          alignItems: "center",
-          justifyContent: "center",
-          opacity: pressed ? 0.55 : 1,
-        })}
-      >
-        <Icon name="search" />
-      </Pressable>
-      <HeaderButton label="Compose" icon="compose" onPress={() => router.push("/compose")} />
-    </>
-  );
+  const bottomInset = useMailInset();
 
   // `me` is null until the first sign-in has created the user's rows (the shell's bootstrap).
   if (mail.me === undefined || mail.me === null)
@@ -336,7 +320,7 @@ export default function Home() {
   // The inbox explains a missing plan (and offers Settings and Sign out).
   if (!mail.entitled) return <Redirect href="/inbox" />;
 
-  const hour = wallTime(now, mail.timeZone).hour;
+  const hello = greeting(wallTime(now, mail.timeZone).hour, greetingName(mail.me.name));
   const showBrief = brief.state !== "off" && !!brief.brief && brief.brief.segments.length > 0;
   const segments = showBrief ? briefSegments(brief.brief!.segments, visibleIds) : [];
   const rest = restLine(data?.rest);
@@ -344,56 +328,37 @@ export default function Home() {
 
   return (
     <Screen>
-      <Header variant="bar" title="Home" onTitlePress={() => router.push("/mailboxes")} right={headerRight} />
       <ScrollView
         ref={scroll}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         automaticallyAdjustKeyboardInsets
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: t.space[3], paddingBottom: 120 }}
+        contentContainerStyle={{ paddingHorizontal: 22, paddingBottom: bottomInset }}
+        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={t.colors.muted} />
         }
       >
-        {/* The greeting: the screen's one serif (D-482), with the brand's dawn dot. */}
-        <View
-          accessible
-          accessibilityRole="header"
-          accessibilityLabel={`${greeting(hour, greetingName(mail.me?.name))}.`}
-          style={{ flexDirection: "row", alignItems: "flex-end" }}
-        >
-          <Txt
-            variant="heading"
-            style={{ fontSize: 38, lineHeight: 42, letterSpacing: -0.57, flexShrink: 1 }}
-          >
-            {greeting(hour, greetingName(mail.me?.name))}
-          </Txt>
-          <View
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 4,
-              backgroundColor: t.colors.dawn,
-              marginLeft: 3,
-              marginBottom: 9,
-            }}
-          />
-        </View>
-        <Txt variant="code" tone="muted" style={{ marginTop: 12 }}>
-          {homeDate(now, mail.timeZone)}
-        </Txt>
+        <MailHeading current="home" title={hello} date={homeDate(now, mail.timeZone)} />
 
         {data === undefined ? (
           <View style={{ paddingVertical: t.space[4], alignItems: "flex-start" }}>
             <Spinner />
           </View>
         ) : noAccounts ? (
-          <EmptyState title="Connect a mailbox" body="Add Gmail, Outlook or any IMAP account to start.">
-            <Button title="Connect a mailbox" variant="primary" onPress={() => router.push("/settings")} />
+          <EmptyState title="No mailboxes yet">
+            <Button
+              title="Connect a mailbox"
+              variant="primary"
+              onPress={() => router.navigate("/settings")}
+            />
           </EmptyState>
         ) : (
           <>
-            <View style={{ marginTop: 22 }} accessibilityLiveRegion="polite">
+            <View
+              style={{ marginTop: showBrief || !sections.length ? 14 : 0 }}
+              accessibilityLiveRegion="polite"
+            >
               {showBrief ? (
                 <Text
                   maxFontSizeMultiplier={1.6}
@@ -420,11 +385,11 @@ export default function Home() {
                     ),
                   )}
                 </Text>
-              ) : (
+              ) : !sections.length ? (
                 <Txt variant="body" tone="secondary" style={{ lineHeight: 25 }}>
                   {countSentence(sections)}
                 </Txt>
-              )}
+              ) : null}
               {showBrief && brief.egress ? (
                 <View style={{ marginTop: 10 }}>
                   <EgressLine text={brief.egress} what="Brief" />
@@ -440,27 +405,20 @@ export default function Home() {
               <View
                 key={s.id}
                 onLayout={(e) => sectionY.current.set(s.id, e.nativeEvent.layout.y)}
-                style={{ marginTop: 40 }}
+                style={{ marginTop: t.space[3] }}
               >
                 <View
-                  accessibilityRole="header"
+                  style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: 2 }}
                   accessible
+                  accessibilityRole="header"
                   accessibilityLabel={`${s.title}, ${s.items.length}`}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 }}
                 >
-                  <Txt variant="meta" tone="secondary" style={{ fontFamily: t.text.bodyStrong.fontFamily }}>
+                  <Txt variant="title" style={{ fontSize: 20, lineHeight: 26, letterSpacing: -0.35 }}>
                     {s.title}
                   </Txt>
-                  <Txt variant="code" tone="muted" style={{ fontSize: 11 }}>
+                  <Txt variant="body" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
                     {s.items.length}
                   </Txt>
-                  <View
-                    style={{
-                      flex: 1,
-                      height: StyleSheet.hairlineWidth,
-                      backgroundColor: t.colors.borderSubtle,
-                    }}
-                  />
                 </View>
                 {s.items.map((m, i) => (
                   <Fragment key={m.id}>
@@ -468,7 +426,7 @@ export default function Home() {
                       <View
                         style={{
                           height: StyleSheet.hairlineWidth,
-                          marginLeft: 48,
+                          marginLeft: 54,
                           backgroundColor: t.colors.borderSubtle,
                         }}
                       />
@@ -481,7 +439,7 @@ export default function Home() {
                       selected={selected === m.id}
                       replying={replying === m.id}
                       draft={drafts[m.id] ?? ""}
-                      sending={sending === m.id}
+                      sending={sending.has(m.id)}
                       onAction={onAction}
                       onSelect={onSelect}
                       onDraft={onDraft}
@@ -497,13 +455,13 @@ export default function Home() {
             ))}
 
             {handled.length > 0 ? (
-              <View style={{ marginTop: 40 }}>
+              <View style={{ marginTop: t.space[3] }}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ expanded: handledOpen }}
                   accessibilityLabel={`Handled, ${handled.length}`}
                   onPress={() => setHandledOpen((o) => !o)}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 }}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}
                 >
                   <Txt variant="caption" tone="tertiary" style={{ fontFamily: t.text.bodyStrong.fontFamily }}>
                     Handled
@@ -571,7 +529,7 @@ export default function Home() {
                 accessibilityHint="Opens the inbox"
                 onPress={() => router.navigate({ pathname: "/inbox", params: { mailbox: "inbox" } })}
                 style={({ pressed }) => ({
-                  marginTop: 40,
+                  marginTop: t.space[3],
                   paddingTop: 14,
                   borderTopWidth: StyleSheet.hairlineWidth,
                   borderTopColor: t.colors.borderSubtle,
@@ -586,6 +544,9 @@ export default function Home() {
           </>
         )}
       </ScrollView>
+      {!replying ? (
+        <MailNavigation active="home" onReselect={() => scroll.current?.scrollTo({ y: 0, animated: true })} />
+      ) : null}
     </Screen>
   );
 }

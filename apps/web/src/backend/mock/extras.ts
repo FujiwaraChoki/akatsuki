@@ -379,11 +379,14 @@ export class MockExtras {
     const row = this.sends.find((s) => s.clientSendId === clientSendId);
     if (!row || (row.state !== "scheduled" && row.state !== "due")) return;
     const d = [...this.drafts.values()].find((x) => x.meta._id === row.draftId);
-    if (!d)
-      return this.patchSend(clientSendId, {
+    if (!d) {
+      this.patchSend(clientSendId, {
         state: "failed",
         error: { code: "draft_deleted", message: "The draft was deleted.", retryable: false },
       });
+      this.emit();
+      return;
+    }
     const now = this.store.now();
     const account = this.store.account(d.meta.accountId);
     const from = { name: "You", email: d.content.identityEmail || account?.email || "you@example.com" };

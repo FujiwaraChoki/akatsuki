@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 
+use akatsuki_core::convex::SendState;
 use akatsuki_core::convex::client::{
     self as cf, AckFailureArgs, ClaimTriageArgs, DraftDiscardArgs, DraftDiscardResult, LabelCreateArgs,
     LabelCreateResult, LabelOpResult, LabelRemoveArgs, LabelRenameArgs, MailApplyArgs, MailApplyResult,
@@ -393,6 +394,8 @@ pub trait ClientApi: Send + Sync {
     async fn search_threads(&self, args: &SearchThreadsArgs) -> Result<SearchThreadsResult, ConvexApiError>;
     /// `sends.list`.
     async fn list_sends(&self, args: &SendsListArgs) -> Result<Vec<ScheduledSendView>, ConvexApiError>;
+    /// `sends.status` includes terminal states omitted by the scheduled view.
+    async fn send_status(&self, client_send_id: &str) -> Result<Subscription<Option<SendState>>, ConvexApiError>;
     /// `sends.reschedule`.
     async fn reschedule_send(&self, args: &SendsRescheduleArgs) -> Result<(), ConvexApiError>;
     /// `sends.resolveUnknown`.
@@ -486,6 +489,9 @@ impl<T: ConvexTransport> ClientApi for Convex<T> {
     }
     async fn list_sends(&self, args: &SendsListArgs) -> Result<Vec<ScheduledSendView>, ConvexApiError> {
         self.query(cf::functions::SENDS_LIST, args).await
+    }
+    async fn send_status(&self, client_send_id: &str) -> Result<Subscription<Option<SendState>>, ConvexApiError> {
+        self.subscribe(cf::functions::SENDS_STATUS, &serde_json::json!({"clientSendId":client_send_id})).await
     }
     async fn reschedule_send(&self, args: &SendsRescheduleArgs) -> Result<(), ConvexApiError> {
         unit(self.mutation(cf::functions::SENDS_RESCHEDULE, args).await)
@@ -759,6 +765,14 @@ mod tests {
 
         c.transport().respond("sends:list", Ok(json!([])));
         assert!(c.list_sends(&SendsListArgs::default()).await.unwrap().is_empty());
+        for state in [Json::Null, json!("due"), json!("sent")] {
+            c.transport().respond("sends:status", Ok(state));
+        }
+        let mut feed = c.send_status("cs").await.unwrap();
+        assert_eq!(last(&c).args, json!({"clientSendId": "cs"}));
+        for state in [None, Some(SendState::Due), Some(SendState::Sent)] {
+            assert_eq!(feed.next().await.unwrap().unwrap(), state);
+        }
         c.transport().respond("sends:reschedule", Ok(Json::Null));
         c.reschedule_send(&SendsRescheduleArgs { client_send_id: "cs".into(), send_at: 99 }).await.unwrap();
         assert_eq!(last(&c).args, json!({"clientSendId": "cs", "sendAt": 99}));

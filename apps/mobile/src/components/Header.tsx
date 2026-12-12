@@ -1,14 +1,11 @@
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider";
+import { Glass, GlassGroup } from "./Glass";
 import { Icon, type IconName } from "./Icon";
 import { Txt } from "./ui";
 
-/**
- * Screen header (spec §4.1): 44pt on the page colour. `variant="page"` (default) sets the title in Instrument
- * Serif 28 (settings and other pages, one serif per screen); `variant="bar"` sets it in 17/600 sans (compose);
- * `variant="large"` is a tab root's title, Instrument Serif 36 with room to breathe. A back button is a chevron.
- */
+/** Page titles sit between the glass Back control and the trailing action group. */
 export function Header({
   title,
   onBack,
@@ -36,18 +33,21 @@ export function Header({
   const t = useTheme();
   const large = variant === "large";
   return (
-    <View
+    <GlassGroup
       style={{
         flexDirection: "row",
-        alignItems: large ? "flex-end" : "center",
-        minHeight: large ? 64 : 44,
-        paddingHorizontal: large ? t.space["1_5"] : t.space[1],
-        paddingTop: large ? t.space[2] : variant === "page" ? t.space[1] : 0,
-        paddingBottom: large ? t.space[1] : variant === "page" ? t.space[1] : 0,
-        gap: t.space["0_5"],
+        alignItems: "center",
+        minHeight: 60,
+        paddingHorizontal: 18,
+        paddingVertical: 8,
+        gap: 14,
       }}
     >
-      {onBack ? <HeaderButton label={backLabel} icon="chevron-left" onPress={onBack} /> : null}
+      {onBack ? (
+        <Glass interactive style={{ borderRadius: 22 }}>
+          <HeaderButton label={backLabel} icon="chevron-left" onPress={onBack} />
+        </Glass>
+      ) : null}
       <Pressable
         style={{
           flex: 1,
@@ -72,8 +72,10 @@ export function Header({
           </Txt>
         ) : null}
       </Pressable>
-      {right}
-    </View>
+      {right ? (
+        <Glass style={{ flexDirection: "row", alignItems: "center", borderRadius: 22 }}>{right}</Glass>
+      ) : null}
+    </GlassGroup>
   );
 }
 
@@ -102,7 +104,7 @@ export function HeaderButton({
       accessibilityLabel={label}
       accessibilityHint={hint}
       onPress={onPress}
-      hitSlop={8}
+      hitSlop={2}
       style={({ pressed }) => ({
         minHeight: 44,
         minWidth: 44,
@@ -113,7 +115,7 @@ export function HeaderButton({
       })}
     >
       {icon ? (
-        <Icon name={icon} color={t.colors.text} filled={filled} />
+        <Icon name={icon} color={filled ? t.colors.accentText : t.colors.text} filled={filled} />
       ) : (
         <Txt variant={accent ? "bodyStrong" : "body"} tone={accent ? "text" : "tertiary"}>
           {label}

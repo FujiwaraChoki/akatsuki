@@ -148,7 +148,13 @@ function Shell() {
 function ShellStack() {
   const t = useTheme();
   return (
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.colors.background } }}>
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        statusBarStyle: t.mode === "dark" ? "light" : "dark",
+        contentStyle: { backgroundColor: t.colors.background },
+      }}
+    >
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="thread/[threadId]" />
       <Stack.Screen name="reminders" />

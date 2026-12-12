@@ -1,14 +1,20 @@
 // The mail client shell: sidebar, list (with split tabs and search) and reading pane, driven from the keyboard.
 // Every action is a shortcut from packages/shortcuts and a command palette entry (BRIEF quality bar).
 // First Light (SPEC §3.1): sidebar 216 | list | reader clamp(420px, 38vw, 720px), a 44px top bar (tabs, search,
-// compose) over list and reader, and a 28px status bar under all three.
+// compose) over list and reader.
 import { SPLIT_OTHER, SYS, type ThreadActions } from "@akatsuki/mail-model";
 import {
   type AnchorRect,
+  Button,
   CommandPalette,
   errorMessage,
   IconButton,
   Kbd,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
   type PaletteItem,
   paletteItemsFromShortcuts,
   useToast,
@@ -44,8 +50,11 @@ import {
   IconArchive,
   IconBack,
   IconBell,
+  IconChevronDown,
   IconClock,
+  IconClose,
   IconCommand,
+  IconDots,
   IconMail,
   IconMailOpen,
   IconMenu,
@@ -62,7 +71,6 @@ import { fullDate, minuteNow } from "../lib/format.ts";
 import { deviceId, deviceName, uuidv7 } from "../lib/ids.ts";
 import {
   type AppearancePatch,
-  nextTheme,
   setAppearance,
   type ThemePref,
   useDensity,
@@ -70,6 +78,7 @@ import {
   useTheme,
 } from "../lib/theme.ts";
 import { Banners } from "./Banners.tsx";
+import { noteCleared } from "./cleared.ts";
 import { EmptyView, NoResults, ReadingEmpty } from "./EmptyStates.tsx";
 import { HelpDialog } from "./HelpDialog.tsx";
 import { ListPicker, type PickerItem } from "./ListPicker.tsx";
@@ -78,7 +87,6 @@ import { SearchBar } from "./SearchBar.tsx";
 import { countKeys, Sidebar, visibleLabels } from "./Sidebar.tsx";
 import { StatusPill } from "./StatusPill.tsx";
 import { snoozePresets } from "./snoozeTimes.ts";
-import { echo, noteCleared } from "./statusEcho.ts";
 import { type RowAction, rowDomId, ThreadList } from "./ThreadList.tsx";
 import { ThreadView } from "./ThreadView.tsx";
 import { TimePicker } from "./TimePicker.tsx";
@@ -214,7 +222,6 @@ export function MailApp({ route, me }: MailAppProps) {
   const detail = backend.useThread(openId);
   const myEmails = useMemo(() => new Set(accounts.map((a) => a.email.toLowerCase())), [accounts]);
   const labelsByKey = useMemo(() => new Map(labels.map((l) => [l.labelKey, l])), [labels]);
-  const actions = useMailActions({ accounts, labels });
   const inboxView = route.name === "mail" && route.view.kind === "inbox";
 
   // ───────────── cursor, selection, scopes ─────────────
@@ -237,6 +244,16 @@ export function MailApp({ route, me }: MailAppProps) {
     },
     [vkey],
   );
+  // Both the notification and the keyboard undo through useMailActions.
+  const actions = useMailActions({
+    accounts,
+    labels,
+    onUndone: (g) => {
+      home.unhandle(g.threadIds);
+      if (g.restore) navigate(g.restore);
+      if (g.threadIds[0]) setCursor(g.threadIds[0]);
+    },
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear the selection when the view changes
   useEffect(() => setSelection(new Set()), [vkey]);
   useEffect(() => {
@@ -359,13 +376,6 @@ export function MailApp({ route, me }: MailAppProps) {
         );
       const restore = openId && leave.has(openId) ? location : undefined;
       actions.perform(t, build, title, restore ? { restore } : {});
-      // The status bar echoes it (SPEC §3.1.3); conversations leaving the inbox count toward the day's tally.
-      if (title)
-        echo(
-          t.length === 1
-            ? `${title(1).replace(/\.$/, "")} “${t[0]!.subject || "(no subject)"}”`
-            : title(t.length),
-        );
       if (inboxView) noteCleared(leave.size);
       advancePast(leave);
     },
@@ -415,13 +425,7 @@ export function MailApp({ route, me }: MailAppProps) {
       t,
     );
   };
-  const undo = async () => {
-    const g = await actions.undoLast();
-    if (!g) return;
-    home.unhandle(g.threadIds);
-    if (g.restore) navigate(g.restore);
-    if (g.threadIds[0]) setCursor(g.threadIds[0]);
-  };
+  const undo = () => void actions.undoLast();
 
   const onPickTime = (at: number, returnUnread: boolean) => {
     const t = targets();
@@ -441,10 +445,9 @@ export function MailApp({ route, me }: MailAppProps) {
       t,
       at,
       returnUnread,
-      t.length === 1 ? "Snoozed." : `Snoozed ${t.length} conversations.`,
+      `Snoozed${t.length > 1 ? ` ${t.length} conversations` : ""} until ${fullDate(at, tz)}.`,
       restore ? { restore } : {},
     );
-    echo(`Snoozed until ${fullDate(at, tz)} · Z to undo`);
     if (inboxView) noteCleared(leave.size);
     advancePast(leave);
   };
@@ -570,11 +573,19 @@ export function MailApp({ route, me }: MailAppProps) {
         name: s.name,
         view: { kind: "inbox", split: s.labelKey } as MailboxView,
       })),
-      { key: SPLIT_OTHER, name: "Other", view: { kind: "inbox", split: SPLIT_OTHER } as MailboxView },
+      ...(splits.length
+        ? [{ key: SPLIT_OTHER, name: "Other", view: { kind: "inbox", split: SPLIT_OTHER } as MailboxView }]
+        : []),
     ],
     [splits],
   );
   const inInbox = route.name === "mail" && route.view.kind === "inbox";
+  const revealTab = useCallback((tab: HTMLButtonElement | null) => {
+    if (!tab) return;
+    // Arrow navigation follows the active tab. Shortcuts from the list keep focus in the list.
+    if (tab.parentElement?.contains(document.activeElement)) tab.focus({ preventScroll: true });
+    tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, []);
   const cycleTab = (d: 1 | -1) => {
     if (!inInbox) return go({ kind: "inbox" });
     const i = tabs.findIndex((t) => sameView(t.view, view));
@@ -609,7 +620,7 @@ export function MailApp({ route, me }: MailAppProps) {
     "palette.open": () => setPaletteOpen(true),
     "help.shortcuts": () => setHelpOpen(true),
     "search.open": () => searchInput.current?.focus(),
-    undo: () => void undo(),
+    undo,
     "go.home": () => go({ kind: "home" }),
     "go.inbox": () => go({ kind: "inbox" }),
     "go.starred": () => go({ kind: "sys", name: "starred" }),
@@ -775,7 +786,7 @@ export function MailApp({ route, me }: MailAppProps) {
     if (!navOpen) return;
     document.querySelector<HTMLElement>(".ak-sidebar a, .ak-sidebar button")?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || document.activeElement?.closest(".ak-menu")) return;
       e.preventDefault();
       e.stopPropagation();
       setNavOpen(false);
@@ -788,7 +799,7 @@ export function MailApp({ route, me }: MailAppProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "F6" || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (document.activeElement?.closest(".ak-dialog")) return;
+      if (document.activeElement?.closest(".ak-dialog, .ak-menu")) return;
       e.preventDefault();
       cycleLandmark(e.shiftKey ? -1 : 1);
     };
@@ -934,57 +945,56 @@ export function MailApp({ route, me }: MailAppProps) {
           : view.kind === "reminders"
             ? "Reminders"
             : "Inbox";
+  const splitName =
+    view.kind === "inbox" && view.split ? tabs.find((t) => sameView(t.view, view))?.name : undefined;
   const empty = isSearch ? (
     <NoResults q={searchArgs?.q ?? ""} />
   ) : (
     <EmptyView view={view} noAccounts={accounts.length === 0} />
   );
-  const toolbar = detail ? (
-    <ThreadToolbar
-      canArchive={canArchive}
-      starred={detail.thread.labelKeys.includes(SYS.starred)}
-      unread={detail.thread.labelKeys.includes(SYS.unread)}
-      onArchive={archive}
-      onTrash={trash}
-      onSnooze={() => setPicker({ kind: "snooze" })}
-      onRemind={() => (handlers["thread.remind"] ?? (() => setPicker({ kind: "remind" })))()}
-      onStar={toggleStar}
-      onRead={toggleRead}
-      onLabel={() => setPicker({ kind: "label" })}
-    />
-  ) : null;
+  const toolbar =
+    detail && selection.size === 0 ? (
+      <ThreadToolbar
+        canArchive={canArchive}
+        starred={detail.thread.labelKeys.includes(SYS.starred)}
+        unread={detail.thread.labelKeys.includes(SYS.unread)}
+        onArchive={archive}
+        onTrash={trash}
+        onSnooze={() => setPicker({ kind: "snooze" })}
+        onRemind={() => (handlers["thread.remind"] ?? (() => setPicker({ kind: "remind" })))()}
+        onStar={toggleStar}
+        onRead={toggleRead}
+        onLabel={() => setPicker({ kind: "label" })}
+      />
+    ) : null;
 
-  // The left of the top bar: the bulk bar while rows are picked, the search summary on /search, the split tabs
-  // in the inbox, else the mailbox name as the one selected tab (SPEC §3.1.2).
+  // Show only controls relevant to the current list or selection.
   const topLeft =
     selection.size > 0 ? (
       <div className="ak-bulk" role="toolbar" aria-label={`${selection.size} selected`}>
         <span className="ak-bulk__count">{selection.size} selected</span>
-        <span aria-hidden="true">·</span>
+        <IconButton label="Clear selection" icon={<IconClose />} onClick={() => setSelection(new Set())} />
         {canArchive && (
           <button type="button" className="ak-bulk__act" onClick={archive}>
-            <Kbd shortcut="thread.archive" /> Archive
+            Archive
           </button>
         )}
         <button type="button" className="ak-bulk__act" onClick={() => setPicker({ kind: "snooze" })}>
-          <Kbd shortcut="thread.snooze" /> Snooze
+          Snooze
         </button>
         <button type="button" className="ak-bulk__act" onClick={() => setPicker({ kind: "label" })}>
-          <Kbd shortcut="thread.label" /> Label
+          Label
         </button>
         <button type="button" className="ak-bulk__act" onClick={trash}>
-          <Kbd shortcut="thread.trash" /> Trash
+          Trash
         </button>
-        <span className="ak-bulk__esc">
-          <Kbd shortcut="nav.back" /> to clear
-        </span>
       </div>
     ) : isSearch ? (
       <div className="ak-searchnote">
         <span className="ak-searchnote__what">
-          Search ·{" "}
-          {status === "loading" ? "searching" : `${rows.length}${status === "more" ? "+" : ""} results`}
-          {searchArgs ? ` for ${searchArgs.q}` : ""}
+          {status === "loading"
+            ? "Searching…"
+            : `${rows.length}${status === "more" ? "+" : ""} result${rows.length === 1 ? "" : "s"}`}
         </span>
         {search.unsupported.length > 0 && (
           <span className="ak-searchnote__more">
@@ -995,44 +1005,69 @@ export function MailApp({ route, me }: MailAppProps) {
           <button
             type="button"
             className="ak-textbutton"
+            title="Search the full mailbox"
             onClick={() => void runFullSearch()}
             disabled={fullSearch?.busy}
           >
-            {fullSearch?.busy ? "Searching the full mailbox…" : "Search the full mailbox"}
+            {fullSearch?.busy ? "Searching…" : "Search all mail"}
           </button>
         )}
-        <span className="ak-searchnote__esc">
-          <Kbd shortcut="nav.back" /> to clear
-        </span>
+        <IconButton label="Clear search" icon={<IconClose />} onClick={closeSearch} />
       </div>
-    ) : inInbox ? (
-      <div className="ak-tabs" role="tablist" aria-label="Splits">
-        {tabs.map((t) => {
-          const selected = sameView(t.view, view);
-          const n = t.key === SYS.inbox ? undefined : counts?.[t.key];
-          return (
+    ) : inInbox && tabs.length > 1 ? (
+      <>
+        <div className="ak-tabs" role="tablist" aria-label="Splits">
+          {tabs.map((t) => {
+            const selected = sameView(t.view, view);
+            const n = t.key === SYS.inbox ? undefined : counts?.[t.key];
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                ref={selected ? revealTab : undefined}
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                className="ak-tab"
+                onClick={() => go(t.view)}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  e.preventDefault();
+                  cycleTab(e.key === "ArrowRight" ? 1 : -1);
+                }}
+              >
+                {t.name}
+                {n ? <span className="ak-tab__count">{n >= 100 ? "99+" : n}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+        <Menu>
+          <MenuTrigger>
             <button
-              key={t.key}
               type="button"
-              role="tab"
-              aria-selected={selected}
-              tabIndex={-1}
-              className="ak-tab"
-              onClick={() => go(t.view)}
+              className="ak-split-switch"
+              aria-label={`${splitName ?? title}, inbox filters`}
             >
-              {t.name}
-              {n ? <span className="ak-tab__count">{n >= 100 ? "99+" : n}</span> : null}
+              <span>{splitName ?? title}</span>
+              <IconChevronDown />
             </button>
-          );
-        })}
-        <Kbd shortcut="split.next" className="ak-tabs__key" />
-      </div>
+          </MenuTrigger>
+          <MenuContent>
+            {tabs.map((t) => (
+              <MenuItem
+                key={t.key}
+                aria-current={sameView(t.view, view) || undefined}
+                onSelect={() => go(t.view)}
+              >
+                {t.name}
+              </MenuItem>
+            ))}
+          </MenuContent>
+        </Menu>
+      </>
     ) : (
-      <div className="ak-tabs" role="presentation">
-        <span className="ak-tab" aria-current="page">
-          {title}
-        </span>
-      </div>
+      <span className="ak-topbar__title">{title}</span>
     );
 
   return (
@@ -1051,10 +1086,7 @@ export function MailApp({ route, me }: MailAppProps) {
         accountId={accountId}
         accounts={accounts}
         labels={labels}
-        splits={splits}
         counts={sidebarCounts}
-        theme={theme.pref}
-        onToggleTheme={() => setTheme(nextTheme(theme.pref))}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
         onSignOut={() => void backend.auth.signOut()}
@@ -1071,7 +1103,7 @@ export function MailApp({ route, me }: MailAppProps) {
         />
       )}
       <main className="ak-main" id="conversations">
-        <header className="ak-topbar">
+        <header className="ak-topbar" data-bulk={selection.size > 0 || undefined}>
           <div className="ak-topbar__phone">
             <IconButton
               label="Menu"
@@ -1099,18 +1131,19 @@ export function MailApp({ route, me }: MailAppProps) {
                 recent: lastSearch,
               }}
             />
-            <button
-              type="button"
-              className="ak-hintbutton ak-topbar__compose"
+            <Button
+              variant="ink"
+              size="sm"
+              icon={<IconPencil />}
+              className="ak-topbar__compose"
               aria-keyshortcuts="c"
               onClick={() => handlers["compose.new"]?.()}
             >
-              <IconPencil />
-              <span>Compose</span>
-              <Kbd shortcut="compose.new" />
-            </button>
+              Compose
+            </Button>
             <div className="ak-topbar__phone">
               <IconButton
+                className="ak-topbar__commands"
                 label="Command palette"
                 icon={<IconCommand />}
                 onClick={() => setPaletteOpen(true)}
@@ -1124,9 +1157,9 @@ export function MailApp({ route, me }: MailAppProps) {
             </div>
           </div>
         </header>
+        <Banners accounts={accounts} onReconnect={(a) => void reconnect(a)} />
         <section className="ak-listpane" aria-label={title}>
           {!isHome && <h1 className="ak-visually-hidden">{title}</h1>}
-          <Banners accounts={accounts} onReconnect={(a) => void reconnect(a)} />
           {isHome ? (
             <HomeView
               me={me}
@@ -1147,7 +1180,7 @@ export function MailApp({ route, me }: MailAppProps) {
                 setCursor(id);
                 composer.requestReply(id as ThreadId, "reply", undefined, { inline: true });
               }}
-              onDone={(id) => {
+              onArchive={(id) => {
                 setCursor(id);
                 const r = rowById.get(id as ThreadId);
                 if (r)
@@ -1325,14 +1358,7 @@ function ThreadToolbar(p: ToolbarProps): ReactNode {
       {p.canArchive && (
         <IconButton label="Archive" icon={<IconArchive />} shortcut="thread.archive" onClick={p.onArchive} />
       )}
-      <IconButton label="Move to Trash" icon={<IconTrash />} shortcut="thread.trash" onClick={p.onTrash} />
       <IconButton label="Snooze" icon={<IconClock />} shortcut="thread.snooze" onClick={p.onSnooze} />
-      <IconButton
-        label="Remind me if no reply"
-        icon={<IconBell />}
-        shortcut="thread.remind"
-        onClick={p.onRemind}
-      />
       <IconButton
         label={p.starred ? "Unstar" : "Star"}
         icon={<IconStar filled={p.starred} />}
@@ -1340,18 +1366,35 @@ function ThreadToolbar(p: ToolbarProps): ReactNode {
         pressed={p.starred}
         onClick={p.onStar}
       />
-      <IconButton
-        label={p.unread ? "Mark as read" : "Mark as unread"}
-        icon={p.unread ? <IconMailOpen /> : <IconMail />}
-        shortcut="thread.toggleRead"
-        onClick={p.onRead}
-      />
-      <IconButton label="Labels" icon={<IconTag />} shortcut="thread.label" onClick={p.onLabel} />
+      <Menu>
+        <MenuTrigger>
+          <IconButton label="More actions" icon={<IconDots />} tooltip={false} />
+        </MenuTrigger>
+        <MenuContent align="end">
+          <MenuItem
+            icon={p.unread ? <IconMailOpen /> : <IconMail />}
+            shortcut="thread.toggleRead"
+            onSelect={p.onRead}
+          >
+            {p.unread ? "Mark as read" : "Mark as unread"}
+          </MenuItem>
+          <MenuItem icon={<IconTag />} shortcut="thread.label" onSelect={p.onLabel}>
+            Labels
+          </MenuItem>
+          <MenuItem icon={<IconBell />} shortcut="thread.remind" onSelect={p.onRemind}>
+            Remind me if no reply
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem icon={<IconTrash />} shortcut="thread.trash" onSelect={p.onTrash}>
+            Move to Trash
+          </MenuItem>
+        </MenuContent>
+      </Menu>
     </div>
   );
 }
 
-const LANDMARKS = [".ak-sidebar", ".ak-search__input", ".ak-threadlist", ".ak-reading"] as const;
+const LANDMARKS = [".ak-sidebar", ".ak-search__input", ".ak-threadlist, .ak-home", ".ak-reading"] as const;
 
 /** Moves focus to the next (or previous) landmark that is on screen (F6). */
 function cycleLandmark(d: 1 | -1) {

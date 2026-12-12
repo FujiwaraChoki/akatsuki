@@ -217,7 +217,35 @@ is allowed for dictation.
    secret key as `STRIPE_SECRET_KEY` (Customers, Checkout Sessions, Billing Portal, Subscriptions: write;
    Prices: read).
 4. Customer portal: enable cancel and payment-method update; return URL `https://app.akatsuki.vc/billing`.
-5. Test with the sandbox first; live mode needs Stripe's business verification.
+5. Verify the sandbox flow below first. Keep the sandbox and live customers in separate Convex deployments.
+   Live mode needs business verification, a corresponding live price, portal configuration, restricted
+   live key and a live webhook with its own signing secret.
+
+### Billing verification
+
+Run these checks locally with the installed dependencies. They use a stubbed Stripe transport, generated
+webhook signatures, a test Convex database and the mock web backend. They need no credentials or real cards.
+
+```sh
+pnpm --filter @akatsuki/api exec vitest run
+pnpm --filter @akatsuki/convex exec vitest run test/delete-account.test.ts test/trial-end.test.ts
+pnpm --filter @akatsuki/web exec vitest run test/billing.test.tsx
+```
+
+Before enabling live purchases, verify the actual deployment in an isolated sandbox.
+
+1. Deploy the Convex functions and schema first, then apps/api and the clients. Use sandbox credentials,
+   the matching webhook endpoint and a disposable test account. Check the API startup summary for
+   `billing: true`, `stripe: true`, `stripeKeyMode: "test"` and `stripeRestricted: true`.
+   These fields describe configuration only. The following steps exercise permissions and delivery.
+2. Complete Checkout with a Stripe test payment method. Confirm the signed webhook succeeds and the app
+   advances to mailbox setup. Open `/billing` from a signed-out browser and sign in. Check that
+   **Manage billing** opens the portal before connecting a mailbox and that cancellation updates the app.
+3. With a second disposable subscription, use **Delete my account**. Confirm that Stripe shows no
+   billable subscription or open subscription checkout for the customer. Verify that re-registering the
+   same address offers the monthly price without another free trial.
+4. For live cutover verify the API reports `stripeKeyMode: "live"` and `stripeRestricted: true`. Keep the
+   live checkout closed until the matching price, portal and webhook configuration have been verified.
 
 ## 7. OAuth clients and redirect URIs
 
@@ -247,6 +275,39 @@ Push endpoints for the mailbox side:
 - Graph: the worker creates subscriptions itself with `notificationUrl https://sync.akatsuki.vc/hooks/graph`
   and `lifecycleNotificationUrl https://sync.akatsuki.vc/hooks/graph/lifecycle`; nothing to register.
 
+### Verify Gmail and Microsoft Graph before release
+
+Use an authorized staging deployment and two dedicated test mailboxes you control. Disable forwarding,
+auto-replies and inbox rules. In the web app, sign in as a test user with hosted sync, connect both
+mailboxes, and check that their initial inboxes match the providers. Use the primary addresses below.
+
+**The live check sends a sign-in code, replaces both mailbox OAuth grants and sends up to two real
+messages.** The accounts stay linked and the mail stays in the test mailboxes. Run from an interactive
+terminal on the same computer as your browser, using the staging app's exact public origins.
+
+```sh
+SITE_URL=https://app.staging.example.org \
+VITE_CONVEX_SITE_URL=https://example.convex.site \
+VITE_CONVEX_URL=https://example.convex.cloud \
+VITE_SYNC_URL=https://sync.staging.example.org \
+TEST_LOGIN=operator@example.org \
+TEST_GMAIL=gmail-test@example.org \
+TEST_GRAPH=graph-test@example.org \
+node scripts/provider-smoke.mjs --live
+```
+
+1. Enter the code at the hidden prompt. Open each local link and approve only the designated account.
+   The check waits for both accounts to be live, then verifies each send and its unique body in the
+   other account's synced inbox. It stops on failure. Inspect Sent and the Akatsuki outbox before retrying.
+2. Confirm a single copy of each run ID in the native Sent folder and receiving inbox. Check worker
+   logs for Gmail push and Graph notifications. Polling can also deliver a passing result.
+3. After the access tokens expire, verify new inbound mail syncs without another sign-in. Revoke each
+   test grant, verify Akatsuki requests reconnection, and reconnect. Record the revision, UTC time,
+   run IDs and results before release. Keep codes, authorization links and tokens out of reports.
+
+For offline tests, run `node --test scripts/provider-smoke.test.mjs`. These use simulated responses and
+a local callback server.
+
 ## 8. AWS SES (transactional email, sent by Convex only)
 
 1. In SES (region `eu-north-1`), create the domain identity `akatsuki.vc` with Easy DKIM (RSA 2048). Add the
@@ -267,3 +328,10 @@ Push endpoints for the mailbox side:
 `.github/workflows/ci.yml` needs no secrets. `release-images.yml` uses only `GITHUB_TOKEN` and runs only when
 the repository variable `AKATSUKI_PUBLISH_IMAGES` is `true`. The only CI secret the plan needs is
 `CONVEX_DEPLOY_KEY`, for a Convex deploy job once the owner adds one.
+
+Run [Native builds](../.github/workflows/native.yml) manually on the candidate revision to compile the
+Android debug APK and iOS Simulator app and check the unsigned macOS bundle. These jobs do not publish
+anything. Verify [mobile signing and push](../apps/mobile/README.md#builds-eas) on physical devices and
+finish [desktop signing and notarization](DEV-RUST.md#desktop-packaging) before distribution.
+Deploy the Convex schema and functions first, including the billing mutations and `sends.status`.
+Then update the worker, API and clients. Recheck billing and both mail providers in staging before release.

@@ -27,10 +27,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionMenu } from "../../src/components/ActionMenu";
 import { ComposeAiSheet } from "../../src/components/ComposeAiSheet";
 import { DictationSheet } from "../../src/components/DictationSheet";
+import { Glass, GlassGroup } from "../../src/components/Glass";
 import { HeaderButton } from "../../src/components/Header";
+import { Icon } from "../../src/components/Icon";
+import { SenderAvatar } from "../../src/components/SenderAvatar";
 import { SheetModal } from "../../src/components/SheetModal";
 import { type SnippetRow, SnippetSheet } from "../../src/components/SnippetSheet";
 import { TimePicker } from "../../src/components/TimePicker";
+import { Toolbar, ToolbarButton } from "../../src/components/Toolbar";
 import { Button, Chip, NO_OUTLINE, Screen, Spinner, Txt } from "../../src/components/ui";
 import { aiStatusText, streamTextFeature, useAiEnv } from "../../src/lib/ai";
 import {
@@ -62,6 +66,7 @@ import {
   composeFromThread,
   draftSignature,
   emptyCompose,
+  hasCcOrBcc,
   isBlank,
   removeAttachment,
   removeRecipient,
@@ -77,11 +82,56 @@ import {
   writeEdit,
 } from "../../src/vm/composeAi";
 import { insertTranscript } from "../../src/vm/dictation";
-import { displayName, fileSize, formatAddress } from "../../src/vm/format";
+import { displayName, fileSize } from "../../src/vm/format";
 import { sendLaterPresets } from "../../src/vm/snooze";
 import { threadForAi } from "../../src/vm/threadAi";
 
 type Field = "to" | "cc" | "bcc";
+
+function ComposeAction({
+  label,
+  onPress,
+  disabled = false,
+  hint,
+}: {
+  label: "Send" | "Close";
+  onPress: () => void;
+  disabled?: boolean;
+  hint?: string;
+}) {
+  const t = useTheme();
+  const primary = label === "Send" && !disabled;
+  return (
+    <Glass
+      interactive={!disabled}
+      tintColor={primary ? t.colors.accent : undefined}
+      style={{ borderRadius: 22 }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={hint}
+        accessibilityState={{ disabled }}
+        onPress={onPress}
+        disabled={disabled}
+        style={({ pressed }) => ({
+          width: 44,
+          height: 44,
+          alignItems: "center",
+          justifyContent: "center",
+          opacity: pressed || disabled ? 0.55 : 1,
+        })}
+      >
+        <Icon
+          name={label === "Send" ? "arrow-up" : "close"}
+          size={label === "Send" ? 22 : 19}
+          strokeWidth={2}
+          color={primary ? t.colors.onAccent : t.colors.text}
+        />
+      </Pressable>
+    </Glass>
+  );
+}
 
 function RecipientField({
   field,
@@ -105,23 +155,51 @@ function RecipientField({
         flexDirection: "row",
         flexWrap: "wrap",
         alignItems: "center",
-        gap: t.space["0_5"],
-        paddingHorizontal: t.space[2],
-        paddingVertical: 6,
-        minHeight: 48,
+        gap: 6,
+        marginHorizontal: 20,
+        paddingVertical: 5,
+        minHeight: 54,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: t.colors.borderSubtle,
       }}
     >
-      <Txt variant="body" tone="muted" style={{ width: 52 }}>
+      <Txt variant="reading" tone="muted" style={{ minWidth: 32 }}>
         {label}
       </Txt>
       {state[field].map((a) => (
-        <Chip
+        <Pressable
           key={a.email}
-          label={displayName(a)}
-          onRemove={() => setState((s) => removeRecipient(s, field, a.email))}
-        />
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${displayName(a)}`}
+          accessibilityHint={a.email}
+          onPress={() => setState((s) => removeRecipient(s, field, a.email))}
+          style={({ pressed }) => ({
+            minHeight: 44,
+            maxWidth: "100%",
+            flexDirection: "row",
+            alignItems: "center",
+            opacity: pressed ? 0.5 : 1,
+          })}
+        >
+          <View
+            style={{
+              alignItems: "center",
+              flexDirection: "row",
+              backgroundColor: t.colors.surface,
+              borderRadius: t.radius.full,
+              padding: 3,
+              paddingRight: 10,
+              gap: 7,
+              maxWidth: "100%",
+            }}
+          >
+            <SenderAvatar name={displayName(a)} email={a.email} size={26} />
+            <Txt variant="body" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {displayName(a)}
+            </Txt>
+            <Icon name="close" size={11} color={t.colors.muted} />
+          </View>
+        </Pressable>
       ))}
       <TextInput
         accessibilityLabel={`${label} recipients`}
@@ -141,16 +219,30 @@ function RecipientField({
         keyboardType="email-address"
         textContentType="emailAddress"
         submitBehavior="submit"
-        placeholder={state[field].length === 0 ? "name@example.com" : undefined}
+        placeholder={field === "to" && !state.to.length ? "Email address" : undefined}
         placeholderTextColor={t.colors.muted}
         selectionColor={t.colors.dawn}
         cursorColor={t.colors.dawn}
         style={[
           t.text.reading,
-          { flexGrow: 1, minWidth: 120, minHeight: 36, color: t.colors.text },
+          { flex: 1, minWidth: state[field].length ? 32 : 110, minHeight: 44, color: t.colors.text },
           NO_OUTLINE,
         ]}
       />
+      {field === "to" && !hasCcOrBcc(state) ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: state.showCcBcc }}
+          accessibilityLabel={state.showCcBcc ? "Hide Cc and Bcc" : "Show Cc and Bcc"}
+          onPress={() => setState((s) => ({ ...s, showCcBcc: !s.showCcBcc }))}
+          style={{ minHeight: 44, marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 5 }}
+        >
+          <Txt variant="meta" tone="tertiary">
+            Cc, Bcc
+          </Txt>
+          <Icon name={state.showCcBcc ? "chevron-up" : "chevron-down"} size={12} color={t.colors.muted} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -179,7 +271,7 @@ export default function Compose() {
   const [fromMenu, setFromMenu] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [sheet, setSheet] = useState<null | "ai" | "snippets" | "dictate">(null);
+  const [sheet, setSheet] = useState<null | "more" | "ai" | "snippets" | "dictate">(null);
   const [aiRun, setAiRun] = useState<{ edit: AiEdit; controller: AbortController } | null>(null);
   const [aiUndo, setAiUndo] = useState<string | null>(null);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | null>(null);
@@ -641,11 +733,6 @@ export default function Compose() {
     "compose.bcc": () => setState((s) => ({ ...s, showCcBcc: true })),
   });
 
-  const hint = (id: string) => {
-    const k = keysFor(getShortcut(id), keyboard.platform, keyboard.keymap)[0];
-    return k && Platform.OS === "ios" && Platform.isPad ? formatKeys(k, keyboard.platform) : null;
-  };
-
   if (!state)
     return (
       <Screen>
@@ -660,31 +747,35 @@ export default function Compose() {
   const typedSnippet = snippetForTrigger(snippets ?? [], typed);
   const trigger = typed && typedSnippet ? { snippet: typedSnippet, range: typed } : null;
 
-  const title =
-    state.kind === "reply" || state.kind === "replyAll"
-      ? "Reply"
-      : state.kind === "forward"
-        ? "Forward"
-        : "New message";
+  const title = { new: "New message", reply: "Reply", replyAll: "Reply all", forward: "Forward" }[state.kind];
+  const sendKey = keysFor(getShortcut("compose.send"), keyboard.platform, keyboard.keymap)[0];
+  const sendHint =
+    sendKey && Platform.OS === "ios" && Platform.isPad ? formatKeys(sendKey, keyboard.platform) : null;
+  const actionWidth = sendHint ? 112 : 44;
   // A reply or forward stays in its thread's account; a new message may go out from any identity.
   const accountIdentities =
     state.kind === "new" ? mail.identities : mail.identities.filter((i) => i.accountId === state.accountId);
+  const canChangeFrom = accountIdentities.length > 1;
+  const showCcBcc = state.showCcBcc || hasCcOrBcc(state);
+  const signatureHtml = accountIdentities.find(
+    (i) => i.accountId === state.accountId && i.email === state.identityEmail,
+  )?.signatureHtml;
 
   return (
     <Screen edges={["top", "left", "right"]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
-        <View
+        <GlassGroup
           style={{
             flexDirection: "row",
             alignItems: "center",
-            minHeight: 52,
-            paddingHorizontal: t.space[1],
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: t.colors.borderSubtle,
+            minHeight: 70,
+            paddingHorizontal: t.space[2],
+            paddingVertical: 10,
+            gap: t.space[1],
           }}
         >
-          <View style={{ width: 96, alignItems: "flex-start" }}>
-            <HeaderButton label="Close" onPress={close} hint="Saves the draft" />
+          <View style={{ width: actionWidth, alignItems: "flex-start" }}>
+            <ComposeAction label="Close" onPress={close} hint="Saves the draft" />
           </View>
           <View style={{ flex: 1, alignItems: "center" }}>
             <Txt variant="title" accessibilityRole="header" numberOfLines={1}>
@@ -696,19 +787,33 @@ export default function Compose() {
               </Txt>
             ) : null}
           </View>
-          <View style={{ width: 96, alignItems: "flex-end", paddingRight: t.space[1] }}>
-            <Button
-              title="Send"
-              variant="primary"
-              compact
-              hint={hint("compose.send")}
+          <View
+            style={{
+              width: actionWidth,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              gap: 8,
+            }}
+          >
+            {sendHint ? (
+              <Txt variant="code" tone="muted">
+                {sendHint}
+              </Txt>
+            ) : null}
+            <ComposeAction
+              label="Send"
+              hint={sendHint ?? undefined}
               onPress={() => send()}
               disabled={problems.errors.length > 0}
-              style={{ minHeight: 32 }}
             />
           </View>
-        </View>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
+        </GlassGroup>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          contentContainerStyle={{ flexGrow: 1 }}
+        >
           <RecipientField
             field="to"
             label="To"
@@ -717,29 +822,32 @@ export default function Compose() {
             onFocus={() => setFocus("to")}
             autoFocus={focus === "to"}
           />
-          {state.showCcBcc || !state.identityEmail ? (
+          {canChangeFrom || !state.identityEmail || showCcBcc || mail.accounts.length > 1 ? (
+            <Pressable
+              accessibilityRole={canChangeFrom ? "button" : undefined}
+              accessibilityHint={canChangeFrom ? "Change sender" : undefined}
+              onPress={() => setFromMenu(true)}
+              disabled={!canChangeFrom}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                marginHorizontal: 20,
+                minHeight: 54,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: t.colors.borderSubtle,
+              }}
+            >
+              <Txt variant="reading" tone="muted" style={{ marginRight: t.space["1_5"] }}>
+                From
+              </Txt>
+              <Txt variant="body" tone={state.identityEmail ? "text" : "error"} style={{ flex: 1 }}>
+                {state.identityEmail ?? "Connect a mailbox to send"}
+              </Txt>
+              {canChangeFrom ? <Icon name="chevron-down" size={16} color={t.colors.muted} /> : null}
+            </Pressable>
+          ) : null}
+          {showCcBcc ? (
             <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`From ${state.identityEmail ?? "no address"}. Change`}
-                onPress={() => setFromMenu(true)}
-                disabled={accountIdentities.length < 2}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  paddingHorizontal: t.space[2],
-                  minHeight: 48,
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderBottomColor: t.colors.borderSubtle,
-                }}
-              >
-                <Txt variant="body" tone="muted" style={{ width: 52 }}>
-                  From
-                </Txt>
-                <Txt variant="body" tone={state.identityEmail ? "text" : "error"} style={{ flex: 1 }}>
-                  {state.identityEmail ?? "Connect a mailbox to send"}
-                </Txt>
-              </Pressable>
               <RecipientField
                 field="cc"
                 label="Cc"
@@ -755,27 +863,15 @@ export default function Compose() {
                 onFocus={() => setFocus("bcc")}
               />
             </>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Cc, Bcc, From"
-              onPress={() => setState((s) => ({ ...s, showCcBcc: true }))}
+          ) : null}
+          {contacts && contacts.length > 0 && (focus === "to" || focus === "cc" || focus === "bcc") ? (
+            <View
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                paddingHorizontal: t.space[2],
-                minHeight: 48,
+                marginHorizontal: 20,
                 borderBottomWidth: StyleSheet.hairlineWidth,
                 borderBottomColor: t.colors.borderSubtle,
               }}
             >
-              <Txt variant="body" tone="muted" numberOfLines={1} style={{ flex: 1 }}>
-                {accountIdentities.length > 1 ? `Cc, Bcc, From: ${state.identityEmail}` : "Cc, Bcc"}
-              </Txt>
-            </Pressable>
-          )}
-          {contacts && contacts.length > 0 && (focus === "to" || focus === "cc" || focus === "bcc") ? (
-            <View style={{ borderBottomWidth: 1, borderBottomColor: t.colors.borderSubtle }}>
               {contacts.map((c) => (
                 <Pressable
                   key={c.email}
@@ -788,7 +884,6 @@ export default function Compose() {
                     }))
                   }
                   style={({ pressed }) => ({
-                    paddingHorizontal: t.space[2],
                     paddingVertical: t.space[1],
                     backgroundColor: pressed ? t.colors.selected : "transparent",
                   })}
@@ -813,14 +908,16 @@ export default function Compose() {
             selectionColor={t.colors.dawn}
             cursorColor={t.colors.dawn}
             style={[
-              t.text.bodyStrong,
+              t.text.title,
               {
-                fontSize: 17,
+                fontSize: 21,
+                lineHeight: 27,
+                letterSpacing: -0.35,
                 color: t.colors.text,
-                paddingHorizontal: t.space[2],
-                minHeight: 48,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: t.colors.borderSubtle,
+                marginHorizontal: 20,
+                paddingTop: 16,
+                paddingBottom: 8,
+                minHeight: 54,
               },
               NO_OUTLINE,
             ]}
@@ -844,16 +941,23 @@ export default function Compose() {
             multiline
             textAlignVertical="top"
             placeholder={
-              state.forwardOfMessageId
-                ? "Add a note (the original message is attached)"
-                : "Write your message"
+              state.forwardOfMessageId ? "Add a note. The original message is attached." : "Write a message"
             }
+            accessibilityHint="Supports Markdown"
             placeholderTextColor={t.colors.muted}
             selectionColor={t.colors.dawn}
             cursorColor={t.colors.dawn}
             style={[
               t.text.reading,
-              { flex: 1, minHeight: 240, color: t.colors.text, padding: t.space[2] },
+              {
+                flex: 1,
+                minHeight: 160,
+                fontSize: 17,
+                lineHeight: 25,
+                color: t.colors.text,
+                paddingHorizontal: 20,
+                paddingVertical: 8,
+              },
               NO_OUTLINE,
             ]}
           />
@@ -898,19 +1002,15 @@ export default function Compose() {
               ))}
             </View>
           ) : null}
-          {/* The body is markdown (D-141): one quiet hint on the line that already explains the message. */}
-          <Txt
-            variant="meta"
-            tone="muted"
-            style={{ paddingHorizontal: t.space[2], paddingBottom: t.space[1] }}
-          >
-            {state.inReplyToMessageId || state.forwardOfMessageId
-              ? `${state.forwardOfMessageId ? "Forwarding" : "Replying to"} ${
-                  [...state.to].map(formatAddress).join(", ") || "the conversation"
-                }. Your signature is added when it is sent. `
-              : ""}
-            Markdown supported.
-          </Txt>
+          {signatureHtml ? (
+            <Txt
+              variant="meta"
+              tone="muted"
+              style={{ paddingHorizontal: t.space[2], paddingBottom: t.space[1] }}
+            >
+              Your signature will be added when you send.
+            </Txt>
+          ) : null}
         </ScrollView>
         {aiRun ? (
           <View
@@ -965,33 +1065,27 @@ export default function Compose() {
             />
           </View>
         ) : null}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            minHeight: 44,
-            paddingHorizontal: t.space[1],
-            paddingBottom: insets.bottom,
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: t.colors.borderSubtle,
-            backgroundColor: t.colors.surface,
-          }}
-        >
-          <HeaderButton label="Attach" icon="paperclip" onPress={() => setAttachMenu(true)} />
-          <HeaderButton label="Send later" icon="clock" onPress={() => setLater(true)} />
-          <HeaderButton label="Snippets" icon="bookmark" onPress={() => !aiRun && setSheet("snippets")} />
-          <HeaderButton label="Dictate" icon="mic" onPress={() => !aiRun && setSheet("dictate")} />
-          <Button
-            title="Write with AI"
-            compact
-            hint={hint("compose.aiWrite")}
-            disabled={!!aiRun}
-            onPress={() => setSheet("ai")}
-            style={{ minHeight: 32, marginLeft: t.space["0_5"] }}
-          />
-          <View style={{ flex: 1 }} />
-          <HeaderButton label="Discard" icon="trash" onPress={discard} />
-        </View>
+        <Toolbar label="Compose">
+          {sheet === "more" ? (
+            <>
+              <ToolbarButton label="Snippets" icon="bookmark" onPress={() => setSheet("snippets")} />
+              <ToolbarButton label="Dictate" icon="mic" onPress={() => setSheet("dictate")} />
+              <ToolbarButton label="Discard" icon="trash" destructive onPress={discard} />
+              <ToolbarButton label="Back" icon="chevron-left" onPress={() => setSheet(null)} />
+            </>
+          ) : (
+            <>
+              <ToolbarButton label="Attach" icon="paperclip" onPress={() => setAttachMenu(true)} />
+              <ToolbarButton label="Send later" icon="clock" onPress={() => setLater(true)} />
+              {!aiRun ? (
+                <>
+                  <ToolbarButton label="Write with AI" icon="sparkle" onPress={() => setSheet("ai")} />
+                  <ToolbarButton label="More" icon="more" onPress={() => setSheet("more")} />
+                </>
+              ) : null}
+            </>
+          )}
+        </Toolbar>
       </KeyboardAvoidingView>
 
       <SheetModal visible={later} transparent onRequestClose={() => setLater(false)}>

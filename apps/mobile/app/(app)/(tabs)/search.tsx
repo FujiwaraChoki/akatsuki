@@ -7,22 +7,23 @@ import { AiFeatureError, nlSearchToQuery } from "@akatsuki/ai";
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { router } from "expo-router";
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, TextInput, View } from "react-native";
 import { EgressLine } from "../../../src/components/Egress";
 import { EmptyState } from "../../../src/components/EmptyState";
-import { Header } from "../../../src/components/Header";
+import { Glass, GlassGroup } from "../../../src/components/Glass";
+import { HeaderButton } from "../../../src/components/Header";
 import { Icon } from "../../../src/components/Icon";
 import { ReadingSplit } from "../../../src/components/ReadingSplit";
 import { ThreadList } from "../../../src/components/ThreadList";
-import { Button, Chip, NO_OUTLINE, Row, Screen, Spinner, Txt } from "../../../src/components/ui";
+import { Button, Chip, NO_OUTLINE, Row, Screen, Section, Spinner, Txt } from "../../../src/components/ui";
 import { aiStatusText, useAiEnv } from "../../../src/lib/ai";
 import { worker } from "../../../src/lib/clients";
 import { errorText } from "../../../src/lib/errors";
 import { useShortcuts } from "../../../src/state/keyboard";
 import { useMail } from "../../../src/state/mail";
 import { useReading } from "../../../src/state/reading";
+import { leaveMailTab, useHideTabBar, useMailDock } from "../../../src/state/tabBar";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import { displayName } from "../../../src/vm/format";
 import {
@@ -118,6 +119,13 @@ export default function Search() {
     () => [...results.results.map((r) => r._id as string), ...provider.ids],
     [results.results, provider.ids],
   );
+  const dock = useMailDock();
+  const [selecting, setSelecting] = useState(false);
+  useHideTabBar(selecting);
+  const close = () => {
+    input.current?.blur();
+    leaveMailTab();
+  };
 
   // `unsupported` and the AST come with every page; read them from the latest page result.
   const unsupported =
@@ -151,10 +159,7 @@ export default function Search() {
   useShortcuts("search", {
     "search.ai": () => void askAi(),
     "search.fullMailbox": () => void searchFullMailbox(),
-    "search.close": () => {
-      input.current?.blur();
-      router.navigate("/inbox");
-    },
+    "search.close": close,
     "search.submit": () => {
       setQuery(text);
       input.current?.blur();
@@ -248,20 +253,27 @@ export default function Search() {
   return (
     <ReadingSplit owner="search" order={order}>
       <Screen>
-        <Header variant="large" title="Search" />
-        <View style={{ paddingHorizontal: t.space[2], paddingBottom: t.space["1_5"] }}>
-          <View
+        <GlassGroup
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            paddingHorizontal: 20,
+            paddingVertical: 8,
+          }}
+        >
+          <Glass
             style={{
+              flex: 1,
               flexDirection: "row",
               alignItems: "center",
-              gap: t.space[1],
-              minHeight: 44,
-              paddingLeft: t.space["1_5"],
-              borderRadius: t.radius.full,
-              backgroundColor: t.colors.surface,
+              gap: 10,
+              paddingLeft: 15,
+              paddingRight: 6,
+              borderRadius: 24,
             }}
           >
-            <Icon name="search" size={17} color={t.colors.muted} />
+            <Icon name="search" color={t.colors.muted} size={20} />
             <TextInput
               ref={input}
               accessibilityLabel="Search mail"
@@ -271,9 +283,10 @@ export default function Search() {
                 if (nl.state !== "busy") setNl({ state: "idle" });
               }}
               onSubmitEditing={() => setQuery(text)}
-              placeholder="People, subjects, from:ana is:unread"
+              placeholder="Search mail"
               placeholderTextColor={t.colors.muted}
               selectionColor={t.colors.dawn}
+              autoFocus={dock}
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
@@ -281,34 +294,46 @@ export default function Search() {
               maxLength={600}
               style={[
                 t.text.reading,
-                { flex: 1, minHeight: 44, color: t.colors.text, paddingRight: t.space["1_5"] },
+                {
+                  flex: 1,
+                  minHeight: 44,
+                  color: t.colors.text,
+                  paddingRight: 8,
+                },
                 NO_OUTLINE,
               ]}
             />
-          </View>
-        </View>
+          </Glass>
+          <Glass interactive style={{ borderRadius: 22 }}>
+            <HeaderButton icon="close" label="Cancel" onPress={close} />
+          </Glass>
+        </GlassGroup>
         {model.empty ? (
-          <View
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: t.space["0_5"],
-              paddingHorizontal: t.space[2],
-              paddingTop: t.space[1],
-            }}
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
+            keyboardDismissMode="on-drag"
+            contentContainerStyle={{ paddingBottom: 44 }}
           >
-            {OPERATOR_HINTS.map((h) => (
-              <Chip
-                key={h.label}
-                mono
-                label={h.label}
-                onPress={() => setText((q) => insertOperator(q, h.insert))}
-              />
-            ))}
-          </View>
+            <Section title="Filters">
+              {OPERATOR_HINTS.map((h) => (
+                <Row
+                  key={h.insert}
+                  title={h.label}
+                  icon={<Icon name={h.icon} color={t.colors.tertiary} />}
+                  onPress={() => {
+                    setText((q) => insertOperator(q, h.insert));
+                    if (h.insert.endsWith(":")) input.current?.focus();
+                    else input.current?.blur();
+                  }}
+                />
+              ))}
+            </Section>
+          </ScrollView>
         ) : (
           <View style={{ flex: 1 }}>
             <ThreadList
+              onSelectingChange={setSelecting}
               rows={results.results as ThreadRowLike[]}
               viewLabelKey="all"
               header={header}

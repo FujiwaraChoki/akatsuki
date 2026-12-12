@@ -1,9 +1,9 @@
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-import { useColorScheme } from "react-native";
+import { Platform, useColorScheme } from "react-native";
 import { makeTheme, resolveMode, type Theme } from "./theme";
 
-const LIGHT = makeTheme("light");
-const DARK = makeTheme("dark");
+const LIGHT = makeTheme("light", Platform.OS === "ios");
+const DARK = makeTheme("dark", Platform.OS === "ios");
 const Ctx = createContext<Theme>(LIGHT);
 
 /** Light/dark from `prefs.theme` ("system" follows the OS). */

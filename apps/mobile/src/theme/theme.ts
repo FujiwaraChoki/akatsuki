@@ -120,6 +120,7 @@ export function makeColors(mode: ThemeMode): Colors {
 }
 
 export interface TextStyleSpec {
+  fontWeight?: "400" | "500" | "600" | "700";
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
@@ -202,8 +203,8 @@ export interface Theme {
   };
 }
 
-export function makeTheme(mode: ThemeMode): Theme {
-  return {
+export function makeTheme(mode: ThemeMode, useSystemFont = false): Theme {
+  const theme: Theme = {
     mode,
     colors: makeColors(mode),
     shadow: {
@@ -235,6 +236,29 @@ export function makeTheme(mode: ThemeMode): Theme {
       large: { ...textStyle("heading"), fontSize: 36, lineHeight: 42, letterSpacing: -0.5 },
     },
   };
+  if (useSystemFont) {
+    // Let iOS choose the optical size of San Francisco. Keep Instrument Serif for titles
+    // and Geist Mono for code. The shared tokens remain the default on other platforms.
+    for (const style of Object.values(theme.text)) {
+      const weight =
+        style.fontFamily === FONT_FAMILIES.sans600
+          ? "600"
+          : style.fontFamily === FONT_FAMILIES.sans500
+            ? "500"
+            : style.fontFamily === FONT_FAMILIES.sans700
+              ? "700"
+              : style.fontFamily === FONT_FAMILIES.sans400
+                ? "400"
+                : null;
+      if (weight) Object.assign(style, { fontFamily: "System", fontWeight: weight, letterSpacing: 0 });
+    }
+    for (const key of ["body", "bodyStrong", "unread"] as const) {
+      Object.assign(theme.text[key], { fontSize: 16, lineHeight: 22 });
+    }
+    Object.assign(theme.text.reading, { fontSize: 17, lineHeight: 24 });
+    Object.assign(theme.text.meta, { fontSize: 14, lineHeight: 19 });
+  }
+  return theme;
 }
 
 /** The effective mode for `prefs.theme` and the OS scheme. */

@@ -32,8 +32,19 @@ export function useShortcuts({ platform, keymap, scopes, handlers, enabled }: Sh
     const onKeyDown = (e: KeyboardEvent) => {
       const s = state.current;
       if (!s.enabled || e.isComposing || e.defaultPrevented) return;
-      // A modal dialog (a part-2 overlay such as the reminder picker) owns the keys typed inside it.
-      if (e.target instanceof Element && e.target.closest(".ak-dialog")) return;
+      // Menus own their typeahead. Enter and Space must also activate the focused control.
+      if (e.target instanceof Element) {
+        if (e.target.closest(".ak-dialog, .ak-menu")) return;
+        if (
+          (e.key === "Enter" || e.key === " ") &&
+          e.target.closest("button, a[href]") &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey
+        )
+          return;
+      }
       // Tab moves focus between controls, as everywhere. Only on the element that owns it (the conversation
       // list, `data-ak-tab-scope`) or with nothing focused does Tab reach the key map (split switching).
       if (e.key === "Tab" && !tabReachesKeymap(document.activeElement)) return;

@@ -1058,6 +1058,8 @@ impl ClientApi for DemoApi {
     }
 
     async fn mail_snooze(&self, args: &MailSnoozeArgs) -> Result<MailSnoozeResult, ConvexApiError> {
+        // Simulate a round trip just like mail_apply, so a quick Undo can arrive while this is pending.
+        tokio::time::sleep(Duration::from_millis(120)).await;
         {
             let mut s = self.lock();
             let ids: Vec<String> = args.thread_ids.iter().map(|t| t.as_str().to_owned()).collect();
@@ -1104,20 +1106,41 @@ impl ClientApi for DemoApi {
         Ok(MailSetReminderResult { timer_id: format!("timer-r-{}", args.thread_id.as_str()).into() })
     }
 
+    async fn send_status(&self, client_send_id: &str) -> Result<Subscription<Option<SendState>>, ConvexApiError> {
+        let rx = self.changed.subscribe();
+        let data = (rx, true, self.state.clone(), client_send_id.to_owned());
+        Ok(futures::stream::unfold(data, |(mut rx, first, state, id)| async move {
+            if !first && rx.changed().await.is_err() {
+                return None;
+            }
+            let status = {
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.sent.contains(&id) {
+                    Some(SendState::Sent)
+                } else if s.cancelled_sends.contains(&id) {
+                    Some(SendState::Cancelled)
+                } else if s.pending_sends.contains(&id) {
+                    Some(SendState::Scheduled)
+                } else {
+                    None
+                }
+            };
+            Some((Ok(status), (rx, false, state, id)))
+        })
+        .boxed())
+    }
+
     async fn sends_cancel(&self, args: &SendsCancelArgs) -> Result<SendsCancelResult, ConvexApiError> {
         // §10.3: a cancel that arrives before the send was scheduled leaves a tombstone.
         let mut s = self.lock();
         let id = &args.client_send_id;
-        let result = if s.pending_sends.remove(id) {
-            CancelOutcome::Cancelled
-        } else if s.sent.contains(id) {
-            CancelOutcome::TooLate
-        } else {
-            s.cancelled_sends.insert(id.clone());
-            CancelOutcome::Cancelled
-        };
+        let result = if s.sent.contains(id) { CancelOutcome::TooLate } else { CancelOutcome::Cancelled };
         if result == CancelOutcome::Cancelled {
+            s.pending_sends.remove(id);
             s.scheduled.remove(id);
+            s.cancelled_sends.insert(id.clone());
+            drop(s);
+            self.notify();
         }
         Ok(SendsCancelResult { result })
     }
@@ -1475,23 +1498,26 @@ impl MailServer for DemoApi {
             return Ok(self.schedule_later(req, at));
         }
         let send_at = now_ms() + i64::from(req.undo_seconds) * 1000;
-        if self.lock().cancelled_sends.contains(&req.client_send_id) {
+        let mut state = self.lock();
+        if state.cancelled_sends.contains(&req.client_send_id) {
             return Ok(SendAccepted {
                 send_id: format!("send-{}", req.client_send_id).into(),
                 send_at,
                 state: akatsuki_core::convex::worker::ScheduleOutcome::Cancelled,
             });
         }
-        self.lock().pending_sends.insert(req.client_send_id.clone());
+        state.pending_sends.insert(req.client_send_id.clone());
+        drop(state);
         let me = self.clone();
         let send_id = format!("send-{}", req.client_send_id);
         let req = req.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(u64::from(req.undo_seconds) * 1000)).await;
-            let fire = me.lock().pending_sends.remove(&req.client_send_id);
-            if fire {
-                me.lock().sent.insert(req.client_send_id.clone());
-                me.lock().add_sent(&req, now_ms());
+            let mut state = me.lock();
+            if state.pending_sends.remove(&req.client_send_id) {
+                state.sent.insert(req.client_send_id.clone());
+                state.add_sent(&req, now_ms());
+                drop(state);
                 me.notify();
             }
         });

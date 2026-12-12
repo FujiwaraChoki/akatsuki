@@ -41,9 +41,10 @@ const outboxes = new WeakMap<object, Outbox>();
 export interface MailActionsDeps {
   accounts: readonly MailAccountView[];
   labels: readonly LabelView[];
+  onUndone: (gesture: Gesture) => void;
 }
 
-export function useMailActions({ accounts, labels }: MailActionsDeps) {
+export function useMailActions({ accounts, labels, onUndone }: MailActionsDeps) {
   const backend = useBackend();
   const m = backend.useMutations();
   const { toast, dismiss } = useToast();
@@ -262,9 +263,11 @@ export function useMailActions({ accounts, labels }: MailActionsDeps) {
       toast({ title: "Undone.", durationMs: 2000 });
     } catch (e) {
       fail(e);
+      return null;
     }
+    onUndone(g);
     return g;
-  }, [dismiss, outbox, m, toast, fail]);
+  }, [dismiss, outbox, m, toast, fail, onUndone]);
   undoRef.current = undoLast;
 
   // Op failures (§5.7): one toast per opId with Retry and Dismiss. The thread already rolled back.

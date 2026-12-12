@@ -43,7 +43,7 @@ pub fn keys(t: &Theme, caps: &[String]) -> Div {
     div().flex().flex_none().items_center().gap(px(3.)).children(caps.iter().map(|c| kbd(t, c.clone())))
 }
 
-/// Keys as plain mono text (`G I` in the sidebar, as on the landing page).
+/// A compact shortcut label for the sidebar footer.
 pub fn key_text(t: &Theme, caps: &[String]) -> Div {
     div()
         .flex_none()
@@ -152,6 +152,26 @@ pub fn pill(t: &Theme, id: impl Into<ElementId>, text: impl Into<SharedString>, 
 /// A text button: ink for the primary action, hairline otherwise.
 pub fn button(t: &Theme, id: impl Into<ElementId>, text: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
     pill(t, id, text, if primary { Kind::Ink } else { Kind::Secondary })
+}
+
+/// A compact action in a toolbar or a conversation row.
+pub fn action(t: &Theme, id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
+    let (fg, hover) = (t.fg, t.surface_strong);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .px(px(8.))
+        .gap(px(5.))
+        .rounded(px(akatsuki_tokens::radius::MD))
+        .cursor_pointer()
+        .text_size(px(styles::META.size))
+        .text_color(t.secondary)
+        .hover(move |s| s.bg(hover).text_color(fg))
+        .child(text)
 }
 
 /// A quiet row (sidebar, settings nav): 28 px, radius md; active is paper with a hairline ring.

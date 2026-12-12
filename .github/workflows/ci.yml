@@ -89,11 +89,15 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: node --test scripts/provider-smoke.test.mjs
       # Every workspace's build: packages, apps/api bundle, apps/web (Vite), apps/landing (Next static export).
       - run: pnpm build
       - name: Expo export (apps/mobile, iOS and Android bundles, no credentials)
         if: needs.detect.outputs.mobile == 'true'
         run: pnpm --filter ./apps/mobile exec expo export --platform ios --platform android --output-dir "$RUNNER_TEMP/mobile-export"
+      - name: Generate both mobile projects without signing credentials
+        if: needs.detect.outputs.mobile == 'true'
+        run: pnpm --filter ./apps/mobile exec expo prebuild --platform all --no-install
 
   generated:
     name: Generated files are committed
@@ -212,21 +216,49 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang pkg-config \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers xvfb
+            libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers xvfb xauth
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: desktop
       - run: cargo clippy -p akatsuki-desktop --all-targets --locked -- -D warnings
       - run: cargo test -p akatsuki-desktop --locked
-      - run: cargo build -p akatsuki-desktop --release --locked
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Desktop email code and magic link against the local backend
+        run: |
+          node scripts/convex-dev.mjs up
+          pnpm convex:dev:deploy
+          umask 077
+          export AKATSUKI_LIVE_SITE=http://127.0.0.1:3411
+          export AKATSUKI_LIVE_CONVEX=http://127.0.0.1:3410
+          export AKATSUKI_LIVE_OTP_LOG="$RUNNER_TEMP/desktop-login.log"
+          (cd convex && exec pnpm exec convex logs --history 100 --env-file ../.env.local) > "$AKATSUKI_LIVE_OTP_LOG" 2>&1 &
+          log_pid=$!
+          trap 'kill "$log_pid" 2>/dev/null || true; rm -f "$AKATSUKI_LIVE_OTP_LOG"' EXIT
+          cargo test -p akatsuki-desktop --locked live_local_ -- --ignored --test-threads=1
+      - if: always()
+        run: node scripts/convex-dev.mjs down
+      - run: python3 scripts/test-package-desktop.py
+      - name: Package and verify Linux release
+        run: |
+          python3 scripts/package-desktop.py --hosted
+          cd dist/desktop
+          sha256sum --check ./*-hosted.tar.gz.sha256
+          mkdir extracted
+          tar -xzf ./*-hosted.tar.gz --strip-components=1 -C extracted
+          test -x extracted/bin/akatsuki-desktop
       # Opens the window under Xvfb with Mesa's software Vulkan (lavapipe) and quits after 3 s. A headless
       # runner is not a real GPU, so this is reported but does not block.
       - name: Smoke run (Xvfb, lavapipe)
         continue-on-error: true
         env:
           AKATSUKI_EXIT_AFTER_MS: "3000"
-        run: timeout 60 xvfb-run -a target/release/akatsuki-desktop
+        run: timeout 60 xvfb-run -a dist/desktop/extracted/bin/akatsuki-desktop --demo
 
   deny:
     name: cargo deny
@@ -321,7 +353,7 @@ jobs:
     needs: detect
     if: needs.detect.outputs.has_e2e == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -341,6 +373,15 @@ jobs:
       - run: pnpm --filter "./apps/${{ matrix.app }}" run test:e2e
         env:
           CI: "true"
+      - if: matrix.app == 'web'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: local-mail
+      - name: Verify the web app and worker with local Convex, IMAP and SMTP
+        if: matrix.app == 'web'
+        run: node scripts/e2e-local.mjs --web
+      - if: always() && matrix.app == 'web'
+        run: node scripts/convex-dev.mjs down
       - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

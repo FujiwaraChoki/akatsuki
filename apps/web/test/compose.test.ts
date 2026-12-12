@@ -1,5 +1,6 @@
 // Composer logic without React: text ↔ HTML, addresses, snippet variables, reply recipients, draft content,
 // autosave (§10.1: 2 s debounce, CAS conflicts, no empty drafts) and send / undo-send (§10.2–10.3).
+import { WireError } from "@akatsuki/wire/errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageMeta, ThreadDetail } from "../src/backend/types.ts";
 import {
@@ -321,6 +322,7 @@ describe("send and undo-send", () => {
         cancelSend: vi.fn(async () => ({ result: "cancelled" as const })),
         setReminder: vi.fn(async () => ({ timerId: "x" })),
       },
+      sendOutcome: vi.fn(async () => "sent" as const),
       fetchDraft: vi.fn(async () => ({ version: 3, threadId: "t9" }) as never),
       toast: (o: { id?: string; title: string }) => {
         toasts.push(o);
@@ -379,14 +381,14 @@ describe("send and undo-send", () => {
     expect(toasts.some((t) => t.title === "Sent.")).toBe(false);
   });
 
-  it("too_late keeps the message sent", async () => {
+  it("too_late does not imply a confirmed send", async () => {
     const { d, reopened, toasts } = deps({
       mutations: { cancelSend: vi.fn(async () => ({ result: "too_late" as const })), setReminder: vi.fn() },
     } as never);
     const p = sendDraft(ready(), { undoSeconds: 5 }, d as never);
     expect(await undoSend(p.clientSendId, d as never)).toBe(false);
     expect(reopened).toHaveLength(0);
-    expect(toasts.at(-1)?.title).toBe("Too late to undo. The message was sent.");
+    expect(toasts.at(-1)?.title).toBe("Too late to undo. Check Sent for confirmation.");
   });
 
   it("send later passes sendAt and offers Undo for 10 s", async () => {
@@ -394,10 +396,45 @@ describe("send and undo-send", () => {
     const at = Date.now() + 86_400_000;
     const p = sendDraft(ready(), { undoSeconds: 10, sendAt: at }, d as never);
     expect(d.worker.send).toHaveBeenCalledWith(expect.objectContaining({ sendAt: at }));
-    expect(toasts[0]?.title).toMatch(/^Scheduled for /);
+    expect(toasts[0]?.title).toBe("Scheduling…");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(toasts.at(-1)?.title).toMatch(/^Scheduled for /);
     expect(p.kind).toBe("later");
     await vi.advanceTimersByTimeAsync(10_500);
     expect(composer.undoable()).toBeNull();
+  });
+
+  it.each(["unknown", "failed", "pending", "cancelled"] as const)(
+    "keeps the local draft and avoids Sent and reminders on %s",
+    async (result) => {
+      const { d, toasts, local } = deps({ sendOutcome: async () => result });
+      const draft = { ...ready(), followUp: "3d" as const };
+      await local.put(draft.clientDraftId, draft);
+      sendDraft(draft, { undoSeconds: 0 }, d as never);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(toasts[0]?.title).toBe("Sending…");
+      expect(toasts.some((t) => t.title === "Sent.")).toBe(false);
+      expect(await local.get(draft.clientDraftId)).toEqual(draft);
+      expect(d.mutations.setReminder).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not treat the undo deadline as provider confirmation", async () => {
+    let confirmSent!: () => void;
+    const outcome = new Promise<"sent">((resolve) => {
+      confirmSent = () => resolve("sent");
+    });
+    const { d, toasts, local } = deps({ sendOutcome: () => outcome });
+    const draft = ready();
+    await local.put(draft.clientDraftId, draft);
+    sendDraft(draft, { undoSeconds: 5 }, d as never);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(toasts.some((t) => t.title === "Sent.")).toBe(false);
+    expect(await local.get(draft.clientDraftId)).toEqual(draft);
+    confirmSent();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(toasts.at(-1)?.title).toBe("Sent.");
+    expect(await local.get(draft.clientDraftId)).toBeUndefined();
   });
 
   it("a follow-up becomes an if_no_reply reminder on the sent thread", async () => {
@@ -412,10 +449,28 @@ describe("send and undo-send", () => {
     });
   });
 
-  it("a failed request reopens nothing by itself and offers the draft", async () => {
+  it.each([
+    new TypeError("Network error"),
+    new WireError(WireError.of("provider_transient").toPayload(), 502),
+  ])("retains the draft after an ambiguous POST failure (%s)", async (error) => {
+    const { d, toasts, local } = deps({ worker: { send: async () => Promise.reject(error) } });
+    const draft = ready();
+    await local.put(draft.clientDraftId, draft);
+    sendDraft(draft, { undoSeconds: 0 }, d as never);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(toasts.at(-1)).toMatchObject({
+      title: "Delivery is unconfirmed. Check Sent before sending again.",
+      action: { label: "Open draft" },
+    });
+    expect(await local.get(draft.clientDraftId)).toEqual(draft);
+    expect(d.sendOutcome).not.toHaveBeenCalled();
+    expect(composer.get().sends).toHaveLength(0);
+  });
+
+  it("a rejected request reopens nothing by itself and offers the draft", async () => {
     const { d, toasts } = deps({
       worker: {
-        send: vi.fn(async () => Promise.reject(Object.assign(new Error("x"), { code: "unreachable" }))),
+        send: vi.fn(async () => Promise.reject(WireError.of("invalid_argument"))),
       },
     } as never);
     sendDraft(ready(), { undoSeconds: 10 }, d as never);

@@ -37,7 +37,7 @@ export function AccountsSection() {
         description="Akatsuki syncs headers and short previews. Message bodies stay with your provider and on your devices."
         actions={
           <Button variant="primary" onClick={() => navigate("/onboarding")}>
-            Connect a mailbox
+            Add account
           </Button>
         }
       >
@@ -98,7 +98,7 @@ function AccountCard({ account: a }: { account: MailAccountView }) {
           </Button>
         )}
       </div>
-      <Row label="Display name" htmlFor={`name-${a._id}`} hint="Shown in the sidebar and the From menu.">
+      <Row label="Display name" htmlFor={`name-${a._id}`} hint="Shown in the account and From menus.">
         <input
           id={`name-${a._id}`}
           className="ak-input"
@@ -110,7 +110,7 @@ function AccountCard({ account: a }: { account: MailAccountView }) {
           }
         />
       </Row>
-      <Row label="History" hint="How far back Akatsuki syncs. Older mail stays searchable at your provider.">
+      <Row label="Sync history" hint="You can still search older mail at your provider.">
         <select
           className="ak-input ak-input--select"
           aria-label={`History for ${a.email}`}
@@ -170,8 +170,8 @@ export function IdentitiesSection() {
   const accounts = backend.useAccounts() ?? [];
   return (
     <Section
-      title="Identities and signatures"
-      description="The addresses you send from. Gmail send-as aliases and Outlook aliases appear here after sync."
+      title="Addresses & signatures"
+      description="Each sending address can have its own name, reply address and signature."
     >
       {identities === undefined ? null : identities.length === 0 ? (
         <Empty>Connect a mailbox to set up how you send.</Empty>

@@ -1,0 +1,74 @@
+# On-demand checks for native toolchains. No signing account, push credentials or deployment access.
+name: Native builds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  EXPO_NO_TELEMETRY: "1"
+  DO_NOT_TRACK: "1"
+
+jobs:
+  mobile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+          - platform: ios
+            runner: macos-latest
+    name: Mobile (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "26.7"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @akatsuki/mobile run eas-build-post-install
+      - run: pnpm --filter @akatsuki/mobile exec expo prebuild --platform ${{ matrix.platform }} --no-install
+      - name: Compile debug APK
+        if: matrix.platform == 'android'
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew :app:assembleDebug --no-daemon -PreactNativeArchitectures=x86_64
+          test -s app/build/outputs/apk/debug/app-debug.apk
+      - name: Compile iOS Simulator app
+        if: matrix.platform == 'ios'
+        working-directory: apps/mobile/ios
+        run: |
+          pod install
+          xcodebuild -workspace Akatsuki.xcworkspace -scheme Akatsuki -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build
+
+  macos:
+    name: Desktop (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: desktop-macos
+      - run: cargo test -p akatsuki-desktop --locked
+      - name: Package and verify unsigned Mac app
+        run: |
+          python3 scripts/package-desktop.py --hosted
+          cd dist/desktop
+          shasum -a 256 -c ./*-unsigned.zip.sha256
+          ditto -x -k ./*-unsigned.zip extracted
+          test -x extracted/Akatsuki.app/Contents/MacOS/akatsuki-desktop
+          plutil -lint extracted/Akatsuki.app/Contents/Info.plist

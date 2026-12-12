@@ -257,13 +257,21 @@ pub struct Bucket {
 struct BucketState {
     tokens: f64,
     at: Instant,
+    #[cfg(test)]
+    charged: f64,
 }
 
 impl Bucket {
     /// A full bucket of `per_minute` units.
     pub fn per_minute(per_minute: u32) -> Self {
         let capacity = f64::from(per_minute.max(1));
-        Self { capacity, state: Mutex::new(BucketState { tokens: capacity, at: Instant::now() }) }
+        let state = BucketState {
+            tokens: capacity,
+            at: Instant::now(),
+            #[cfg(test)]
+            charged: 0.0,
+        };
+        Self { capacity, state: Mutex::new(state) }
     }
 
     fn refill(&self, s: &mut BucketState, now: Instant) {
@@ -279,6 +287,10 @@ impl Bucket {
         self.refill(&mut s, Instant::now());
         if s.tokens >= units {
             s.tokens -= units;
+            #[cfg(test)]
+            {
+                s.charged += units;
+            }
             Ok(())
         } else {
             let missing = units - s.tokens;
@@ -383,6 +395,12 @@ impl AccountQuota {
     /// Units left in a lane.
     pub async fn available(&self, lane: Lane) -> f64 {
         self.lane(lane).available().await
+    }
+
+    /// Measure debits independently of refills while a mock HTTP request is in flight.
+    #[cfg(test)]
+    pub(super) async fn charged(&self, lane: Lane) -> f64 {
+        self.lane(lane).state.lock().await.charged
     }
 }
 

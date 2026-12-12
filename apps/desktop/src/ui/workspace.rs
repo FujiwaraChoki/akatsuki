@@ -18,7 +18,7 @@ use akatsuki_core::convex::{AiFeature, ThreadAction};
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, Scope, ids as sc};
 
-use crate::backend::{Backend, Event, SessionState};
+use crate::backend::{Backend, Event, SendOutcome, SessionState};
 use crate::commands::{self, PaletteContext, PaletteItem, ids as cmd};
 use crate::config::{Density, KeymapPref, LocalSettings, MotionPref, Paths};
 use crate::keys::{self, MatchResult, Matcher};
@@ -74,6 +74,10 @@ pub enum PickerKind {
     Label(Vec<String>),
     /// Move to a folder.
     Move(Vec<String>),
+    /// Limit the mailbox to one account or show all.
+    Account,
+    /// Secondary composer actions.
+    ComposeTools,
     /// Go to a label.
     GoLabel,
     /// Confirm a mailto unsubscribe: the address it goes to, and whether that is not at the sender's
@@ -325,6 +329,7 @@ pub struct Workspace {
     pub(crate) search_state: SearchState,
     pub(crate) nl_request: Option<u64>,
     pub(crate) forms: super::settings_extra::Forms,
+    pub(crate) more_folders: bool,
     /// Home (the view on launch).
     pub(crate) home: HomeVm,
     /// The user's send-as addresses (lowercased).
@@ -356,7 +361,7 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let palette_query = field(cx, "Type a command or search…");
-        let search = field(cx, "Search mail   from: to: subject: has:attachment is:unread");
+        let search = field(cx, "Search mail");
         let email = field(cx, "you@example.com");
         let code = cx.new(|cx| TextField::new("6-digit code", cx).masked());
         let mut subs = Vec::new();
@@ -439,6 +444,7 @@ impl Workspace {
             search_state: SearchState::default(),
             nl_request: None,
             forms: super::settings_extra::Forms::new(cx),
+            more_folders: false,
             home: HomeVm::default(),
             identities: Vec::new(),
             home_scroll: ScrollHandle::new(),
@@ -501,7 +507,7 @@ impl Workspace {
         });
         let mut changed = before != self.toasts.len() || self.pending_send.is_some();
         if let Some(p) = &self.pending_send
-            && p.undo_until + 1500 < now
+            && p.undo_until <= now
         {
             self.pending_send = None;
             changed = true;
@@ -634,27 +640,38 @@ impl Workspace {
             | Event::SearchResults { .. }
             | Event::DraftConflict { .. }
             | Event::Dictation(_)) => self.on_feature_event(e, window, cx),
-            Event::SendDone { client_send_id, reopen, error } => {
+            Event::SendScheduled { send_at, undo } => {
+                let when = time::full_time(send_at, &self.tz);
+                self.toast(format!("Scheduled for {when}"), undo, cx);
+            }
+            Event::SendDone { client_send_id, outcome } => {
                 if self.pending_send.as_ref().is_some_and(|p| p.client_send_id == client_send_id) {
                     self.pending_send = None;
                 }
-                // An undone reply from Home brings its conversation back.
-                if let Some(ComposeKind::Reply { thread_id, .. }) = reopen.as_ref().map(|d| &d.kind) {
-                    self.home.unhandle(thread_id);
-                    self.refresh(cx);
-                }
-                match (reopen, error) {
-                    (Some(draft), None) => {
+                match outcome {
+                    SendOutcome::Undone(draft) => {
+                        if let ComposeKind::Reply { thread_id, .. } = &draft.kind {
+                            self.home.unhandle(thread_id);
+                            self.refresh(cx);
+                        }
                         self.open_compose(draft, window, cx);
                         self.toast("Send undone. The draft is open again.", false, cx);
                     }
-                    (reopen, Some(e)) => {
-                        self.toast(e, false, cx);
+                    SendOutcome::Problem { message, reopen } => {
+                        self.toast(message, false, cx);
                         if let Some(d) = reopen {
                             self.open_compose(d, window, cx);
                         }
                     }
-                    (None, None) => self.toast("Sent", false, cx),
+                    SendOutcome::Sent(reply_to) => {
+                        if let Some(t) = reply_to
+                            && self.vm.folder == Folder::Home
+                        {
+                            self.home.handle(&[t], HandledVerb::Replied, now_ms());
+                            self.refresh(cx);
+                        }
+                        self.toast("Sent", false, cx);
+                    }
                 }
             }
             Event::Ai { request, event } => {
@@ -850,9 +867,7 @@ impl Workspace {
                 cx.stop_propagation();
                 self.run(id, window, cx);
             }
-            MatchResult::Pending => {
-                cx.stop_propagation();
-            }
+            MatchResult::Pending => cx.stop_propagation(),
             MatchResult::None => {}
         }
     }
@@ -957,6 +972,30 @@ impl Workspace {
                 .collect(),
             PickerKind::Label(_) => labels(&|l| !l.exclusive),
             PickerKind::Move(_) => labels(&|l| l.role.is_none() || l.exclusive),
+            PickerKind::Account => {
+                let option = |id: &str, label: String| PickerItem {
+                    value: format!("{}{id}", cmd::GO_ACCOUNT_PREFIX),
+                    label,
+                    hint: (self.vm.account.as_deref().unwrap_or_default() == id).then(|| "Current".into()),
+                };
+                let accounts = self.store().accounts().unwrap_or_default();
+                std::iter::once(option("", "All accounts".into()))
+                    .chain(accounts.into_iter().map(|a| option(a.id.as_str(), a.email)))
+                    .collect()
+            }
+            PickerKind::ComposeTools => [
+                (sc::COMPOSE_SNIPPET, "Insert snippet"),
+                (sc::COMPOSE_AI_WRITE, "Write with AI"),
+                (sc::COMPOSE_REWRITE, "Rewrite with AI"),
+                (sc::COMPOSE_DICTATE, if self.backend.is_recording() { "Stop dictation" } else { "Dictate" }),
+            ]
+            .into_iter()
+            .map(|(id, label)| PickerItem {
+                value: id.into(),
+                label: label.into(),
+                hint: keys::hint(id, self.settings.keymap.keymap()),
+            })
+            .collect(),
             PickerKind::GoLabel => labels(&|_| true),
             PickerKind::Unsubscribe { to, foreign, .. } => vec![
                 PickerItem {
@@ -979,6 +1018,8 @@ impl Workspace {
             Overlay::Picker(PickerKind::LabelCreate | PickerKind::LabelRenameTo { .. }) => "Label name",
             Overlay::Picker(PickerKind::AiSearch) => "mail from Mira about the deck last week",
             Overlay::Picker(PickerKind::Snippet) => "Snippet",
+            Overlay::Picker(PickerKind::Account) => "Find an account",
+            Overlay::Picker(PickerKind::ComposeTools) => "Find a tool",
             Overlay::Picker(_) => "Filter",
             _ => "Type a command or search mail",
         };
@@ -997,7 +1038,9 @@ impl Workspace {
         let overlay = std::mem::replace(&mut self.overlay, Overlay::None);
         self.close_overlay(window, cx);
         match overlay {
-            Overlay::Palette => self.run(&value, window, cx),
+            Overlay::Palette | Overlay::Picker(PickerKind::ComposeTools | PickerKind::Account) => {
+                self.run(&value, window, cx)
+            }
             Overlay::Picker(kind) => self.picked(kind, value, window, cx),
             _ => {}
         }
@@ -1195,11 +1238,20 @@ impl Workspace {
             self.thread = None;
             return cx.notify();
         }
-        let was_home = self.vm.folder == Folder::Home;
+        let reading_home = self.vm.folder == Folder::Home && self.vm.open.is_some();
+        let account = self.vm.account.clone();
         let intent = {
             let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
             self.vm.handle(id, &store).unwrap_or(Intent::None)
         };
+        // Home's rows and brief depend on the account. Leaving its reader also drops any item
+        // retained just while it was open, even if no further mirror event arrives.
+        if self.vm.account != account {
+            self.home.brief = None;
+        }
+        if self.vm.account != account || id == sc::GO_HOME || (reading_home && self.vm.open.is_none()) {
+            self.refresh(cx);
+        }
         self.execute(intent, window, cx);
         if let Some(open) = self.vm.open.clone() {
             if self.thread.as_ref().is_none_or(|t| t.id != open) {
@@ -1208,9 +1260,6 @@ impl Workspace {
         } else {
             self.thread = None;
             self.home_after_command();
-        }
-        if !was_home && self.vm.folder == Folder::Home {
-            self.maybe_brief();
         }
         cx.notify();
     }
@@ -1221,12 +1270,12 @@ impl Workspace {
             Intent::Open(id) => self.open_thread(&id, cx),
             Intent::Apply { thread_ids, kind } => {
                 let here = self.vm.folder.clone();
-                if here == Folder::Home && kind == ActionKind::Archive {
-                    self.home.handle(&thread_ids, HandledVerb::Done, now_ms());
-                }
                 let plans = plan(kind, &thread_ids, &here, &self.store());
                 match plans {
                     Ok(p) => {
+                        if here == Folder::Home && kind == ActionKind::Archive {
+                            self.home.handle(&thread_ids, HandledVerb::Done, now_ms());
+                        }
                         let label = match kind {
                             ActionKind::ToggleRead | ActionKind::ToggleStar | ActionKind::MarkRead => None,
                             k => Some(k.done_label()),
@@ -1472,7 +1521,7 @@ impl Workspace {
         let cc = mk(cx, "", &draft.cc, false);
         let bcc = mk(cx, "", &draft.bcc, false);
         let subject = mk(cx, "", &draft.subject, false);
-        let body = mk(cx, "Write your message", &draft.body, true);
+        let body = mk(cx, "Write your message (Markdown supported)", &draft.body, true);
         let mut subs = Vec::new();
         for f in [&to, &cc, &bcc, &subject, &body] {
             subs.push(cx.subscribe_in(f, window, |this, _, e: &FieldEvent, window, cx| match e {
@@ -1608,20 +1657,12 @@ impl Workspace {
         self.backend.cancel_dictation();
         let draft = Self::read_draft(c, cx);
         self.backend.save_local_draft(&draft);
-        let reply_to = match &draft.kind {
-            ComposeKind::Reply { thread_id, .. } if self.vm.folder == Folder::Home => Some(thread_id.clone()),
-            _ => None,
-        };
         match self.backend.send(draft, self.settings.undo_send_seconds, at) {
             Ok(p) => {
-                // A reply sent from Home folds its conversation into "Handled".
-                if let Some(t) = reply_to {
-                    self.home.handle(&[t], HandledVerb::Replied, now_ms());
-                    self.refresh(cx);
-                }
                 if p.later {
-                    let when = time::full_time(p.send_at, &self.tz);
-                    self.toast(format!("Scheduled for {when}"), true, cx);
+                    self.toast("Scheduling…", false, cx);
+                } else if p.undo_until <= now_ms() {
+                    self.toast("Sending…", false, cx);
                 }
                 self.pending_send = (!p.later).then_some(p);
                 self.compose = None;
@@ -1695,66 +1736,43 @@ impl Workspace {
         let t = self.theme;
         let width = f32::from(window.viewport_size().width);
         let on_home = self.vm.folder == Folder::Home;
-        let content: AnyElement = if on_home && self.three_panes(window) {
-            // Home is one centred column; an open conversation takes its place, the composer its side.
-            let slot = (width * 0.38).clamp(420., 720.);
-            let main =
-                if self.vm.open.is_some() { self.render_reading(window, cx) } else { self.render_home(window, cx) };
-            let composer = self.compose.is_some() && self.inline_reply_thread().is_none();
+        // Use the whole area for mail until there is something to show beside it.
+        let wide = self.three_panes(window);
+        let compose_side = wide && self.compose.is_some() && self.inline_reply_thread().is_none();
+        let read_side = wide && !on_home && self.vm.open.is_some();
+        let slot = if compose_side || read_side { (width * 0.38).clamp(420., 720.) } else { 0. };
+        let main = if on_home && self.vm.open.is_none() {
+            self.render_home(window, cx)
+        } else if self.vm.open.is_some() && !read_side {
+            self.render_reading(window, cx)
+        } else {
+            self.render_list(width - akatsuki_tokens::layout::SIDEBAR_WIDTH - slot, cx)
+        };
+        let content = if compose_side || read_side {
+            let side =
+                if compose_side { self.render_compose_slot(window, cx) } else { self.render_reading(window, cx) };
             div()
                 .size_full()
                 .flex()
                 .child(div().flex_1().min_w(px(0.)).h_full().child(main))
-                .when(composer, |d| {
-                    d.child(
-                        div()
-                            .w(px(slot))
-                            .flex_none()
-                            .h_full()
-                            .border_l_1()
-                            .border_color(t.line)
-                            .child(self.render_compose_slot(window, cx)),
-                    )
-                })
+                .child(div().w(px(slot)).flex_none().h_full().border_l_1().border_color(t.line).child(side))
                 .into_any_element()
-        } else if on_home {
-            if self.vm.open.is_some() { self.render_reading(window, cx) } else { self.render_home(window, cx) }
-        } else if self.three_panes(window) {
-            // ≥ 1100 px: list and reader side by side; compose takes the reader slot (§5.1).
-            let slot = (width * 0.38).clamp(420., 720.);
-            let reader = if self.compose.is_some() {
-                self.render_compose_slot(window, cx)
-            } else if self.vm.open.is_some() {
-                self.render_reading(window, cx)
-            } else {
-                self.render_no_thread(cx)
-            };
-            div()
-                .size_full()
-                .flex()
-                .child(div().flex_1().min_w(px(0.)).h_full().child(self.render_list(window, cx)))
-                .child(div().w(px(slot)).flex_none().h_full().border_l_1().border_color(t.line).child(reader))
-                .into_any_element()
-        } else if self.vm.open.is_some() {
-            self.render_reading(window, cx)
         } else {
-            self.render_list(window, cx)
+            main
         };
         div()
             .size_full()
             .flex()
-            .flex_col()
+            .child(self.render_sidebar(window, cx))
             .child(
-                div().flex_1().min_h(px(0.)).flex().child(self.render_sidebar(window, cx)).child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .child(self.render_header(window, cx))
-                        .child(div().flex_1().min_h(px(0.)).child(content)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_header(window, cx))
+                    .child(div().flex_1().min_h(px(0.)).child(content)),
             )
             .into_any_element()
     }

@@ -1,19 +1,17 @@
-// The bottom tab bar: Home (D-140), Inbox, Settings and Search, drawn by the system (UITabBar; Liquid Glass on iOS 26+, with
-// Search as its own trailing button). Ink on paper: the selected tab is ink, the rest muted, no accent.
-// On iOS 27 the system moves it into the vertical bar rail on a folded iPhone Duo and in landscape. Placement stays
-// a tab bar: three tabs do not earn a sidebar, and on an open Duo or an iPad the width goes to the list and the
-// conversation side by side (src/components/ReadingSplit.tsx).
+// Keep tab history across folds and rotation, even while compact screens draw their own glass controls.
 import { NativeTabs } from "expo-router/native-tabs";
-import { TabBarProvider } from "../../../src/state/tabBar";
+import { TabBarProvider, useMailDock } from "../../../src/state/tabBar";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 
 export default function TabsLayout() {
   const t = useTheme();
+  const dock = useMailDock();
   return (
     <TabBarProvider>
       {(hidden) => (
         <NativeTabs
-          hidden={hidden}
+          hidden={hidden || dock}
+          backBehavior="history"
           tintColor={t.colors.foreground}
           iconColor={{ default: t.colors.muted, selected: t.colors.foreground }}
           labelStyle={{

@@ -10,6 +10,7 @@ import {
   type Avatar,
   AvatarCache,
   type AvatarEntry,
+  avatarCacheFor,
   ERROR_TTL_MS,
   FOUND_TTL_MS,
   NONE_TTL_MS,
@@ -120,6 +121,34 @@ describe("AvatarCache", () => {
     expect(await store.entries()).toEqual([]);
     expect(calls).toHaveLength(1);
   });
+
+  it.each(["clear", "forgetPhotos"] as const)(
+    "%s ignores late photos and drops queued lookups",
+    async (reset) => {
+      const store = memoryStore<AvatarEntry>();
+      const email = "ada@acme.dev";
+      const { fetch } = fakeWorker(logo);
+      let finish!: (result: Record<string, Avatar | null>) => void;
+      fetch.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const cache = new AvatarCache(fetch, { store, batchDelayMs: 60_000 });
+      cache.request("u:p", [email]);
+      const old = cache.flush();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      cache.request("u:p", ["queued@acme.dev"]);
+      await cache[reset]();
+      cache.request("u:p", [email]);
+      await cache.flush();
+      finish({ [email]: { kind: "photo", url: "https://sync.akatsuki.vc/v1/av/old" } });
+      await old;
+      expect(fetch.mock.calls.map(([batch]) => batch)).toEqual([[email], [email]]);
+      expect(cache.peek("u:p", email)).toEqual(logo(email));
+      expect((await store.entries()).map(([, entry]) => entry.v)).toEqual([logo(email)]);
+    },
+  );
 });
 
 function signedIn(contactPhotos: boolean) {
@@ -135,6 +164,17 @@ function signedIn(contactPhotos: boolean) {
 }
 
 describe("useAvatars", () => {
+  it("refreshes the current addresses when the grant changes", async () => {
+    const { backend, spy, wrapper } = signedIn(true);
+    const email = "mara@example.com";
+    spy.mockResolvedValueOnce({ [email]: null });
+    const { result } = renderHook(() => useAvatars([email]), { wrapper });
+    await waitFor(() => expect(result.current.get(email)).toBeNull());
+    await act(() => avatarCacheFor(backend.worker).clear());
+    await waitFor(() => expect(result.current.get(email)?.kind).toBe("photo"));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
   it("answers logos for everyone and photos only with the setting on, in one request", async () => {
     const emails = ["mara@example.com", "updates@builds.example.org", "Jun@Example.net"];
     const off = signedIn(false);

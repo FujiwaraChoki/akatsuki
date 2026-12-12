@@ -11,11 +11,12 @@
 //! A lookup never changes the account's state: a missing or withdrawn permission (401 after a fresh token,
 //! 403) is "no photo", not `reauth_required`, because mail access is unaffected. Addresses are never logged.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
 use crate::{LimitScope, ProviderError, TokenSource};
 
@@ -33,7 +34,7 @@ pub const WARMUP_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const WARMUP_SETTLE: Duration = Duration::from_secs(2);
 
 /// Which address books an account may search (from `mailAccounts.grantedScopes`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ContactSources {
     /// Saved contacts (Google `contacts.readonly`, Graph `Contacts.Read`).
     pub contacts: bool,
@@ -217,21 +218,23 @@ impl PeopleClient {
         warm: &Mutex<Option<Instant>>,
         email: &str,
     ) -> Result<Option<String>, ProviderError> {
-        let due = {
-            let mut at = warm.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let due = at.is_none_or(|t| t.elapsed() >= WARMUP_EVERY);
-            if due {
+        // A batch starts many searches together. Wait for one warmup per source, then let
+        // every search started before the cache settles retry a miss at the same deadline.
+        let started = Instant::now();
+        let retry_at = {
+            let mut at = warm.lock().await;
+            if at.is_none_or(|t| t.elapsed() >= WARMUP_EVERY) {
+                get(&self.http, self.tokens.as_ref(), &self.search_url(method, ""), "application/json").await?;
                 *at = Some(Instant::now());
             }
-            due
+            at.map(|t| t + self.settle).filter(|t| *t > started)
         };
-        if due {
-            let _ = get(&self.http, self.tokens.as_ref(), &self.search_url(method, ""), "application/json").await;
-        }
         let url = self.search_url(method, email);
         let mut found = self.search_once(method, &url, email).await?;
-        if found.is_none() && due {
-            tokio::time::sleep(self.settle).await;
+        if found.is_none()
+            && let Some(at) = retry_at
+        {
+            tokio::time::sleep_until(at.into()).await;
             found = self.search_once(method, &url, email).await?;
         }
         Ok(found)
@@ -436,6 +439,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cold_batch_retries_every_empty_search_after_the_shared_warmup() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/people:searchContacts"))
+            .and(query_param("query", ""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for email in ["ada@example.org", "bob@example.org"] {
+            Mock::given(method("GET"))
+                .and(query_param("query", email))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(query_param("query", email))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                    person(email, json!([{"url": "https://lh3.googleusercontent.com/example"}]))
+                ]})))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let mut c = PeopleClient::new(reqwest::Client::new(), &server.uri(), Arc::new(Tokens::default()));
+        c.settle = Duration::ZERO;
+        let saved = ContactSources { contacts: true, ..ContactSources::default() };
+        let (ada, bob) = tokio::join!(c.photo("ada@example.org", saved), c.photo("bob@example.org", saved));
+        assert!(ada.unwrap().is_some());
+        assert!(bob.unwrap().is_some());
+        server.verify().await;
+    }
+
+    #[tokio::test]
     async fn a_missing_permission_is_no_photo_not_reauth() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -483,7 +522,7 @@ mod tests {
         assert_eq!(c.photo("bob@example.org", saved).await.unwrap(), None);
         assert_eq!(c.photo("bob@example.org", saved).await.unwrap(), None, "warm: no second warmup");
         let stale = Instant::now().checked_sub(WARMUP_EVERY).unwrap();
-        *c.warm_contacts.lock().unwrap() = Some(stale);
+        *c.warm_contacts.lock().await = Some(stale);
         assert_eq!(c.photo("bob@example.org", saved).await.unwrap(), None);
         server.verify().await;
     }
@@ -508,6 +547,10 @@ mod tests {
             err,
             ProviderError::RateLimited { retry_after: Some(Duration::from_secs(7)), scope: LimitScope::Account }
         );
+        let c = PeopleClient::new(reqwest::Client::new(), &server.uri(), Arc::new(Tokens::default()));
+        let saved = ContactSources { contacts: true, ..ContactSources::default() };
+        assert_eq!(c.photo("ada@example.org", saved).await.unwrap_err(), err);
+        assert!(c.warm_contacts.lock().await.is_none(), "a failed warmup must not mark the cache warm");
     }
 
     #[tokio::test]

@@ -64,9 +64,22 @@ fn closing(s: &[char], i: usize, m: &str) -> Option<usize> {
     if under && is_word(before(s, i)) {
         return None;
     }
-    let mut j = i + n + 1;
+    let mut j = i + n;
     while j + n <= s.len() {
-        let ok = starts_at(s, j, m)
+        // A literal delimiter inside an escape or a code span cannot close the surrounding emphasis.
+        if s[j] == '\\' && at(s, j + 1).is_some_and(|c| c.is_ascii_punctuation()) {
+            j += 2;
+            continue;
+        }
+        if s[j] == '`'
+            && let Some(end) = find(s, j + 1, '`')
+            && end > j + 1
+        {
+            j = end + 1;
+            continue;
+        }
+        let ok = j > i + n
+            && starts_at(s, j, m)
             && !is_space(before(s, j))
             && !(n == 1 && (at(s, j + 1) == Some(first) || before(s, j) == Some(first)))
             && !(under && is_word(at(s, j + n)));
@@ -81,20 +94,21 @@ fn closing(s: &[char], i: usize, m: &str) -> Option<usize> {
 /// End (exclusive) of a bare URL starting at `i`.
 fn url_end(s: &[char], i: usize) -> usize {
     let mut j = i;
-    while j < s.len() && !is_space(at(s, j)) && s[j] != '<' {
+    let mut balance = 0;
+    while j < s.len() && !is_space(at(s, j)) && !matches!(s[j], '<' | '>') {
+        match s[j] {
+            '(' => balance += 1,
+            ')' => balance -= 1,
+            _ => {}
+        }
         j += 1;
     }
     loop {
         match s[j - 1] {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => j -= 1,
-            ')' => {
-                let open = s[i..j].iter().filter(|&&c| c == '(').count();
-                let close = s[i..j].iter().filter(|&&c| c == ')').count();
-                if close > open {
-                    j -= 1;
-                } else {
-                    break;
-                }
+            ')' if balance < 0 => {
+                j -= 1;
+                balance += 1;
             }
             _ => break,
         }
@@ -131,7 +145,14 @@ fn inline_chars(s: &[char], links: bool, out: &mut String) {
             && at(s, k + 1) == Some('(')
         {
             let mut m = k + 2;
-            while m < s.len() && s[m] != ')' && !is_space(at(s, m)) {
+            let mut depth = 0;
+            while m < s.len() && !is_space(at(s, m)) {
+                match s[m] {
+                    '(' => depth += 1,
+                    ')' if depth == 0 => break,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
                 m += 1;
             }
             let url_len = m - (k + 2);
@@ -251,7 +272,10 @@ fn starts_block(l: &str) -> bool {
         || numbered(l).is_some_and(|(n, _)| n == "1")
 }
 
-fn blocks(lines: &[&str]) -> Vec<String> {
+// Leave extra quote markers as text so pasted mail cannot exhaust the call stack.
+const MAX_QUOTE_DEPTH: usize = 32;
+
+fn blocks(lines: &[&str], depth: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -272,14 +296,14 @@ fn blocks(lines: &[&str]) -> Vec<String> {
             out.push(format!("<pre><code>{}</code></pre>", esc(&chars)));
             continue;
         }
-        if line.starts_with('>') {
+        if depth < MAX_QUOTE_DEPTH && line.starts_with('>') {
             let mut inner: Vec<&str> = Vec::new();
             while i < lines.len() && lines[i].starts_with('>') {
                 let l = &lines[i][1..];
                 inner.push(l.strip_prefix(' ').unwrap_or(l));
                 i += 1;
             }
-            out.push(format!("<blockquote>{}</blockquote>", blocks(&inner).join("\n")));
+            out.push(format!("<blockquote>{}</blockquote>", blocks(&inner, depth + 1).join("\n")));
             continue;
         }
         if let Some((level, text)) = heading(line) {
@@ -338,5 +362,13 @@ fn blocks(lines: &[&str]) -> Vec<String> {
 pub fn markdown_to_html(text: &str) -> String {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
-    blocks(&lines).join("\n")
+    blocks(&lines, 0).join("\n")
+}
+
+#[test]
+fn deep_quotes_preserve_excess_markers_as_text() {
+    let html = markdown_to_html(&format!("{} hello", ">".repeat(15_000)));
+    assert_eq!(html.matches("<blockquote>").count(), MAX_QUOTE_DEPTH);
+    assert_eq!(html.matches("&gt;").count(), 15_000 - MAX_QUOTE_DEPTH);
+    assert!(html.contains(" hello</p>"));
 }

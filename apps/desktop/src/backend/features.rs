@@ -320,7 +320,7 @@ impl Backend {
                 Ok(c) if c.result == akatsuki_core::convex::client::CancelOutcome::Cancelled => {
                     me.toast("Cancelled. The draft is in Drafts.", false)
                 }
-                Ok(_) => me.toast("Too late: the message was already sent.", false),
+                Ok(_) => me.toast("Too late to undo. Check Sent for confirmation.", false),
                 Err(e) => me.toast(safe(&e), false),
             }
             me.list_scheduled();

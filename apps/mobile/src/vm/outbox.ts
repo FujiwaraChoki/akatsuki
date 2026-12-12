@@ -1,6 +1,9 @@
 // Durable mutation outbox (ARCHITECTURE §16.1): before a thread mutation is called, `{clientOpId, fn, args}` is
 // written to device storage (expo-sqlite on mobile) and removed when the mutation resolves. On start the app
 // replays what is left, in order. `clientOpId` deduplication on the server makes a replay safe.
+import { isRetryableMutationError as isTransient } from "@akatsuki/wire/errors";
+
+export { isTransient };
 
 export type OutboxFn = "mail.apply" | "mail.snooze" | "mail.unsnooze" | "mail.undo" | "mail.setReminder";
 
@@ -34,15 +37,6 @@ export interface Outbox {
   pending(): Promise<OutboxEntry[]>;
 }
 
-/** Errors worth replaying later: no connection, or a server that said "retry". */
-export function isTransient(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const e = err as { retryable?: unknown; data?: { retryable?: unknown }; message?: unknown };
-  if (e.retryable === true || e.data?.retryable === true) return true;
-  const msg = typeof e.message === "string" ? e.message : "";
-  return /network|connection|timed? ?out|offline|fetch failed/i.test(msg);
-}
-
 export function createOutbox(storage: OutboxStorage, now: () => number = Date.now): Outbox {
   return {
     async run(fn, clientOpId, args, call) {
@@ -62,7 +56,7 @@ export function createOutbox(storage: OutboxStorage, now: () => number = Date.no
       let replayed = 0;
       let dropped = 0;
       let kept = 0;
-      for (const e of entries) {
+      for (const [index, e] of entries.entries()) {
         if (at - e.createdAt > OUTBOX_MAX_AGE_MS || e.attempts >= OUTBOX_MAX_ATTEMPTS) {
           await storage.remove(e.clientOpId);
           dropped++;
@@ -79,7 +73,9 @@ export function createOutbox(storage: OutboxStorage, now: () => number = Date.no
           replayed++;
         } else {
           await storage.put({ ...e, attempts: e.attempts + 1 });
-          kept++;
+          // A later Undo depends on the original mutation. Leave the rest untouched until the next replay.
+          kept = entries.length - index;
+          break;
         }
       }
       return { replayed, dropped, kept };

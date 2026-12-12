@@ -82,15 +82,17 @@ function Gate() {
   const backend = useBackend();
   const auth = backend.useAuthState();
   const route = useRoute();
+  const billing = route.name === "settings" && route.section === "billing";
   // A magic-link or social sign-in comes back with `?ott=`; ConvexBetterAuthProvider exchanges it. Do not
   // redirect (and drop the token) while that is pending.
   const pendingOtt = new URLSearchParams(window.location.search).has("ott");
 
   useEffect(() => {
     if (pendingOtt) return;
-    if (auth.status === "signed_out" && route.name !== "signin") navigate("/signin", { replace: true });
+    if (auth.status === "signed_out" && route.name !== "signin" && !billing)
+      navigate("/signin", { replace: true });
     if (auth.status === "signed_in" && route.name === "signin") navigate("/", { replace: true });
-  }, [auth.status, route.name, pendingOtt]);
+  }, [auth.status, route.name, pendingOtt, billing]);
 
   // A returning user (session loading or present) starts fetching the mail chunk at once, in parallel with the
   // session and `me.get`; only the sign-in page goes without it.
@@ -99,7 +101,7 @@ function Gate() {
   }, [auth.status]);
 
   if (auth.status === "loading" || (pendingOtt && auth.status === "signed_out")) return <Splash />;
-  if (auth.status === "signed_out") return <SignIn />;
+  if (auth.status === "signed_out") return <SignIn returnToBilling={billing} />;
   if (route.name === "signin") return <Splash />;
   return <SignedIn route={route} />;
 }
@@ -142,14 +144,19 @@ function SignedIn({ route }: { route: Route }) {
   }, [me, setKeymap]);
 
   const onboarding = me?.profile.onboarding;
+  // The reminder and portal both link to /billing. Checkout success itself continues setup.
+  const checkoutDone = window.location.pathname === "/billing/done";
+  const canOpenDuringSetup =
+    route.name === "onboarding" ||
+    (route.name === "settings" && route.section === "billing" && !checkoutDone);
   useEffect(() => {
-    if (onboarding && onboarding !== "done" && route.name !== "onboarding")
-      navigate("/onboarding", { replace: true });
-  }, [onboarding, route.name]);
+    if (onboarding && onboarding !== "done" && !canOpenDuringSetup)
+      navigate(checkoutDone ? "/onboarding?checkout=done" : "/onboarding", { replace: true });
+  }, [onboarding, canOpenDuringSetup, checkoutDone]);
 
   if (me === undefined) return <Splash />;
   if (me === null) return <Splash label="Setting up your account" />;
-  if (route.name !== "onboarding" && me.profile.onboarding !== "done") return <Splash />;
+  if (!canOpenDuringSetup && me.profile.onboarding !== "done") return <Splash />;
   // Everything behind sign-in (onboarding, the mail shell, settings, compose, AI) is one lazily loaded chunk,
   // so the sign-in page downloads only what it shows (review round 2, D-409).
   return (

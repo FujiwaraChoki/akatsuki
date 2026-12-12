@@ -1,6 +1,6 @@
 // Settings: devices and sessions (§4.2 `devices.*`, Better Auth sessions; each desktop has its own session,
 // §14.5), and your data: export everything Akatsuki keeps about you as JSON, or delete the account
-// (`me.deleteAccount` → cancel billing at apps/api → Better Auth `deleteUser`, §4.2).
+// (confirm cancellation at apps/api → `me.deleteAccount` → local sign-out, §4.2).
 import { Badge, Button, errorMessage, useToast } from "@akatsuki/ui";
 import { useCallback, useEffect, useState } from "react";
 import { useBackend } from "../../backend/context.tsx";
@@ -205,14 +205,23 @@ export function DataSection({ me }: { me: MeView }) {
 
   const remove = async () => {
     setDeleting(true);
+    // Always check hosted billing, even when the last webhook said there was no subscription.
+    if (me.entitlement.state !== "selfhost") {
+      try {
+        if (!backend.api.configured) throw new Error("Billing unavailable");
+        await backend.api.cancel({ immediately: true });
+      } catch {
+        toast({
+          tone: "error",
+          title: "Couldn't confirm cancellation. Your account is still open. Please try again.",
+        });
+        setDeleting(false);
+        return;
+      }
+    }
     try {
-      // Cancel Pro first: the purge removes the billing row apps/api needs to find the Stripe customer.
-      const st = billing?.billing.status;
-      if (backend.api.configured && st && st !== "none" && st !== "canceled")
-        await backend.api.cancel({ immediately: true }).catch(() => undefined);
       // Deletes the app rows and the Better Auth login, sessions included (D-393).
       await m.deleteAccount({ confirm: "DELETE" });
-      await backend.auth.deleteUser().catch(() => undefined);
       await backend.auth.signOut();
     } catch (e) {
       toast({ title: errorMessage(e), tone: "error" });

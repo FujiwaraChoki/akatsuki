@@ -1,14 +1,15 @@
 // ee.service.* (ARCHITECTURE §4.3, §13): functions apps/api calls under its service identity.
 // Stripe itself lives in apps/api (D-013); these functions only store and evaluate state.
 import { calculateRateLimit, DAY, RateLimiter } from "@convex-dev/rate-limiter";
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 import { components, internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { apiMutation, apiQuery, loadEntitlement } from "../lib/auth";
-import { storeEntitlement } from "../lib/billing";
+import { BILLING_CHANGE_MS, storeEntitlement } from "../lib/billing";
 import { appError } from "../lib/errors";
 import { rateLimiter } from "../lib/rateLimits";
+import { NO_BILLING_VIEW, project, vBillingView } from "../lib/rows";
 import { vAiFeature, vEntitlement } from "../lib/validators";
 import schema from "../schema";
 import { aiBudgetMicros, nextPeriodStart, periodOf } from "./entitlement";
@@ -44,6 +45,30 @@ async function trialLedgerFor(ctx: Pick<QueryCtx, "db">, email: string) {
     .query("trialLedger")
     .withIndex("by_email_hash", (q) => q.eq("emailHash", hash))
     .first();
+}
+
+/** Checkout and both client billing queries agree about a previous trial after re-registration. */
+export async function billingView(
+  ctx: Pick<QueryCtx, "db">,
+  row: Doc<"billing"> | null,
+  email?: string,
+): Promise<Infer<typeof vBillingView>> {
+  if (!row) return NO_BILLING_VIEW;
+  const view = project(vBillingView, row);
+  if (view.trialUsedAt !== undefined) return view;
+  const address =
+    email ??
+    (
+      await ctx.db
+        .query("profiles")
+        .withIndex("by_user", (q) => q.eq("userId", row.userId))
+        .unique()
+    )?.email;
+  if (address) {
+    const ledger = await trialLedgerFor(ctx, address);
+    if (ledger) view.trialUsedAt = ledger.trialUsedAt;
+  }
+  return view;
 }
 
 /** Records that this person used the trial; kept when the account is deleted (D-393). */
@@ -199,13 +224,96 @@ export const linkStripeCustomer = apiMutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
     if (!billing) throw appError("not_found");
+    if (billing.stripeCustomerId && billing.stripeCustomerId !== stripeCustomerId)
+      throw appError("invalid_action", "A Stripe customer is already linked.");
     const other = await ctx.db
       .query("billing")
       .withIndex("by_customer", (q) => q.eq("stripeCustomerId", stripeCustomerId))
       .first();
     if (other && other._id !== billing._id)
       throw appError("invalid_argument", "Customer belongs to another user.");
-    await ctx.db.patch(billing._id, { stripeCustomerId, updatedAt: Date.now() });
+    await ctx.db.patch(billing._id, {
+      stripeCustomerId,
+      cancellationConfirmedAt: undefined,
+      updatedAt: Date.now(),
+    });
+    return null;
+  },
+});
+
+/** Keep checkout from racing account deletion, including across API replicas and restarts. */
+export const beginBillingChange = apiMutation({
+  args: { userId: v.string(), token: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { userId, token }) => {
+    const row = await ctx.db
+      .query("billing")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    if (!row) throw appError("not_found");
+    // A JWT may still verify after its login has been deleted. Even if a stale client calls
+    // me.bootstrap again, it must never start a new subscription for the removed login.
+    const user = await ctx.runQuery(components.betterAuth.adapter.findOne, {
+      model: "user",
+      where: [{ field: "_id", value: userId }],
+    });
+    if (!user) throw appError("unauthenticated");
+    const now = Date.now();
+    if (row.changeLease && row.changeLease.expiresAt > now) return false;
+    await ctx.db.patch(row._id, {
+      changeLease: { token, expiresAt: now + BILLING_CHANGE_MS },
+      cancellationConfirmedAt: undefined,
+    });
+    return true;
+  },
+});
+
+/** Only the API can attest that Stripe acknowledged cancellation for this exact customer. */
+export const endBillingChange = apiMutation({
+  args: {
+    userId: v.string(),
+    token: v.string(),
+    canceledCustomerId: v.optional(v.string()),
+    trialUsed: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { userId, token, canceledCustomerId, trialUsed }) => {
+    const row = await ctx.db
+      .query("billing")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    const now = Date.now();
+    if (!row?.changeLease || row.changeLease.token !== token || row.changeLease.expiresAt <= now) {
+      throw appError("lease_lost");
+    }
+    if (canceledCustomerId === undefined) {
+      await ctx.db.patch(row._id, { changeLease: undefined });
+      return null;
+    }
+    if (row.stripeCustomerId !== canceledCustomerId) throw appError("invalid_action");
+    if (trialUsed && row.trialUsedAt === undefined) {
+      const profile = await ctx.db
+        .query("profiles")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .unique();
+      if (!profile) throw appError("not_found");
+      await recordTrial(ctx, profile.email, now);
+    }
+    // Store the result directly. Waiting for the webhook would make deletion dependent on its timing.
+    const patch = {
+      status: row.status === "none" ? ("none" as const) : ("canceled" as const),
+      changeLease: undefined,
+      cancellationConfirmedAt: now,
+      trialUsedAt: row.trialUsedAt ?? (trialUsed ? now : undefined),
+      cancelAtPeriodEnd: false,
+      trialEnd: undefined,
+      currentPeriodEnd: undefined,
+      pastDueSince: undefined,
+      snapshotFetchedAt: now,
+      updatedAt: now,
+    };
+    await ctx.db.patch(row._id, patch);
+    await storeEntitlement(ctx, { ...row, ...patch }, now);
     return null;
   },
 });
@@ -252,8 +360,11 @@ export const applyStripeSubscription = apiMutation({
         .query("billing")
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .unique();
-      if (billing) await ctx.db.patch(billing._id, { stripeCustomerId });
+      if (billing?.stripeCustomerId && billing.stripeCustomerId !== stripeCustomerId)
+        throw appError("invalid_action", "A different Stripe customer is already linked.");
     }
+    // Stripe can deliver terminal webhooks after an account has been removed.
+    if (!billing && (!snapshot || ["canceled", "incomplete_expired"].includes(snapshot.status))) return null;
     if (!billing) throw appError("not_found");
     // Full snapshots replace stored state, so event order does not matter; older snapshots lose.
     if (billing.snapshotFetchedAt !== undefined && fetchedAt < billing.snapshotFetchedAt) return null;
@@ -264,12 +375,17 @@ export const applyStripeSubscription = apiMutation({
       stripeCustomerId,
       stripeSubscriptionId: snapshot?.id ?? billing.stripeSubscriptionId,
       status,
+      cancellationConfirmedAt: ["none", "canceled", "incomplete_expired"].includes(status)
+        ? billing.cancellationConfirmedAt
+        : undefined,
       priceId: snapshot?.priceId ?? billing.priceId,
       trialEnd: snapshot?.trialEnd,
       currentPeriodEnd: snapshot?.currentPeriodEnd,
       cancelAtPeriodEnd: snapshot?.cancelAtPeriodEnd ?? false,
       pastDueSince: status === "past_due" ? (billing.pastDueSince ?? now) : undefined,
-      trialUsedAt: billing.trialUsedAt ?? (status === "trialing" || status === "active" ? now : undefined),
+      trialUsedAt:
+        billing.trialUsedAt ??
+        (status === "trialing" || status === "active" || snapshot?.trialEnd !== undefined ? now : undefined),
       snapshotFetchedAt: fetchedAt,
       updatedAt: now,
     };

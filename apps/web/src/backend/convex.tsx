@@ -1,7 +1,13 @@
 // The production backend (ARCHITECTURE §6.2, §16.2): Convex live queries and mutations with optimistic
 // updates from @akatsuki/mail-model, Better Auth through @convex-dev/better-auth (crossDomain), and the sync
 // worker through @akatsuki/wire's typed client with the user's JWT.
-import { type ApplyContext, applyContextFor, SYS, type ThreadAction } from "@akatsuki/mail-model";
+import {
+  type ApplyContext,
+  applyContextFor,
+  SYS,
+  type ThreadAction,
+  waitForSendOutcome,
+} from "@akatsuki/mail-model";
 import { applyOptimisticUpdate, snoozeOptimisticUpdate } from "@akatsuki/mail-model/optimistic";
 import {
   clearAccessToken,
@@ -198,9 +204,6 @@ export function createConvexBackend(env: AppEnv): Backend {
       async revokeSession(token) {
         check(await authClient.revokeSession({ token }));
       },
-      async deleteUser() {
-        check(await authClient.deleteUser({}));
-      },
     },
     worker: {
       threadBodies: (threadId, signal) => needWorker().threadBodies(threadId, { signal }),
@@ -252,6 +255,9 @@ export function createConvexBackend(env: AppEnv): Backend {
       } catch {
         return null;
       }
+    },
+    async sendOutcome(clientSendId) {
+      return waitForSendOutcome(convex.watchQuery(api.sends.status, { clientSendId }));
     },
     async fetchDraft(clientDraftId) {
       try {

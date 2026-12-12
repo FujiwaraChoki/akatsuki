@@ -68,16 +68,16 @@ export function unsupportedNotice(unsupported: readonly string[]): string | null
 }
 
 /** Search operators shown as suggestions under an empty field. */
-export const OPERATOR_HINTS: readonly { label: string; insert: string }[] = [
-  { label: "from:", insert: "from:" },
-  { label: "to:", insert: "to:" },
-  { label: "subject:", insert: "subject:" },
-  { label: "is:unread", insert: "is:unread" },
-  { label: "is:starred", insert: "is:starred" },
-  { label: "has:attachment", insert: "has:attachment" },
-  { label: "in:sent", insert: "in:sent" },
-  { label: "newer_than:7d", insert: "newer_than:7d" },
-];
+export const OPERATOR_HINTS = [
+  { label: "From", insert: "from:", icon: "user" },
+  { label: "To", insert: "to:", icon: "send" },
+  { label: "Subject", insert: "subject:", icon: "all" },
+  { label: "Unread", insert: "is:unread", icon: "mail" },
+  { label: "Starred", insert: "is:starred", icon: "star" },
+  { label: "Attachments", insert: "has:attachment", icon: "paperclip" },
+  { label: "Sent", insert: "in:sent", icon: "send" },
+  { label: "Last 7 days", insert: "newer_than:7d", icon: "clock" },
+] as const;
 
 /** Appends an operator to the query with one separating space. */
 export function insertOperator(query: string, insert: string): string {

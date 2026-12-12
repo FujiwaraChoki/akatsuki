@@ -120,12 +120,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn rsa_key(kid: &str) -> (String, JwkSet) {
+        use rsa::Generate;
         use rsa::pkcs8::EncodePrivateKey;
         use rsa::traits::PublicKeyParts;
-        let private = rsa::RsaPrivateKey::new(&mut rand08::rngs::OsRng, 2048).unwrap();
+        let private = rsa::PrivateKey::generate();
         let pem = private.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
-        let n = URL_SAFE_NO_PAD.encode(private.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(private.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(private.n_bytes());
+        let e = URL_SAFE_NO_PAD.encode(private.e_bytes());
         let set = serde_json::from_value(serde_json::json!({
             "keys": [{"kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig", "n": n, "e": e}]
         }))

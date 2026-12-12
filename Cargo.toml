@@ -47,13 +47,13 @@ akatsuki-shortcuts = { path = "crates/shortcuts" }
 # contract (ARCHITECTURE §0) are marked where they appear.
 convex = { version = "=0.10.4", default-features = false, features = ["rustls-tls-webpki-roots"] }
 mail-parser = { version = "=0.11.9", features = ["full_encoding"] }
-ammonia = "=4.2.4"
+ammonia = "=4.2.6"
 # Same version ammonia uses, for tokenizing its well-formed output.
 html5ever = "=0.40.1"
-jsonwebtoken = { version = "=11.1.0", default-features = false, features = ["use_pem", "rust_crypto"] }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 chacha20poly1305 = "=0.11.0"
 axum = { version = "=0.8.9", features = ["macros"] }
-rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "cache"] }
 gpui = "=0.2.2"
 # gpui 0.2.2 depends on xattr 0.2, which uses libc::ENOATTR; libc 0.2.190+ removed it on Linux.
 # Pinned like ref/Siberia until gpui moves on.
@@ -62,22 +62,22 @@ libc = "=0.2.189"
 # Desktop app (apps/desktop) and its SQLite mirror (crates/core feature `store`), D-310.
 # keyring is fixed by the contract (ARCHITECTURE §0): exact pin.
 keyring = "=4.2.0"
-zstd = "=0.13.3"
+zstd = "=0.13.6"
 dirs = "=5.0.1"
 unicode-segmentation = "=1.13.3"
 
 # Runtime and plumbing.
-tokio = { version = "=1.54.0", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync", "io-util"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "signal", "net", "time", "sync", "io-util"] }
 tokio-stream = "=0.1.19"
 futures = "=0.3.34"
 async-trait = "=0.1.92"
 bytes = "=1.12.1"
-pin-project-lite = "=0.2.17"
+pin-project-lite = "=0.2.19"
 async-stream = "=0.3.6"
 
 # Serialization and errors.
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 anyhow = "=1.0.104"
 serde_with = { version = "=3.24.0", default-features = false, features = ["macros", "std"] }
@@ -87,7 +87,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 http = "=1.5.0"
 tower = { version = "=0.5.3", features = ["util"] }
 tower-http = { version = "=0.7.1", features = ["cors", "trace", "limit", "timeout", "catch-panic", "set-header"] }
-url = "=2.5.8"
+url = "=2.5.9"
 
 # Mail.
 mail-builder = { version = "=1.0.0", default-features = false }
@@ -130,8 +130,8 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json", "fmt"] }
 
 # Test-only.
-rsa = "=0.9.10"
-p256 = { version = "=0.13.2", features = ["ecdsa", "pkcs8", "pem"] }
+rsa = "=0.10.0"
+p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8", "pem"] }
 rand08 = { package = "rand", version = "=0.8.8" }
 wiremock = "=0.6.5"
 tempfile = "=3.27.0"

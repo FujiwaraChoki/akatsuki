@@ -1,8 +1,7 @@
 // Onboarding (D-142): Welcome → Trial (hosted only) → Keys → Mailbox → Ready, one step at a time, no skip.
 // The server enforces the trial (`profile.onboarding === "checkout"`) and the mailbox (`"connect"` until the worker
 // creates the first account, which sets `"done"`); Welcome and Keys are remembered on this device per user, and run
-// before the server steps they lead into, so the order holds. There is no skip; "Sign out" is the only way off
-// a step. The horizon rises one notch per step.
+// before the server steps they lead into, so the order holds. Billing stays accessible during setup.
 //
 // Gmail and Outlook go through the worker's OAuth start (`POST /v1/connect/{google|microsoft}/start` → provider →
 // worker callback → back here with `?status=pending&grant=` or `?status=error&code=`); this page then redeems the
@@ -11,15 +10,14 @@
 // (D-264, D-396). Once onboarded, `/onboarding` is the "add a mailbox" page: the same chooser, no steps.
 
 import type { ShortcutId } from "@akatsuki/shortcuts";
-import { Button, errorCopy, eventMatchesShortcut, Heading, Kbd, useUiConfig } from "@akatsuki/ui";
+import { Button, errorCopy, eventMatchesShortcut, Heading, Kbd, useToast, useUiConfig } from "@akatsuki/ui";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { routeSlot } from "../app/extensions.ts";
-import { navigate } from "../app/router.tsx";
+import { Link, navigate } from "../app/router.tsx";
 import { useBackend } from "../backend/context.tsx";
 import type { ImapDiscovery, ImapEndpoint, MailAccountView } from "../backend/types.ts";
 import { codeOf } from "../components/ErrorState.tsx";
 import { IconArrowRight } from "../components/Icons.tsx";
-import { echo } from "../mail/statusEcho.ts";
 import { GmailIcon, ImapIcon, OutlookIcon, ProviderIcon } from "./ProviderIcons.tsx";
 
 /** Where the worker sends the browser back after OAuth (must be on its returnTo allow-list, §6.7). */
@@ -27,10 +25,11 @@ export function returnToUrl(): string {
   return `${window.location.origin}/onboarding`;
 }
 
-type StepId = "welcome" | "trial" | "keys" | "mailbox" | "ready";
+type StepId = "welcome" | "trial" | "plan" | "keys" | "mailbox" | "ready";
 const STEP_LABEL: Record<StepId, string> = {
   welcome: "Welcome",
   trial: "Trial",
+  plan: "Plan",
   keys: "Keys",
   mailbox: "Mailbox",
   ready: "Ready",
@@ -49,8 +48,10 @@ export function Onboarding({
   // Coming back from Google or Microsoft: the grant must be redeemed whatever this device remembers.
   const [returning] = useState(() => new URLSearchParams(window.location.search).has("status"));
   const hosted = me?.entitlement.state !== "selfhost";
+  const planStep =
+    me?.billing.trialUsedAt !== undefined && me.entitlement.state !== "trialing" ? "plan" : "trial";
   const steps: StepId[] = hosted
-    ? ["welcome", "trial", "keys", "mailbox", "ready"]
+    ? ["welcome", planStep, "keys", "mailbox", "ready"]
     : ["welcome", "keys", "mailbox", "ready"];
 
   if (step === "ready")
@@ -67,13 +68,13 @@ export function Onboarding({
   if (!returning && !flags.welcomed)
     return (
       <Shell steps={steps} current="welcome" aside={<SignOut />}>
-        <Welcome onNext={() => flags.mark("welcomed")} steps={steps.length} />
+        <Welcome onNext={() => flags.mark("welcomed")} />
       </Shell>
     );
   if (state === "checkout") {
     const Checkout = routeSlot("checkout");
     return (
-      <Shell steps={steps} current="trial" aside={<SignOut />}>
+      <Shell steps={steps} current={planStep} aside={<SignOut />}>
         {Checkout ? <Checkout /> : <CheckoutUnavailable />}
       </Shell>
     );
@@ -193,10 +194,19 @@ function Shell({
 
 function SignOut() {
   const backend = useBackend();
+  const me = backend.useMe();
+  const confirming = new URLSearchParams(window.location.search).get("checkout") === "done";
   return (
-    <button type="button" className="ak-auth__text" onClick={() => void backend.auth.signOut()}>
-      Sign out
-    </button>
+    <>
+      {me && me.entitlement.state !== "selfhost" && (
+        <Link href={confirming ? "/billing?checkout=done" : "/billing"} className="ak-auth__text">
+          Billing
+        </Link>
+      )}
+      <button type="button" className="ak-auth__text" onClick={() => void backend.auth.signOut()}>
+        Sign out
+      </button>
+    </>
   );
 }
 
@@ -220,24 +230,7 @@ function useEnter(run: () => void, enabled = true) {
 
 // ───────────── 1. Welcome ─────────────
 
-const STEP_WORDS: Record<number, string> = { 3: "Three", 4: "Four" };
-
-const PROMISES = [
-  {
-    title: "Fast by default",
-    body: "Every action has a key, and most take one keystroke. The mouse still works when you want it.",
-  },
-  {
-    title: "Private by design",
-    body: "Message bodies stay with your provider and on your devices. Our servers keep headers and short previews.",
-  },
-  {
-    title: "Every mailbox, one inbox",
-    body: "Gmail, Outlook and any IMAP account side by side, each with its own identity when you write.",
-  },
-];
-
-function Welcome({ onNext, steps }: { onNext: () => void; steps: number }) {
+function Welcome({ onNext }: { onNext: () => void }) {
   useEnter(onNext);
   return (
     <>
@@ -245,20 +238,8 @@ function Welcome({ onNext, steps }: { onNext: () => void; steps: number }) {
         Welcome to Akatsuki<span className="ak-auth__period">.</span>
       </Heading>
       <p className="ak-onboarding__lede">
-        The keyboard-first inbox. {STEP_WORDS[steps - 1] ?? steps - 1} short steps, about two minutes, and
-        your mail is here.
+        Try five shortcuts, then connect Gmail, Outlook or another mailbox. You can add more accounts later.
       </p>
-      <ol className="ak-promises">
-        {PROMISES.map((p, i) => (
-          <li key={p.title} className="ak-promises__item" style={{ "--i": i } as React.CSSProperties}>
-            <span className="ak-promises__num">{String(i + 1).padStart(2, "0")}</span>
-            <span className="ak-promises__text">
-              <span className="ak-promises__title">{p.title}</span>
-              <span className="ak-promises__body">{p.body}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
       <div className="ak-onboarding__actions">
         <Button variant="brand" size="lg" onClick={onNext}>
           Begin
@@ -275,10 +256,10 @@ function CheckoutUnavailable() {
   return (
     <>
       <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
-        Start your trial.
+        Akatsuki Pro
       </Heading>
       <p className="ak-onboarding__lede">
-        Hosted Akatsuki needs a Pro subscription (14 days free). Checkout is not available in this build yet.
+        Hosted Akatsuki needs a Pro subscription. Checkout is not available in this build yet.
       </p>
     </>
   );
@@ -286,13 +267,13 @@ function CheckoutUnavailable() {
 
 // ───────────── 3. Keys ─────────────
 
-type Practice = { id: ShortcutId; label: string; does: string };
+type Practice = { id: ShortcutId; label: string };
 const PRACTICE: Practice[] = [
-  { id: "nav.next", label: "Next", does: "Down the list" },
-  { id: "nav.prev", label: "Previous", does: "Up the list" },
-  { id: "thread.archive", label: "Archive", does: "Out of the inbox" },
-  { id: "thread.reply", label: "Reply", does: "Answer in place" },
-  { id: "palette.open", label: "Commands", does: "Every action" },
+  { id: "nav.next", label: "Next" },
+  { id: "nav.prev", label: "Previous" },
+  { id: "thread.archive", label: "Archive" },
+  { id: "thread.reply", label: "Reply" },
+  { id: "palette.open", label: "Commands" },
 ];
 
 const SAMPLE = [
@@ -373,12 +354,9 @@ function Keys({ onNext }: { onNext: () => void }) {
   return (
     <>
       <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
-        Five keys, then you fly.
+        Try five shortcuts.
       </Heading>
-      <p className="ak-onboarding__lede">
-        Try each one on this practice inbox. Nothing here is real mail. Press{" "}
-        <Kbd shortcut="help.shortcuts" /> in Akatsuki for the rest.
-      </p>
+      <p className="ak-onboarding__lede">Press each shortcut or tap its button to try it on sample mail.</p>
       <section className="ak-practice" aria-label="Practice inbox">
         <ul className="ak-practice__list">
           {rows.map((r, i) => (
@@ -430,7 +408,6 @@ function Keys({ onNext }: { onNext: () => void }) {
             >
               <Kbd shortcut={p.id} className="ak-keys__cap" />
               <span className="ak-keys__label">{p.label}</span>
-              <span className="ak-keys__does">{p.does}</span>
             </button>
           </li>
         ))}
@@ -483,6 +460,7 @@ async function connected(
 }
 
 function ConnectChooser({ firstRun }: { firstRun: boolean }) {
+  const { toast } = useToast();
   const backend = useBackend();
   const m = backend.useMutations();
   const result = useConnectResult();
@@ -500,15 +478,14 @@ function ConnectChooser({ firstRun }: { firstRun: boolean }) {
     backend.worker
       .connectComplete(result.grant)
       .then(async (r) => {
-        // The status bar says it (SPEC §3.9: no persistent "connected" toast).
-        echo(r.reconnected ? "Mailbox reconnected" : "Mailbox connected · syncing");
+        if (!firstRun) toast({ title: r.reconnected ? "Mailbox reconnected." : "Mailbox connected." });
         await connected(firstRun, m);
       })
       .catch((e) => {
         setError(completeError(codeOf(e)));
         setBusy(null);
       });
-  }, [result, m, backend.worker, firstRun]);
+  }, [result, m, backend.worker, firstRun, toast]);
 
   const start = async (provider: "google" | "microsoft") => {
     setBusy(provider);
@@ -545,7 +522,7 @@ function ConnectChooser({ firstRun }: { firstRun: boolean }) {
   return (
     <>
       <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
-        {firstRun ? "Bring your inbox." : "Add a mailbox."}
+        {firstRun ? "Connect your mailbox." : "Add a mailbox."}
       </Heading>
       <p className="ak-onboarding__lede">
         Akatsuki syncs headers and short previews. Message bodies stay with your provider and on this device.
@@ -587,8 +564,8 @@ function ConnectChooser({ firstRun }: { firstRun: boolean }) {
         </p>
       )}
       <p className="ak-onboarding__fine">
-        Gmail and Outlook open Google's or Microsoft's own sign-in, where you approve access. Akatsuki never
-        sees that password, and you can disconnect any time in Settings.
+        Sign in directly with Google or Microsoft. Akatsuki never sees that password. Disconnect any time in
+        Settings.
       </p>
       {!firstRun && (
         <div className="ak-onboarding__actions">
@@ -698,6 +675,7 @@ const SOURCE_NOTE: Record<ImapDiscovery["source"], string> = {
 };
 
 function ImapForm({ firstRun }: { firstRun: boolean }) {
+  const { toast } = useToast();
   const backend = useBackend();
   const m = backend.useMutations();
   const ids = { email: useId(), user: useId(), pass: useId() };
@@ -748,7 +726,7 @@ function ImapForm({ firstRun }: { firstRun: boolean }) {
         smtp,
       });
       setPassword("");
-      echo("Mailbox connected · syncing");
+      if (!firstRun) toast({ title: "Mailbox connected." });
       await connected(firstRun, m);
     } catch (err) {
       setError(errorCopy(codeOf(err)).title);
@@ -763,11 +741,9 @@ function ImapForm({ firstRun }: { firstRun: boolean }) {
         <ImapIcon size={36} />
       </div>
       <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
-        Any mailbox, one inbox.
+        Connect with IMAP.
       </Heading>
-      <p className="ak-onboarding__lede">
-        Incoming mail over IMAP, outgoing over SMTP. Enter your address and we look up the servers.
-      </p>
+      <p className="ak-onboarding__lede">Enter your address to find your IMAP and SMTP servers.</p>
       <form className="ak-imap" onSubmit={submit} noValidate>
         <label htmlFor={ids.email} className="ak-field__label">
           Email address
@@ -881,11 +857,10 @@ function Ready({ state }: { state: "checkout" | "connect" | "done" }) {
   return (
     <>
       <Heading level={1} variant="display" className="ak-auth__headline ak-onboarding__title">
-        Good morning<span className="ak-auth__period">.</span>
+        Mailbox connected<span className="ak-auth__period">.</span>
       </Heading>
       <p className="ak-onboarding__lede">
-        Your newest mail comes in first, and the rest keeps syncing in the background. You can start right
-        away.
+        Your newest mail appears first. Older mail syncs in the background.
       </p>
       <ul className="ak-ready">
         {(accounts ?? []).map((a) => (
@@ -901,10 +876,6 @@ function Ready({ state }: { state: "checkout" | "connect" | "done" }) {
           </li>
         ))}
       </ul>
-      <p className="ak-onboarding__fine">
-        <Kbd shortcut="palette.open" /> opens every command, <Kbd shortcut="help.shortcuts" /> lists every
-        key, and you can add more mailboxes in Settings.
-      </p>
       <div className="ak-onboarding__actions">
         <Button variant="brand" size="lg" loading={busy} onClick={() => void open()}>
           Open Akatsuki

@@ -46,6 +46,8 @@ pub struct FakeState {
     pub send_calls: u32,
     /// `find_sent` calls.
     pub find_sent_calls: u32,
+    /// Scripted failures of the Sent lookup, before a send or during verification.
+    pub find_sent_errors: VecDeque<ProviderError>,
     /// Raw sources by provider message id.
     pub raw: HashMap<String, Vec<u8>>,
     /// Drafts saved: (draft id, rfc id, bytes).
@@ -335,6 +337,9 @@ impl MailProvider for FakeProvider {
         let mut st = self.st();
         st.calls.push("find_sent");
         st.find_sent_calls += 1;
+        if let Some(error) = st.find_sent_errors.pop_front() {
+            return Err(error);
+        }
         Ok(st.sent.get(rfc_message_id).cloned())
     }
 

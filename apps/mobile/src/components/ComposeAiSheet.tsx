@@ -109,27 +109,19 @@ export function ComposeAiSheet({
           ))}
         </View>
         <Button title="Write" variant="primary" onPress={submit} />
-        <View style={{ gap: t.space["0_5"], marginTop: t.space[1] }}>
-          <Label>Rewrite {rewriteScope}</Label>
-          {egress.rewrite && egress.rewrite !== egress.compose ? (
-            <EgressLine text={egress.rewrite} full />
-          ) : null}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: t.space["0_5"] }}>
-            {REWRITE_STYLES.map((r) => (
-              <Chip
-                key={r.style}
-                label={r.label}
-                onPress={canRewrite ? () => onRewrite(r.style) : undefined}
-                selected={false}
-              />
-            ))}
+        {canRewrite ? (
+          <View style={{ gap: t.space["0_5"], marginTop: t.space[1] }}>
+            <Label>Rewrite {rewriteScope}</Label>
+            {egress.rewrite && egress.rewrite !== egress.compose ? (
+              <EgressLine text={egress.rewrite} full />
+            ) : null}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: t.space["0_5"] }}>
+              {REWRITE_STYLES.map((r) => (
+                <Chip key={r.style} label={r.label} onPress={() => onRewrite(r.style)} />
+              ))}
+            </View>
           </View>
-          {!canRewrite ? (
-            <Txt variant="meta" tone="muted">
-              Write something first, then rewrite it.
-            </Txt>
-          ) : null}
-        </View>
+        ) : null}
         <Button title="Cancel" variant="ghost" onPress={onClose} />
       </View>
     </SheetModal>

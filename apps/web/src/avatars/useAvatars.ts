@@ -20,9 +20,10 @@ export function useAvatars(emails: readonly string[]): Map<string, Avatar | null
   }, [joined]);
   const version = useSyncExternalStore(cache.subscribe, cache.getVersion, cache.getVersion);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: request missing addresses after cache invalidation
   useEffect(() => {
     if (scope && list.length) cache.request(scope, list);
-  }, [cache, scope, list]);
+  }, [cache, scope, list, version]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: version is the cache's change signal
   return useMemo(() => {

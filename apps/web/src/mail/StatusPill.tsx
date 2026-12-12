@@ -1,7 +1,5 @@
-// The status pill (D-148, replaces the 28px status bar of SPEC §3.1.3): one small pill at the bottom centre,
-// there only while something is going on: what just happened (the echo, four seconds, e.g. "Archived “Offsite
-// agenda” · Z to undo"), else accounts still syncing, with their progress. Offline and reconnect stay banners
-// above the list (Banners.tsx). When everything is synced and quiet, nothing is drawn.
+// Short feedback like “Copied the verification code” takes precedence over sync progress for four seconds.
+// Actions with Undo use a toast. Connection problems stay in the banners above the list and reader.
 import { maskAccount, Spinner } from "@akatsuki/ui";
 import type { MailAccountView } from "../backend/types.ts";
 import { useEcho } from "./statusEcho.ts";

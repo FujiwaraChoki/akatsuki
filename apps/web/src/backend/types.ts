@@ -1,7 +1,7 @@
 // The data layer the UI talks to. Two implementations: `convex.tsx` (Convex live queries + Better Auth +
 // the sync worker, production) and `mock/` (in memory, for Vitest, Playwright and offline demos). The UI
 // never imports Convex or the worker client directly, so every screen runs against both (D-262).
-import type { HomeReason, HomeSection, ThreadAction } from "@akatsuki/mail-model";
+import type { HomeReason, HomeSection, SendOutcome, ThreadAction } from "@akatsuki/mail-model";
 import type { VaultBackend, VaultStateView } from "@akatsuki/vault/sync";
 import type {
   AaspEvent,
@@ -96,8 +96,6 @@ export interface AuthApi {
   listSessions(): Promise<SessionInfo[]>;
   /** Revokes one session (another browser, a desktop app). */
   revokeSession(token: string): Promise<void>;
-  /** Better Auth `deleteUser` (the last step of account deletion, §4.2 `me.deleteAccount`). */
-  deleteUser(): Promise<void>;
 }
 
 export interface SessionInfo {
@@ -123,6 +121,7 @@ export interface MeView {
   name?: string;
   profile: ProfileView;
   entitlement: Entitlement;
+  billing: BillingView;
 }
 
 export interface ThreadDetail {
@@ -395,6 +394,8 @@ export interface Backend {
   fetchThread(threadId: ThreadId): Promise<ThreadDetail | null>;
   /** One-shot `drafts.get` (conflict reload, follow-up reminders on new mail). */
   fetchDraft(clientDraftId: string): Promise<DraftMeta | null>;
+  /** Wait for the provider result of this send, independent of the undo timer. */
+  sendOutcome(clientSendId: string): Promise<SendOutcome>;
   useAuthState(): AuthState;
   /** `undefined` while loading, `null` until the user rows exist (D-057). */
   useMe(): MeView | null | undefined;

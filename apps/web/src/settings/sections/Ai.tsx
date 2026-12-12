@@ -11,6 +11,7 @@ import { useAiModule } from "../../ai/module.ts";
 import { type AiFeatureId, useAi } from "../../ai/useAi.ts";
 import { useBackend } from "../../backend/context.tsx";
 import type { AiSettingsView, MeView } from "../../backend/types.ts";
+import { IconChevronDown } from "../../components/Icons.tsx";
 import { deviceId } from "../../lib/ids.ts";
 import { type TestResult, testConnection } from "../aiTest.ts";
 import { Row, Section, Switch } from "../ui.tsx";
@@ -76,6 +77,7 @@ const KINDS: { kind: Kind; label: string; hint: string; needsKey: boolean; needs
   },
 ];
 const kindInfo = (k: Kind) => KINDS.find((x) => x.kind === k)!;
+const supportsDictation = (kind: Kind) => ["akatsuki", "openai", "openai_compatible"].includes(kind);
 
 const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
   { id: "thread_brief", label: "Conversation briefs" },
@@ -97,6 +99,7 @@ export function AiSection(_props: { me: MeView }) {
   const view = ai.view;
   const s = ai.settings;
   const consented = s.consent.grantedAt !== undefined;
+  const defaultProvider = s.routes.find((r) => r.feature === "default" && r.enabled)?.profileId;
   const [adding, setAdding] = useState<Kind | null>(null);
 
   const save = async (patch: Parameters<typeof m.saveAiSettings>[0]) => {
@@ -135,22 +138,27 @@ export function AiSection(_props: { me: MeView }) {
   if (view === undefined) return null;
   return (
     <>
-      <Section
-        title="AI"
-        description="Summaries, suggested replies, writing help, search and dictation. You choose the provider for each, including models on your own computer."
-      >
+      <Section title="AI">
         {!consented ? (
           <div className="ak-settings__consent">
             <p>
-              With AI on, Akatsuki prepares each conversation as you open it: a summary, what is asked of you
-              and three replies in your style. The conversation goes to the provider you pick; newsletters and
-              other automated mail are skipped. It also builds a memory of who you are, how you write and who
-              you write to from mail you sent. That memory is encrypted on your devices before it syncs, so
-              Akatsuki's servers cannot read it, and you can read, edit or erase it below. Your draft is sent
-              for a rewrite, headers and previews for auto-triage. With Ollama or another local endpoint
-              nothing leaves this computer. Akatsuki AI (Pro) uses zero-data-retention routing and nothing is
-              stored or used for training; dictation through Akatsuki goes to OpenAI, which may keep audio up
-              to 30 days for abuse monitoring. Each action shows where its data goes.
+              When you open a conversation, Akatsuki sends it to your chosen provider to summarize it,
+              identify requests and suggest three replies. It skips newsletters and other automated mail. You
+              can turn off automatic preparation below.
+            </p>
+            <p>
+              Akatsuki learns about you, your writing style and your contacts from sent mail. Your device
+              encrypts this memory before syncing it, so Akatsuki’s servers can’t read it. You can review,
+              edit or erase it below.
+            </p>
+            <p>
+              Each action shows where your data goes. Your provider receives your draft for a rewrite and
+              headers and previews for auto-triage. Models running on this computer keep your mail here.
+            </p>
+            <p>
+              Akatsuki AI (Pro) uses zero data retention for text and never uses your mail for training.
+              OpenAI processes dictation for Akatsuki and may keep audio for up to 30 days for abuse
+              monitoring.
             </p>
             <Button
               variant="primary"
@@ -165,7 +173,7 @@ export function AiSection(_props: { me: MeView }) {
           </div>
         ) : (
           <>
-            <Row label="AI features" hint="On. Turning them off stops every AI action on all your devices.">
+            <Row label="AI features" hint="Applies to all your devices.">
               <Switch
                 label="AI features"
                 checked
@@ -188,7 +196,7 @@ export function AiSection(_props: { me: MeView }) {
             </Row>
             <Row
               label="Auto-triage new mail"
-              hint="Sorts new inbox mail into categories and flags what needs a reply, from headers and previews only."
+              hint="Use headers and previews to sort mail and flag messages that need a reply."
             >
               <Switch
                 label="Auto-triage"
@@ -206,7 +214,7 @@ export function AiSection(_props: { me: MeView }) {
           <select
             className="ak-input ak-input--select"
             aria-label="Add a provider"
-            value=""
+            value={adding ?? ""}
             disabled={s.profiles.length >= 10}
             onChange={(e) => setAdding((e.target.value as Kind) || null)}
           >
@@ -223,15 +231,19 @@ export function AiSection(_props: { me: MeView }) {
         }
       >
         {adding && (
-          <NewProfile kind={adding} onCancel={() => setAdding(null)} onAdd={(p) => void addProfile(p)} />
+          <NewProfile
+            key={adding}
+            kind={adding}
+            onCancel={() => setAdding(null)}
+            onAdd={(p) => void addProfile(p)}
+          />
         )}
         {s.profiles.length === 0 && !adding ? (
           <div className="ak-settings__emptystate">
             <p className="ak-settings__emptytext">
-              <span className="ak-settings__row-label">No provider yet.</span>{" "}
               {ai.managedAi
-                ? "Akatsuki AI is included with Pro and keeps nothing it reads. Or add Ollama to keep everything on this computer, or bring your own key."
-                : "Add Ollama to keep everything on this computer, or bring your own key."}
+                ? "Use Akatsuki AI with Pro, add a local model or bring your own key."
+                : "Add a local model or a provider with your own key."}
             </p>
             {ai.managedAi && (
               <Button
@@ -257,6 +269,7 @@ export function AiSection(_props: { me: MeView }) {
               <ProfileCard
                 key={p.profileId}
                 profile={p}
+                isDefault={p.profileId === defaultProvider}
                 onChange={(next) =>
                   void save({ profiles: s.profiles.map((x) => (x.profileId === p.profileId ? next : x)) })
                 }
@@ -274,14 +287,7 @@ export function AiSection(_props: { me: MeView }) {
         )}
       </Section>
 
-      {s.profiles.length > 0 && (
-        <Section
-          title="Which provider does what"
-          description="The default applies to every feature you do not set."
-        >
-          <RoutesTable onSave={(routes) => void save({ routes })} />
-        </Section>
-      )}
+      {s.profiles.length > 0 && <RoutesTable onSave={(routes) => void save({ routes })} />}
 
       {consented && <MemorySection ai={ai} />}
     </>
@@ -372,10 +378,11 @@ function NewProfile({
         </p>
       )}
       {info.needsModel && (
-        <Row label="Model" htmlFor="np-model" hint="For example llama3.2, gpt-5.1-mini or gemini-2.5-flash.">
+        <Row label="Model" htmlFor="np-model">
           <input
             id="np-model"
             className="ak-input ak-input--mono"
+            placeholder={kind === "ollama" ? "e.g. llama3.2" : "Model ID"}
             value={model}
             onChange={(e) => setModel(e.target.value)}
           />
@@ -395,10 +402,12 @@ function NewProfile({
 
 function ProfileCard({
   profile: p,
+  isDefault,
   onChange,
   onRemove,
 }: {
   profile: Profile;
+  isDefault: boolean;
   onChange: (p: Profile) => void;
   onRemove: () => void;
 }) {
@@ -413,6 +422,8 @@ function ProfileCard({
   const [models, setModels] = useState(p.models);
   const me = deviceId();
   const hasKey = keys.has(p.profileId);
+  const needsKey = info.needsKey && !hasKey;
+  const providerInfo = [p.label !== info.label && info.label, p.baseUrl].filter(Boolean).join(" · ");
   const elsewhere = p.keyOnDevices.filter((d) => d !== me).length;
   const mod = useAiModule();
   useEffect(() => setModels(p.models), [p.models]);
@@ -432,121 +443,121 @@ function ProfileCard({
 
   return (
     <li className="ak-settings__card">
-      {/* The model-picker anatomy (SPEC §3.8): a mono letter tile, the name, the host, where data goes. */}
-      <div className="ak-settings__card-head ak-provider">
-        <span className="ak-sidebar__tile ak-provider__tile" aria-hidden="true">
-          {(p.label[0] ?? "?").toUpperCase()}
-        </span>
-        <div className="ak-provider__text">
-          <span className="ak-settings__card-title">{p.label}</span>
-          <span className="ak-settings__hint">
-            {info.label}
-            {p.baseUrl ? ` · ${p.baseUrl}` : ""}
+      <details open={needsKey}>
+        <summary className="ak-settings__summary">
+          <span className="ak-provider__text">
+            <span className="ak-settings__card-title">{p.label}</span>
+            {providerInfo && <span className="ak-settings__hint">{providerInfo}</span>}
+            {/* The default provider's destination is already shown alongside its selector. */}
+            {!isDefault && mod && <span className="ak-provider__egress">{mod.egressText(p, "default")}</span>}
           </span>
-          {mod && <span className="ak-provider__egress">{mod.egressText(p, "default")}</span>}
-        </div>
-      </div>
-      {info.needsKey && (
-        <>
-          <Row
-            label="API key"
-            htmlFor={`key-${p.profileId}`}
-            hint={
-              hasKey
-                ? keys.isRemembered(p.profileId)
-                  ? "Stored in this browser, encrypted with a key that cannot be exported."
-                  : "Held in memory for this session only."
-                : elsewhere > 0
-                  ? `Key not set on this device. It is on ${elsewhere} other device${elsewhere === 1 ? "" : "s"}.`
-                  : "Key not set on this device."
-            }
-          >
-            <input
-              id={`key-${p.profileId}`}
-              className="ak-input ak-input--mono"
-              type="password"
-              autoComplete="off"
-              placeholder={hasKey ? "••••••••" : "Paste your key"}
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-            />
-          </Row>
-          <div className="ak-settings__actions">
-            {keys.canRemember && (
-              <label className="ak-check">
-                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                Remember on this browser
-              </label>
-            )}
-            <Button size="sm" disabled={!key.trim()} onClick={() => void saveKey()}>
-              Save key
-            </Button>
-            {hasKey && (
-              <Button size="sm" variant="ghost" onClick={() => void removeKey()}>
-                Remove key
-              </Button>
-            )}
-          </div>
-        </>
-      )}
-      {p.kind !== "akatsuki" && (
-        <div className="ak-settings__models">
-          {(["default", "fast", "transcription"] as const).map((tier) => (
+          <IconChevronDown />
+        </summary>
+        {info.needsKey && (
+          <>
             <Row
-              key={tier}
-              label={tier === "default" ? "Model" : tier === "fast" ? "Fast model" : "Dictation model"}
-              htmlFor={`m-${tier}-${p.profileId}`}
+              label="API key"
+              htmlFor={`key-${p.profileId}`}
               hint={
-                tier === "fast"
-                  ? "Triage and search."
-                  : tier === "transcription"
-                    ? "OpenAI or a Whisper server."
-                    : undefined
+                hasKey
+                  ? keys.isRemembered(p.profileId)
+                    ? "Stored in this browser, encrypted with a key that cannot be exported."
+                    : "Held in memory for this session only."
+                  : elsewhere > 0
+                    ? `Key not set on this device. It is on ${elsewhere} other device${elsewhere === 1 ? "" : "s"}.`
+                    : "Key not set on this device."
               }
             >
               <input
-                id={`m-${tier}-${p.profileId}`}
+                id={`key-${p.profileId}`}
                 className="ak-input ak-input--mono"
-                value={models[tier] ?? ""}
-                placeholder={
-                  mod?.tableModel(tier, p.kind) ?? (tier === "transcription" ? "whisper-1" : "required")
-                }
-                onChange={(e) => setModels({ ...models, [tier]: e.target.value || undefined })}
-                onBlur={() => {
-                  const clean = Object.fromEntries(
-                    Object.entries(models)
-                      .filter(([, v]) => typeof v === "string" && v.trim())
-                      .map(([k, v]) => [k, (v as string).trim()]),
-                  );
-                  if (JSON.stringify(clean) !== JSON.stringify(p.models)) onChange({ ...p, models: clean });
-                }}
+                type="password"
+                autoComplete="off"
+                placeholder={hasKey ? "••••••••" : "Paste your key"}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
               />
             </Row>
-          ))}
-        </div>
-      )}
-      <div className="ak-settings__actions">
-        <Button
-          size="sm"
-          loading={testing}
-          onClick={async () => {
-            setTesting(true);
-            setTest(await testConnection(p, keys.get(p.profileId), backend.api));
-            setTesting(false);
-          }}
-        >
-          Test connection
-        </Button>
-        {test && (
-          <span className={test.ok ? "ak-settings__ok" : "ak-compose__error"} role="status">
-            {test.detail}
-          </span>
+            <div className="ak-settings__actions">
+              {keys.canRemember && (
+                <label className="ak-check">
+                  <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                  Remember on this browser
+                </label>
+              )}
+              <Button size="sm" disabled={!key.trim()} onClick={() => void saveKey()}>
+                Save key
+              </Button>
+              {hasKey && (
+                <Button size="sm" variant="ghost" onClick={() => void removeKey()}>
+                  Remove key
+                </Button>
+              )}
+            </div>
+          </>
         )}
-        <span className="ak-compose__spacer" />
-        <Button size="sm" variant="ghost" onClick={onRemove}>
-          Remove provider
-        </Button>
-      </div>
+        {p.kind !== "akatsuki" && (
+          <div className="ak-settings__models">
+            {(["default", "fast", "transcription"] as const)
+              .filter((tier) => tier !== "transcription" || supportsDictation(p.kind))
+              .map((tier) => (
+                <Row
+                  key={tier}
+                  label={tier === "default" ? "Model" : tier === "fast" ? "Fast model" : "Dictation model"}
+                  htmlFor={`m-${tier}-${p.profileId}`}
+                  hint={
+                    tier === "fast"
+                      ? "Triage and search."
+                      : tier === "transcription"
+                        ? "OpenAI or a Whisper server."
+                        : undefined
+                  }
+                >
+                  <input
+                    id={`m-${tier}-${p.profileId}`}
+                    className="ak-input ak-input--mono"
+                    value={models[tier] ?? ""}
+                    placeholder={
+                      mod?.tableModel(tier, p.kind) ?? (tier === "transcription" ? "whisper-1" : "required")
+                    }
+                    onChange={(e) => setModels({ ...models, [tier]: e.target.value || undefined })}
+                    onBlur={() => {
+                      const clean = Object.fromEntries(
+                        Object.entries(models)
+                          .filter(([, v]) => typeof v === "string" && v.trim())
+                          .map(([k, v]) => [k, (v as string).trim()]),
+                      );
+                      if (JSON.stringify(clean) !== JSON.stringify(p.models))
+                        onChange({ ...p, models: clean });
+                    }}
+                  />
+                </Row>
+              ))}
+          </div>
+        )}
+        <div className="ak-settings__actions">
+          <Button
+            size="sm"
+            loading={testing}
+            onClick={async () => {
+              setTesting(true);
+              setTest(await testConnection(p, keys.get(p.profileId), backend.api));
+              setTesting(false);
+            }}
+          >
+            Test connection
+          </Button>
+          {test && (
+            <span className={test.ok ? "ak-settings__ok" : "ak-compose__error"} role="status">
+              {test.detail}
+            </span>
+          )}
+          <span className="ak-compose__spacer" />
+          <Button size="sm" variant="ghost" onClick={onRemove}>
+            Remove provider
+          </Button>
+        </div>
+      </details>
     </li>
   );
 }
@@ -560,65 +571,66 @@ function RoutesTable({ onSave }: { onSave: (routes: Route[]) => void }) {
     if (!profileId) return onSave(rest);
     onSave([...rest, { feature, profileId, enabled: true, ...(model?.trim() && { model: model.trim() }) }]);
   };
-  const rows: { id: Route["feature"]; label: string }[] = [{ id: "default", label: "Default" }, ...FEATURES];
+  const row = (id: Route["feature"], label: string) => {
+    const route = routeFor(id);
+    const provider = s.profiles.find((p) => p.profileId === route?.profileId);
+    const isDefault = id === "default";
+    const egress = ai.egress(id);
+    return (
+      <tr key={id}>
+        <th scope="row">
+          {isDefault ? "Default provider" : label} {egress && <span className="ak-egress">{egress}</span>}
+        </th>
+        <td>
+          <div className="ak-routes__controls">
+            <select
+              className="ak-input ak-input--select"
+              aria-label={`${label} provider`}
+              value={route?.profileId ?? ""}
+              onChange={(e) => set(id, e.target.value, route?.model)}
+            >
+              <option value="">{isDefault ? "Off" : "Use default"}</option>
+              {s.profiles
+                .filter((p) => id !== "dictation" || supportsDictation(p.kind))
+                .map((p) => (
+                  <option key={p.profileId} value={p.profileId}>
+                    {p.label}
+                  </option>
+                ))}
+            </select>
+            {route && provider && provider.kind !== "akatsuki" && (
+              <input
+                key={route.profileId}
+                className="ak-input ak-input--mono"
+                aria-label={`${label} model`}
+                defaultValue={route.model ?? ""}
+                placeholder="Override model"
+                onBlur={(e) =>
+                  e.target.value.trim() !== (route.model ?? "") && set(id, route.profileId, e.target.value)
+                }
+              />
+            )}
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const overrides = FEATURES.filter((feature) => routeFor(feature.id)?.enabled).length;
   return (
-    <table className="ak-routes">
-      <thead>
-        <tr>
-          <th scope="col">Feature</th>
-          <th scope="col">Provider</th>
-          <th scope="col">Model</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => {
-          const r = routeFor(row.id);
-          const egress = ai.egress(row.id as never);
-          return (
-            <tr key={row.id}>
-              <th scope="row">
-                {row.label}
-                <span className="ak-egress">
-                  {egress ?? (row.id === "default" ? "Off" : "Same as default")}
-                </span>
-              </th>
-              <td>
-                <select
-                  className="ak-input ak-input--select"
-                  aria-label={`${row.label} provider`}
-                  value={r?.profileId ?? ""}
-                  onChange={(e) => set(row.id, e.target.value, r?.model)}
-                >
-                  <option value="">{row.id === "default" ? "Off" : "Same as default"}</option>
-                  {s.profiles
-                    .filter(
-                      (p) =>
-                        row.id !== "dictation" ||
-                        ["akatsuki", "openai", "openai_compatible"].includes(p.kind),
-                    )
-                    .map((p) => (
-                      <option key={p.profileId} value={p.profileId}>
-                        {p.label}
-                      </option>
-                    ))}
-                </select>
-              </td>
-              <td>
-                <input
-                  className="ak-input ak-input--mono"
-                  aria-label={`${row.label} model`}
-                  defaultValue={r?.model ?? ""}
-                  disabled={!r}
-                  placeholder="Provider default"
-                  onBlur={(e) =>
-                    r && e.target.value.trim() !== (r.model ?? "") && set(row.id, r.profileId, e.target.value)
-                  }
-                />
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <div className="ak-routes">
+      <table aria-label="Default AI provider">
+        <tbody>{row("default", "Default")}</tbody>
+      </table>
+      <details className="ak-settings__option">
+        <summary className="ak-settings__summary">
+          Customize by feature{overrides > 0 && ` (${overrides})`}
+          <IconChevronDown />
+        </summary>
+        <table aria-label="AI providers by feature">
+          <tbody>{FEATURES.map(({ id, label }) => row(id, label))}</tbody>
+        </table>
+      </details>
+    </div>
   );
 }

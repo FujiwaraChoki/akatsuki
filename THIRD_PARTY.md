@@ -81,15 +81,15 @@ AI models and APIs (OpenRouter, Anthropic, OpenAI, Google, Vercel AI Gateway, Ol
 | `roxmltree` | 0.20.0 | MIT OR Apache-2.0 | Mozilla autoconfig / ISPDB parsing |
 | `rcgen` | 0.14.10 | MIT OR Apache-2.0 | Test-only: certificates for the fake IMAP/SMTP servers |
 | `mail-parser` | 0.11.9 | Apache-2.0 OR MIT | |
-| `ammonia` | 4.2.4 | MIT OR Apache-2.0 | HTML sanitiser |
-| `jsonwebtoken` | 11.1.0 | MIT | |
+| `ammonia` | 4.2.6 | MIT OR Apache-2.0 | HTML sanitiser |
+| `jsonwebtoken` | 12.0.0 | MIT | |
 | `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | Encryption of mailbox credentials at rest |
 | `axum` | 0.8.9 | MIT | Sync worker HTTP server |
 | `keyring` | 4.2.0 | MIT OR Apache-2.0 | OS keychain on desktop |
-| `rusqlite` | 0.40.2 | MIT | Bundles SQLite, which is in the public domain |
-| `tokio` | latest at build | MIT | |
+| `rusqlite` | 0.41.1 | MIT | Bundles SQLite, which is in the public domain |
+| `tokio` | 1.54.2 | MIT | |
 | `reqwest` | latest at build | MIT OR Apache-2.0 | |
-| `serde` | latest at build | MIT OR Apache-2.0 | |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | |
 | `jsonschema` | latest at build | MIT | Structured output validation in `crates/ai` |
 | `sqlite-vec` | planned | MIT OR Apache-2.0 | On-device embeddings (desktop), not added yet |
 

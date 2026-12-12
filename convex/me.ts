@@ -2,9 +2,11 @@
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { MutationCtx } from "./_generated/server";
+import { billingView } from "./ee/service";
 import { loadEntitlement, userMutation, userQuery } from "./lib/auth";
+import { removeBillingForDeletion } from "./lib/billing";
 import { appError } from "./lib/errors";
-import { NO_BILLING_VIEW, project, vBillingView, vProfile } from "./lib/rows";
+import { project, vBillingView, vProfile } from "./lib/rows";
 import { createUserRows, isValidTimezone } from "./lib/userRows";
 import { vEntitlement, vPrefs } from "./lib/validators";
 
@@ -42,7 +44,7 @@ export const get = userQuery({
       name: profile.name,
       profile: project(vProfile, profile),
       entitlement: await loadEntitlement(ctx, ctx.userId),
-      billing: billing ? project(vBillingView, billing) : NO_BILLING_VIEW,
+      billing: await billingView(ctx, billing, profile.email),
     };
   },
 });
@@ -117,6 +119,7 @@ export const deleteAccount = userMutation({
   args: { confirm: v.literal("DELETE") },
   returns: v.null(),
   handler: async (ctx) => {
+    await removeBillingForDeletion(ctx, ctx.userId);
     const accounts = await ctx.db
       .query("mailAccounts")
       .withIndex("by_user", (q) => q.eq("userId", ctx.userId))

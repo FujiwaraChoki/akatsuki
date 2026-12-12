@@ -73,6 +73,8 @@ pub mod functions {
     pub const SEARCH_THREADS: &str = "search:threads";
     /// `sends.list` (scheduled messages)
     pub const SENDS_LIST: &str = "sends:list";
+    /// `sends.status` (including completed sends)
+    pub const SENDS_STATUS: &str = "sends:status";
     /// `sends.reschedule`
     pub const SENDS_RESCHEDULE: &str = "sends:reschedule";
     /// `sends.resolveUnknown`

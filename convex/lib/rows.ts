@@ -3,6 +3,7 @@
 import { type GenericValidator, type Infer, type VObject, v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import schema from "../schema";
+import { SYS } from "./model";
 import { labelKeyOf } from "./threads";
 import { vAddr, vAppError, vLabelKey, vOpState, vTriageCategory } from "./validators";
 
@@ -50,6 +51,8 @@ export type ThreadRow = Infer<typeof vThreadRow>;
 
 export function toThreadRow(t: Doc<"threads">): ThreadRow {
   const row = project(vThreadRow, t);
+  // The stored count is provider-confirmed. Match the optimistic row until the worker applies or rolls back.
+  row.unreadCount = t.labelKeys.includes(SYS.unread) ? Math.max(1, t.unreadCount) : 0;
   if (t.triage) row.triage = { category: t.triage.category, needsReply: t.triage.needsReply };
   return row;
 }
@@ -107,7 +110,7 @@ export const vBillingView = v.object({
   cancelAtPeriodEnd: v.boolean(),
   trialUsedAt: v.optional(v.number()),
 });
-export const NO_BILLING_VIEW = { status: "none" as const, cancelAtPeriodEnd: false };
+export const NO_BILLING_VIEW: Infer<typeof vBillingView> = { status: "none", cancelAtPeriodEnd: false };
 
 export const vDeviceView = schema.tables.devices.validator
   .extend(withSystem("devices"))

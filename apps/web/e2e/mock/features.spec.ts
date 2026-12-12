@@ -1,19 +1,7 @@
 // Smoke tests of part 2 (compose, undo-send, send later, settings, AI) on the production bundle with the mock
 // backend, under the production CSP. No network: the mock stands in for Convex, the worker and apps/api.
 import { expect, type Page, test } from "@playwright/test";
-import { connectGmailToInbox } from "../onboarding.ts";
-
-const CODE = "123456";
-
-async function onboard(page: Page) {
-  await page.goto("/");
-  await page.getByLabel("Email").fill("you@example.com");
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await page.getByLabel("Code").fill(CODE);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await connectGmailToInbox(page);
-  await expect(page.getByRole("listbox", { name: "Inbox conversations" })).toBeVisible();
-}
+import { onboard } from "../onboarding";
 
 const composer = (page: Page) => page.getByRole("dialog", { name: /New message|Reply|Forward/ });
 

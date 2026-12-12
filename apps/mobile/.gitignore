@@ -10,3 +10,4 @@ expo-env.d.ts
 *.key
 *.mobileprovision
 credentials.json
+google-services.json

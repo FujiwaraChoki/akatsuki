@@ -194,7 +194,6 @@ impl Services {
     /// Drops the cached context of a user, after their accounts changed (connect, D-383).
     pub fn forget_user(&self, user_id: &str) {
         self.contexts.lock().unwrap_or_else(|e| e.into_inner()).remove(user_id);
-        self.avatars.forget_context(user_id);
     }
 
     /// The entitled context of a user who must own `account_id`. A cached context that does not list

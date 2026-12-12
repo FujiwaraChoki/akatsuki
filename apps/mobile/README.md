@@ -55,14 +55,19 @@ pnpm ios              # macOS + Xcode only
 The app uses native modules that Expo Go does not ship (`expo-key-event`), so it runs as a development build.
 Without the variables the app shows which ones are missing instead of starting.
 
-## Look (First Light, D-469 to D-472)
+## Mobile interface
 
-Ink on paper, hairlines, red only for the brand dot, carets, recording, errors, the sign-in
-button and the long-swipe Trash layer. Navigation is a system tab bar at the bottom (`expo-router/native-tabs`:
-Inbox, Settings, and Search as its own trailing button; Liquid Glass on iOS 26+, in the vertical bar rail on a
-folded iPhone Duo or in landscape on iOS 27), each tab root under a large Instrument Serif title. Icons come from
-the shared stroke set through `node scripts/icons.mjs` (`src/components/_generated/iconData.ts`, checked by
-`test/icons.test.ts`). Toasts, sheets and swipes respect the system's reduced-motion setting.
+Home and Inbox share a floating navigation bar. The mailboxes button opens folders and Settings.
+Long-press Search for the command palette. Home shows counts next to its sections and lets you
+expand a quick reply into the full composer.
+
+On iOS the app uses SF Symbols, system text, and native Liquid Glass for navigation and actions
+when the OS supports it. Reduce Transparency switches these controls to solid surfaces. Other
+platforms use the same layout with SVG icons and solid controls. Run `node scripts/icons.mjs` after
+changing shared or mobile SVGs. Rebuild the native client after adding or upgrading Expo modules.
+
+On wide screens and in landscape, the system tab bar provides Home, Inbox, Settings and Search.
+The compose action moves into the header. Tab history survives resizing.
 
 ## iPhone Duo, iPad and foldables
 
@@ -108,6 +113,12 @@ the cloud yet. Before the first build the owner needs to:
 1. `eas init` with the Expo account (sets the project id; export it as `EAS_PROJECT_ID`, owner as `EXPO_OWNER`).
    Push tokens need the project id.
 2. Set `EXPO_PUBLIC_CONVEX_URL` and `EXPO_PUBLIC_CONVEX_SITE_URL` (production Convex Cloud) as EAS environment
-   variables; `EXPO_PUBLIC_SYNC_URL` and `EXPO_PUBLIC_API_URL` are in `eas.json`.
+   variables. `EXPO_PUBLIC_SYNC_URL` and `EXPO_PUBLIC_API_URL` are in `eas.json`.
+   The EAS post-install hook builds the shared workspace packages. For production it also checks that
+   all four endpoints are public HTTPS origins. Run `node scripts/check-release.mjs --production`
+   from `apps/mobile` with the four variables exported to check them locally.
 3. iOS: an Apple Developer account, the bundle id `vc.akatsuki.app`, an APNs key for Expo push, and a Mac or EAS
-   Build. Android: a Google Play developer account and an FCM v1 service account for Expo push.
+   Build. For Android, register `vc.akatsuki.app` with Firebase and set the EAS file variable
+   `GOOGLE_SERVICES_JSON` to its Android client `google-services.json`. Upload the separate FCM v1
+   service account through Expo credentials. Keep the service account out of the app and repository.
+   Google Play distribution needs the owner's Play developer account.

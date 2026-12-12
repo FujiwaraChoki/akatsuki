@@ -3,12 +3,34 @@ import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { computeEntitlement } from "../ee/entitlement";
-import { appErrorValue } from "./errors";
+import { appError, appErrorValue } from "./errors";
 import { recomputeThread } from "./threads";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const PURGE_AFTER_MS = 30 * DAY;
 export const PURGE_WARNING_AFTER_MS = 23 * DAY;
+
+export const BILLING_CHANGE_MS = 5 * 60_000;
+
+/** Unlink atomically with login deletion. A cached webhook status alone cannot prove all plans ended. */
+export async function removeBillingForDeletion(ctx: MutationCtx, userId: string) {
+  const row = await ctx.db
+    .query("billing")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (!row) return;
+  const now = Date.now();
+  if (
+    (row.changeLease && row.changeLease.expiresAt > now) ||
+    !["none", "canceled", "incomplete_expired"].includes(row.status) ||
+    ((row.stripeCustomerId || row.stripeSubscriptionId) &&
+      (row.cancellationConfirmedAt === undefined || now - row.cancellationConfirmedAt >= BILLING_CHANGE_MS))
+  ) {
+    throw appError("invalid_action", "Confirm cancellation before deleting this account.");
+  }
+  // A new checkout must no longer be able to start while the background purge is running.
+  await ctx.db.delete(row._id);
+}
 
 /** Fails queued ops of a user that lost hostedSync (§13.3 "Queued ops fail with not_entitled"). */
 async function failQueuedOps(ctx: MutationCtx, userId: string, now: number) {

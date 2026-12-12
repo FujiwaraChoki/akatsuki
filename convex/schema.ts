@@ -628,6 +628,8 @@ export default defineSchema({
     reevaluateFnId: v.optional(v.id("_scheduled_functions")),
     purgeFnId: v.optional(v.id("_scheduled_functions")),
     snapshotFetchedAt: v.optional(v.number()),
+    changeLease: v.optional(v.object({ token: v.string(), expiresAt: v.number() })),
+    cancellationConfirmedAt: v.optional(v.number()),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])

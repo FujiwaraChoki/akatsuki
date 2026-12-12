@@ -255,6 +255,23 @@ describe("durable outbox", () => {
     await expect(o.run("apply", "op1", {}, async () => Promise.reject(permanent))).rejects.toBe(permanent);
     expect(await o.pending()).toEqual([]);
   });
+  it("keeps an offline action and its Undo in order through a failed replay", async () => {
+    const o = new Outbox(memoryStore<OutboxEntry>());
+    const offline = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await expect(o.run("apply", "op1", {}, offline)).rejects.toThrow();
+    await expect(o.run("undo", "op2", {}, offline)).rejects.toThrow();
+    const calls: string[] = [];
+    const retry = async () => {
+      calls.push("apply");
+      return offline();
+    };
+    const m = { apply: retry, undo: async () => calls.push("undo") };
+    expect(await o.replay(m as never)).toBe(0);
+    expect(calls).toEqual(["apply"]);
+    expect((await o.pending()).map((e) => e.clientOpId)).toEqual(["op1", "op2"]);
+  });
 });
 
 describe("sender labels", () => {

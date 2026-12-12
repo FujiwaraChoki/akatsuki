@@ -16,6 +16,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::AbortHandle;
 
 use akatsuki_ai::{AaspEvent, AiClient, PromptPack, ROUTING, resolve};
@@ -25,7 +26,7 @@ use akatsuki_core::convex::client::{
     SnippetView, SplitView, SyncChangesArgs,
 };
 use akatsuki_core::convex::rows::{AiProfile, AiRoute, AiRouteFeature, AiSettings, OpFailure, ScheduledSendView};
-use akatsuki_core::convex::{AiFeature, DeviceKind};
+use akatsuki_core::convex::{AiFeature, DeviceKind, SendState};
 use akatsuki_core::store::{BODY_CACHE_MAX_BYTES, FeedOutcome, Store};
 use akatsuki_core::time::now_ms;
 use akatsuki_mime::SANITIZER_VERSION;
@@ -38,7 +39,7 @@ use crate::remote::{HomeServer, JwtCell, LiveHomeServer, LiveMailServer, MailSer
 use crate::render::message::{Rendered, render_raw};
 use crate::secrets::SecretStore;
 use crate::vm::actions::{AccountCtx, snooze_overlay};
-use crate::vm::compose::{Draft, PendingSend};
+use crate::vm::compose::{ComposeKind, Draft, PendingSend};
 use crate::vm::mail::PlannedApply;
 use crate::worker::{WorkerClient, WorkerError};
 
@@ -74,6 +75,22 @@ pub enum SessionState {
         email: String,
         /// The demo mailbox.
         demo: bool,
+    },
+}
+
+/// The UI may only show Sent on an explicit provider confirmation.
+#[derive(Clone, Debug)]
+pub enum SendOutcome {
+    /// The confirmed conversation, if this was a reply.
+    Sent(Option<String>),
+    /// Undo succeeded.
+    Undone(Draft),
+    /// The provider refused the message or delivery could not be confirmed.
+    Problem {
+        /// Safe message for the sender.
+        message: String,
+        /// Reopen only after a definitive rejection.
+        reopen: Option<Draft>,
     },
 }
 
@@ -115,14 +132,19 @@ pub enum Event {
         /// New version.
         version: u64,
     },
-    /// A send left the undo window or failed; `reopen` carries the draft after a successful undo.
+    /// A later send was accepted by the scheduler.
+    SendScheduled {
+        /// The server's scheduled time.
+        send_at: i64,
+        /// Whether this send can still be undone.
+        undo: bool,
+    },
+    /// A send finished, failed or was undone. Only provider confirmation yields success.
     SendDone {
         /// The send.
         client_send_id: String,
-        /// The draft to reopen (undo), if any.
-        reopen: Option<Draft>,
-        /// Error text, if it failed.
-        error: Option<String>,
+        /// Result reported by the scheduler or provider.
+        outcome: SendOutcome,
     },
     /// An attachment finished uploading (`Ok(uploadId)`) or failed.
     AttachmentDone {
@@ -184,11 +206,11 @@ pub enum Event {
 }
 
 /// What can be undone with `z`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Undoable {
     Gesture { ops: Vec<String>, at: i64 },
     Send(PendingSend),
-    Snooze { op: String, thread_ids: Vec<String>, at: i64 },
+    Snooze { op: String, thread_ids: Vec<String>, at: i64, applied: oneshot::Receiver<()> },
 }
 
 struct Remote {
@@ -233,6 +255,7 @@ pub struct Backend {
     inflight: Mutex<HashSet<String>>,
     tasks: Mutex<Vec<AbortHandle>>,
     feeds: Mutex<HashSet<String>>,
+    outbox_ready: Notify,
     undo: Mutex<Vec<Undoable>>,
     ai_settings: RwLock<Option<AiSettings>>,
     ai_seq: Mutex<u64>,
@@ -250,8 +273,20 @@ impl std::fmt::Debug for Backend {
     }
 }
 
-fn app_error(e: &ConvexApiError) -> bool {
-    matches!(e, ConvexApiError::App { .. } | ConvexApiError::Function { .. } | ConvexApiError::Decode { .. })
+// A send can stay due or sending well after the local undo window expires.
+async fn send_outcome(api: &dyn ClientApi, id: &str) -> Option<SendState> {
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let mut feed = api.send_status(id).await.ok()?;
+        while let Some(Ok(state)) = feed.next().await {
+            if matches!(state, Some(SendState::Sent | SendState::Failed | SendState::Cancelled | SendState::Unknown)) {
+                return state;
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn safe(e: &ConvexApiError) -> String {
@@ -259,6 +294,17 @@ fn safe(e: &ConvexApiError) -> String {
         ConvexApiError::App { message, .. } => message.clone(),
         ConvexApiError::Transport(_) => "Offline. Changes will be sent when the connection is back.".into(),
         _ => "Something went wrong on the server.".into(),
+    }
+}
+
+fn outbox_retry_delay(error: &ConvexApiError) -> Option<Duration> {
+    match error {
+        ConvexApiError::Transport(_) => Some(Duration::from_secs(15)),
+        ConvexApiError::App { code: Some(code), data, .. } if code.retryable() => {
+            let ms = data.get("retryAfterMs").and_then(Value::as_u64).unwrap_or(15_000);
+            Some(Duration::from_millis(ms.max(1_000)))
+        }
+        _ => None,
     }
 }
 
@@ -320,6 +366,7 @@ impl Backend {
             inflight: Mutex::new(HashSet::new()),
             tasks: Mutex::new(Vec::new()),
             feeds: Mutex::new(HashSet::new()),
+            outbox_ready: Notify::new(),
             undo: Mutex::new(Vec::new()),
             ai_settings: RwLock::new(None),
             ai_seq: Mutex::new(0),
@@ -623,8 +670,10 @@ impl Backend {
     fn start_sync(self: &Arc<Self>, remote: Remote) {
         let me = self.clone();
         let r = remote.clone();
+        self.spawn(async move { me.run_outbox(r).await });
+        let me = self.clone();
+        let r = remote.clone();
         self.spawn(async move {
-            me.clone().replay_outbox(r.clone()).await;
             loop {
                 me.refresh_accounts(&r).await;
                 tokio::time::sleep(Duration::from_secs(60)).await;
@@ -804,36 +853,68 @@ impl Backend {
 
     // ───────────── actions ─────────────
 
-    /// Re-sends the outbox in order (start-up and after a transport error). Boxed: it and
-    /// `send_apply` call each other.
-    fn replay_outbox(self: Arc<Self>, r: Remote) -> futures::future::BoxFuture<'static, ()> {
-        Box::pin(async move {
-            let entries = self.store.lock().unwrap_or_else(|e| e.into_inner()).outbox().unwrap_or_default();
+    /// A single sender drains the durable queue, including after restart. Undo must never overtake
+    /// the original operation, even if the connection dropped before the server acknowledged it.
+    async fn run_outbox(&self, r: Remote) {
+        'drain: loop {
+            let entries = self.store.lock().unwrap_or_else(|e| e.into_inner()).outbox();
+            let Ok(entries) = entries else {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                continue;
+            };
             for e in entries {
-                match e.function.as_str() {
-                    "mail:apply" => {
-                        if let Ok(args) = serde_json::from_value::<MailApplyArgs>(e.args.clone()) {
-                            self.send_apply(r.clone(), args).await;
+                let result = match e.function.as_str() {
+                    "mail:apply" => match serde_json::from_value::<MailApplyArgs>(e.args) {
+                        Ok(args) => r.api.mail_apply(&args).await.map(|res| Some(res.rev)),
+                        Err(err) => Err(ConvexApiError::Encode(err.to_string())),
+                    },
+                    "mail:undo" => match serde_json::from_value::<MailUndoArgs>(e.args) {
+                        Ok(args) => r.api.mail_undo(&args).await.map(|_| None),
+                        Err(err) => Err(ConvexApiError::Encode(err.to_string())),
+                    },
+                    _ => Err(ConvexApiError::Encode("Unknown outbox entry".into())),
+                };
+                if let Err(err) = &result {
+                    if let Some(delay) = outbox_retry_delay(err) {
+                        if e.attempts == 0 {
+                            self.toast(safe(err), false);
                         }
+                        let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).outbox_attempted(&e.client_op_id);
+                        tokio::time::sleep(delay).await;
+                        continue 'drain;
                     }
-                    "mail:undo" => {
-                        if let Ok(args) = serde_json::from_value::<MailUndoArgs>(e.args.clone()) {
-                            self.send_undo(r.clone(), args).await;
-                        }
-                    }
-                    _ => {
-                        let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).outbox_remove(&e.client_op_id);
-                    }
+                    self.toast(safe(err), false);
                 }
+                {
+                    let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                    match result {
+                        Ok(Some(revs)) => {
+                            let _ = store.ack_overlay(&e.client_op_id, &revs);
+                        }
+                        Ok(None) => {
+                            let _ = store.ack_overlay_when_converged(&e.client_op_id);
+                        }
+                        Err(_) => {
+                            let _ = store.drop_overlay(&e.client_op_id);
+                        }
+                    }
+                    let _ = store.outbox_remove(&e.client_op_id);
+                }
+                self.emit(Event::MirrorChanged);
             }
-        })
+            // notify_one retains a permit if an action arrived while a request was in flight.
+            self.outbox_ready.notified().await;
+        }
     }
 
     /// Runs a planned gesture: overlay at once (the list changes this frame), outbox, then
     /// `mail.apply` per account in the background.
     pub fn apply(self: &Arc<Self>, plans: Vec<PlannedApply>, label: Option<&str>) {
-        let Some(r) = self.remote() else { return };
+        if self.remote().is_none() {
+            return;
+        }
         let mut ops = Vec::new();
+        let mut failed = false;
         for p in plans {
             for chunk in p.thread_ids.chunks(500) {
                 let client_op_id = uuid::Uuid::now_v7().to_string();
@@ -844,74 +925,27 @@ impl Backend {
                 };
                 {
                     let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                    // Publish the optimistic result only after the sender can read the operation.
+                    if store.outbox_push(&client_op_id, "mail:apply", &json!(args)).is_err() {
+                        failed = true;
+                        continue;
+                    }
                     let _ = store.add_overlay(&client_op_id, chunk, &p.action);
-                    let _ = store.outbox_push(
-                        &client_op_id,
-                        "mail:apply",
-                        &serde_json::to_value(&args).unwrap_or(Value::Null),
-                    );
                 }
                 ops.push(client_op_id);
-                let me = self.clone();
-                let r = r.clone();
-                self.rt.spawn(async move { me.send_apply(r, args).await });
             }
         }
         if !ops.is_empty() {
+            self.outbox_ready.notify_one();
             self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Gesture { ops, at: now_ms() });
-            if let Some(label) = label {
+            if let Some(label) = label
+                && !failed
+            {
                 self.toast(label, true);
             }
         }
-        self.emit(Event::MirrorChanged);
-    }
-
-    async fn send_apply(self: &Arc<Self>, r: Remote, args: MailApplyArgs) {
-        match r.api.mail_apply(&args).await {
-            Ok(res) => {
-                let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = store.ack_overlay(&args.client_op_id, &res.rev);
-                let _ = store.outbox_remove(&args.client_op_id);
-            }
-            Err(e) if app_error(&e) => {
-                {
-                    let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = store.drop_overlay(&args.client_op_id);
-                    let _ = store.outbox_remove(&args.client_op_id);
-                }
-                self.toast(safe(&e), false);
-            }
-            Err(e) => {
-                let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).outbox_attempted(&args.client_op_id);
-                self.toast(safe(&e), false);
-                // Retry later; the overlay keeps the change visible meanwhile.
-                let me = self.clone();
-                self.rt.spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                    me.replay_outbox(r).await;
-                });
-            }
-        }
-        self.emit(Event::MirrorChanged);
-    }
-
-    async fn send_undo(self: &Arc<Self>, r: Remote, args: MailUndoArgs) {
-        let res = r.api.mail_undo(&args).await;
-        {
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            match &res {
-                Ok(_) => {
-                    let _ = store.ack_overlay_when_converged(&args.client_op_id);
-                }
-                Err(e) if app_error(e) => {
-                    let _ = store.drop_overlay(&args.client_op_id);
-                }
-                Err(_) => return,
-            }
-            let _ = store.outbox_remove(&args.client_op_id);
-        }
-        if let Err(e) = res {
-            self.toast(safe(&e), false);
+        if failed {
+            self.toast("Some changes could not be saved on this device.", false);
         }
         self.emit(Event::MirrorChanged);
     }
@@ -931,33 +965,37 @@ impl Backend {
         };
         match item {
             None => false,
-            Some(Undoable::Gesture { ops, .. }) => {
+            Some(Undoable::Gesture { ops, at }) => {
+                let mut failed = Vec::new();
                 for undone in ops {
                     let client_op_id = uuid::Uuid::now_v7().to_string();
                     let args = MailUndoArgs { client_op_id: client_op_id.clone(), undo_client_op_id: undone.clone() };
-                    {
-                        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = store.add_undo(&undone, &client_op_id);
-                        let _ = store.outbox_push(
-                            &client_op_id,
-                            "mail:undo",
-                            &serde_json::to_value(&args).unwrap_or(Value::Null),
-                        );
+                    let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                    if store.outbox_push(&client_op_id, "mail:undo", &json!(args)).is_err() {
+                        failed.push(undone);
+                        continue;
                     }
-                    let me = self.clone();
-                    let r = r.clone();
-                    self.rt.spawn(async move { me.send_undo(r, args).await });
+                    let _ = store.add_undo(&undone, &client_op_id);
                 }
+                self.outbox_ready.notify_one();
                 self.emit(Event::MirrorChanged);
-                self.toast("Undone", false);
+                if failed.is_empty() {
+                    self.toast("Undone", false);
+                } else {
+                    self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Gesture { ops: failed, at });
+                    self.toast("Some changes could not be undone. Try again.", true);
+                }
                 true
             }
-            Some(Undoable::Snooze { op, thread_ids, .. }) => {
-                // Not acknowledged yet: the overlay goes; the server brings the threads back either way.
+            Some(Undoable::Snooze { op, thread_ids, applied, .. }) => {
+                // Restore locally now, but wait for the timer before firing it on the server.
                 let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).drop_overlay(&op);
                 self.emit(Event::MirrorChanged);
                 let me = self.clone();
                 self.rt.spawn(async move {
+                    if applied.await.is_err() {
+                        return; // The snooze failed and already reported its error.
+                    }
                     let client_op_id = uuid::Uuid::now_v7().to_string();
                     match r.home.unsnooze(&client_op_id, &thread_ids).await {
                         Ok(()) => me.toast("Back in the inbox", false),
@@ -969,16 +1007,23 @@ impl Backend {
             }
             Some(Undoable::Send(p)) => {
                 let me = self.clone();
-                self.rt.spawn(async move {
+                self.spawn(async move {
                     let res = r.api.sends_cancel(&SendsCancelArgs { client_send_id: p.client_send_id.clone() }).await;
-                    let (reopen, error) = match res {
+                    let outcome = match res {
                         Ok(c) if c.result == akatsuki_core::convex::client::CancelOutcome::Cancelled => {
-                            (Some(p.draft.clone()), None)
+                            me.save_local_draft(&p.draft);
+                            SendOutcome::Undone(p.draft)
                         }
-                        Ok(_) => (None, Some("Too late: the message was already sent.".to_owned())),
-                        Err(e) => (None, Some(safe(&e))),
+                        Ok(_) => SendOutcome::Problem {
+                            message: "Too late to undo. Check Sent for confirmation.".into(),
+                            reopen: None,
+                        },
+                        Err(_) => SendOutcome::Problem {
+                            message: "Undo is unconfirmed. Check Sent before sending again.".into(),
+                            reopen: None,
+                        },
                     };
-                    me.emit(Event::SendDone { client_send_id: p.client_send_id.clone(), reopen, error });
+                    me.emit(Event::SendDone { client_send_id: p.client_send_id, outcome });
                 });
                 true
             }
@@ -1013,10 +1058,12 @@ impl Backend {
             }
         }
         self.emit(Event::MirrorChanged);
+        let (ack, applied) = oneshot::channel();
         self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Snooze {
             op: client_op_id.clone(),
             thread_ids: thread_ids.clone(),
             at: now_ms(),
+            applied,
         });
         self.toast(label, true);
         let me = self.clone();
@@ -1040,7 +1087,13 @@ impl Backend {
                 }
             }
             if let Err(e) = res {
+                me.undo
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|u| !matches!(u, Undoable::Snooze { op, .. } if op == &client_op_id));
                 me.toast(safe(&e), false);
+            } else {
+                let _ = ack.send(());
             }
             me.emit(Event::MirrorChanged);
         });
@@ -1271,8 +1324,8 @@ impl Backend {
     }
 
     /// Sends with the undo window, or at `send_at` (send later, §10). Returns the pending send for
-    /// the "Sending… Undo" bar. The device copy of the draft is deleted once the send can no longer
-    /// be undone.
+    /// the "Sending… Undo" bar. Keep a local draft until the provider confirms sending or
+    /// the scheduler takes responsibility for a later send.
     pub fn send(
         self: &Arc<Self>,
         draft: Draft,
@@ -1297,29 +1350,59 @@ impl Backend {
         };
         self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Send(pending.clone()));
         let me = self.clone();
-        let wait = u64::try_from(pending.undo_until - now).unwrap_or(0);
-        self.rt.spawn(async move {
-            if let Err(e) = r.mail.send(&req).await {
-                me.undo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|u| !matches!(u, Undoable::Send(p) if p.client_send_id == client_send_id));
-                me.emit(Event::SendDone { client_send_id, reopen: Some(reopen), error: Some(e.to_string()) });
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            let still = me
-                .undo
+        let undo_until = pending.undo_until;
+        self.spawn(async move {
+            const UNCONFIRMED: &str = "Delivery is unconfirmed. Check Sent before sending again.";
+            let result = match r.mail.send(&req).await {
+                Ok(accepted) if accepted.state == akatsuki_core::convex::worker::ScheduleOutcome::Cancelled => None,
+                Ok(accepted) if send_at.is_some() => {
+                    let can_undo = me
+                        .undo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .any(|u| matches!(u, Undoable::Send(p) if p.client_send_id == client_send_id));
+                    if can_undo || now_ms() >= undo_until {
+                        me.emit(Event::SendScheduled {
+                            send_at: accepted.send_at,
+                            undo: can_undo && now_ms() < undo_until,
+                        });
+                        me.list_scheduled();
+                        // Undo also carries the full draft in memory.
+                        me.delete_local_draft(&client_draft_id);
+                    }
+                    if let Ok(wait) = u64::try_from(undo_until - now_ms()) {
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                    }
+                    None
+                }
+                Ok(_) => match send_outcome(r.api.as_ref(), &client_send_id).await {
+                    Some(SendState::Sent) => {
+                        me.delete_local_draft(&client_draft_id);
+                        let reply_to = match reopen.kind {
+                            ComposeKind::Reply { thread_id, .. } => Some(thread_id),
+                            _ => None,
+                        };
+                        Some(SendOutcome::Sent(reply_to))
+                    }
+                    Some(SendState::Cancelled) => None, // Undo owns reopening the local draft.
+                    Some(SendState::Failed) => Some(SendOutcome::Problem {
+                        message: "The message could not be sent.".into(),
+                        reopen: Some(reopen),
+                    }),
+                    _ => Some(SendOutcome::Problem { message: UNCONFIRMED.into(), reopen: None }),
+                },
+                Err(e @ WorkerError::Api { status: 400..=407 | 409..=499, .. }) => {
+                    Some(SendOutcome::Problem { message: e.to_string(), reopen: Some(reopen) })
+                }
+                Err(_) => Some(SendOutcome::Problem { message: UNCONFIRMED.into(), reopen: None }),
+            };
+            me.undo
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|u| matches!(u, Undoable::Send(p) if p.client_send_id == client_send_id));
-            if still {
-                me.delete_local_draft(&client_draft_id);
-                me.emit(Event::SendDone { client_send_id, reopen: None, error: None });
-                if send_at.is_some() {
-                    me.list_scheduled();
-                }
+                .retain(|u| !matches!(u, Undoable::Send(p) if p.client_send_id == client_send_id));
+            if let Some(outcome) = result {
+                me.emit(Event::SendDone { client_send_id, outcome });
             }
         });
         Ok(pending)
@@ -1470,6 +1553,19 @@ mod tests {
     use crate::secrets::MemoryStore;
     use crate::vm::mail::{ActionKind, plan};
     use akatsuki_core::store::ListQuery;
+
+    #[test]
+    fn outbox_retries_transient_errors_and_observes_the_server_delay() {
+        let limited = ConvexApiError::from_app_error(
+            "mail:apply",
+            "Try again".into(),
+            json!({"code": "rate_limited", "retryAfterMs": 23000}),
+        );
+        assert_eq!(outbox_retry_delay(&limited), Some(Duration::from_secs(23)));
+        assert_eq!(outbox_retry_delay(&ConvexApiError::Transport("offline".into())), Some(Duration::from_secs(15)));
+        let missing = ConvexApiError::from_app_error("mail:undo", "Gone".into(), json!({"code": "not_found"}));
+        assert_eq!(outbox_retry_delay(&missing), None);
+    }
 
     #[test]
     fn synced_ai_settings_that_fail_validation_turn_ai_off() {
@@ -1729,7 +1825,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let code = code.expect("the OTP shows up in the console transport log");
-        assert_eq!(auth.verify_otp(&email, "000000").await.unwrap_err(), AuthError::InvalidCode);
+        let incorrect = if code == "000000" { "000001" } else { "000000" };
+        assert_eq!(auth.verify_otp(&email, incorrect).await.unwrap_err(), AuthError::InvalidCode);
         let session = auth.verify_otp(&email, &code).await.unwrap();
         let jwt = auth.mint_jwt(&session).await.unwrap();
         assert_eq!(jwt.email.as_deref(), Some(email.as_str()));
@@ -1799,6 +1896,23 @@ mod tests {
         auth.sign_out(&session).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn delivery_requires_a_terminal_status_even_after_the_undo_window() {
+        use akatsuki_convex_api::MockTransport;
+        for outcome in
+            [None, Some(SendState::Sent), Some(SendState::Failed), Some(SendState::Unknown), Some(SendState::Cancelled)]
+        {
+            let api = Convex::new(MockTransport::default());
+            for update in [Value::Null, json!("due"), json!("sending")] {
+                api.transport().respond("sends:status", Ok(update));
+            }
+            if let Some(terminal) = &outcome {
+                api.transport().respond("sends:status", Ok(json!(terminal)));
+            }
+            assert_eq!(send_outcome(&api, "s").await, outcome);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn sends_wait_for_the_undo_window_and_can_be_undone() {
         let (b, mut rx) = demo_backend();
@@ -1811,9 +1925,8 @@ mod tests {
         assert!(p.seconds_left(now_ms()) >= 4);
         assert!(b.undo_last());
         let e = next_matching(&mut rx, |e| matches!(e, Event::SendDone { .. })).await;
-        let Event::SendDone { reopen, error, .. } = e else { unreachable!() };
-        assert_eq!(error, None);
-        assert_eq!(reopen.unwrap().subject, "Hello", "undo reopens the local copy");
+        let Event::SendDone { outcome: SendOutcome::Undone(draft), .. } = e else { panic!("expected confirmed undo") };
+        assert_eq!(draft.subject, "Hello", "undo reopens the local copy");
         assert!(
             b.send(Draft::new("d2".into(), crate::demo::GMAIL, crate::demo::ME), 0, None).is_err(),
             "no recipients"

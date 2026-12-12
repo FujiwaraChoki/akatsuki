@@ -17,9 +17,8 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{avatar, crumb, keys};
+use super::widgets::{Kind, action, avatar, pill};
 use super::workspace::Workspace;
-use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::compose::{ComposeKind, Draft};
 use crate::vm::home::{
@@ -43,7 +42,8 @@ impl Workspace {
         let mut mine: Vec<String> = store.accounts().unwrap_or_default().into_iter().map(|a| a.email).collect();
         mine.extend(self.identities.iter().cloned());
         let ctx = home::context(day, mine);
-        let view = home::load(store, ctx, &self.splits, self.vm.account.as_deref()).unwrap_or_default();
+        let reading = if self.vm.folder == Folder::Home { self.vm.open.as_deref() } else { None };
+        let view = home::load(store, ctx, &self.splits, self.vm.account.as_deref(), reading).unwrap_or_default();
         self.home.set_view(view, day);
         self.vm.home_ids = self.home.ids();
     }
@@ -119,7 +119,7 @@ impl Workspace {
     pub(crate) fn home_select(&mut self, thread_id: &str, cx: &mut Context<'_, Self>) {
         if let Some(ix) = self.vm.ids.iter().position(|i| i == thread_id) {
             self.vm.cursor = ix;
-            self.vm.selected.clear();
+            self.vm.clear_selection();
             self.scroll_home_to_cursor();
         }
         cx.notify();
@@ -171,7 +171,6 @@ impl Workspace {
     /// The Home page.
     pub(crate) fn render_home(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let now = now_ms();
         let zoned = Timestamp::now().to_zoned(self.tz.clone());
         let name = self.me.as_ref().and_then(|m| m.name.clone().or_else(|| m.profile.name.clone())).unwrap_or_default();
@@ -182,7 +181,11 @@ impl Workspace {
             format!("{}, {first}", greeting(zoned.hour()))
         };
         let column = |el: AnyElement| {
-            div().w_full().flex().justify_center().child(div().w_full().max_w(px(COLUMN_W)).px(px(32.)).child(el))
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(div().w_full().min_w(px(0.)).max_w(px(COLUMN_W)).px(px(32.)).child(el))
         };
         let mut children: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<usize> = Vec::new();
@@ -239,14 +242,6 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.secondary)
                         .child(section_title(section))
-                        .child(
-                            div()
-                                .font_family(fonts::MONO)
-                                .text_size(px(styles::CAPTION.size))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(t.muted)
-                                .child(items.len().to_string()),
-                        )
                         .child(div().flex_1().h(px(1.)).bg(t.line))
                         .into_any_element(),
                 )
@@ -273,52 +268,13 @@ impl Workspace {
                 ix += 1;
             }
         }
-        if self.home.view.items.is_empty() {
-            children.push(
-                column(
-                    div()
-                        .mt(px(48.))
-                        .text_size(px(styles::BODY.size))
-                        .text_color(t.tertiary)
-                        .child("Nothing here needs you. New mail that does will show up here.")
-                        .into_any_element(),
-                )
-                .into_any_element(),
-            );
-        }
         if let Some(h) = self.render_handled(now, cx) {
             children.push(column(h).into_any_element());
         }
-        children.push(column(self.render_rest(cx)).into_any_element());
-        // The quiet key line.
-        let hint = |ids: &[&str], text: &str| {
-            let mut row = div().flex().items_center().gap(px(5.));
-            for id in ids {
-                row = row.child(keys(&t, &caps(id, km)));
-            }
-            row.child(text.to_owned())
-        };
-        children.push(
-            column(
-                div()
-                    .mt(px(18.))
-                    .pb(px(120.))
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(16.))
-                    .gap_y(px(6.))
-                    .text_size(px(styles::META.size))
-                    .text_color(t.muted)
-                    .child(hint(&[sc::NAV_NEXT, sc::NAV_PREV], "move"))
-                    .child(hint(&[sc::THREAD_REPLY], "write"))
-                    .child(hint(&[sc::THREAD_ARCHIVE], "done"))
-                    .child(hint(&[sc::THREAD_SNOOZE], "tomorrow"))
-                    .child(hint(&[sc::UNDO], "undo"))
-                    .child(hint(&[sc::NAV_OPEN], "open the conversation"))
-                    .into_any_element(),
-            )
-            .into_any_element(),
-        );
+        if let Some(rest) = self.render_rest(cx) {
+            children.push(column(rest).into_any_element());
+        }
+        children.push(div().h(px(64.)).into_any_element());
         self.home_children = rows;
         div()
             .id("home")
@@ -381,8 +337,8 @@ impl Workspace {
         };
         let egress = self.home.brief.as_ref().and_then(|b| b.egress.clone());
         let prov = match egress {
-            Some(e) => format!("Written by AI from the headers and snippets of new mail · {e}"),
-            None => "Written by AI from the headers and snippets of new mail".to_owned(),
+            Some(e) => format!("AI brief from new mail headers and snippets · {e}"),
+            None => "AI brief from new mail headers and snippets".to_owned(),
         };
         div()
             .child(base.child(body))
@@ -404,7 +360,6 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let what = self.home.what(&item.thread_id).map(str::to_owned).unwrap_or_else(|| {
             let s = super::reading::one_line(&item.snippet);
             if s.is_empty() { "(no preview)".to_owned() } else { s }
@@ -437,9 +392,6 @@ impl Workspace {
                         .child(div().size(px(9.)).rounded_full().bg(t.fg)),
                 )
             });
-        let hint = |id: &str, text: &str| {
-            div().flex().items_center().gap(px(5.)).child(keys(&t, &caps(id, km))).child(text.to_owned())
-        };
         let meta = div()
             .flex()
             .items_center()
@@ -455,21 +407,9 @@ impl Workspace {
                     .font_weight(if item.unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                     .child(item.name()),
             )
-            .child(div().flex_none().child(item.why(now)))
-            .child(div().flex_1())
-            .when(is_sel && !replying, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .gap(px(12.))
-                        .text_size(px(styles::META.size))
-                        .text_color(t.muted)
-                        .child(hint(sc::THREAD_REPLY, "Write"))
-                        .child(hint(sc::THREAD_ARCHIVE, "Done"))
-                        .child(hint(sc::THREAD_SNOOZE, "Tomorrow")),
-                )
-            });
+            .child(div().flex_none().child(item.why(now)));
+        // Actions apply to this conversation alone. A selection has its own toolbar.
+        let actions = is_sel && !replying && self.vm.selected.is_empty() && self.compose.is_none();
         let body = div()
             .flex_1()
             .min_w(px(0.))
@@ -484,6 +424,24 @@ impl Workspace {
                     .child(what),
             )
             .child(div().mt(px(4.)).text_size(px(12.5)).text_color(t.tertiary).truncate().child(subject))
+            .when(actions, |d| {
+                let mut row = div().flex().flex_wrap().mt(px(6.)).ml(px(-8.)).gap(px(4.));
+                for (id, text) in [
+                    (sc::THREAD_REPLY, "Reply"),
+                    (sc::THREAD_ARCHIVE, "Archive"),
+                    (sc::THREAD_SNOOZE, "Snooze until tomorrow"),
+                ] {
+                    row = row.child(
+                        action(&t, id, text)
+                            .when(id == sc::THREAD_REPLY, |b| b.font_weight(FontWeight::MEDIUM).text_color(t.fg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.run(id, window, cx);
+                            })),
+                    );
+                }
+                d.child(row)
+            })
             .when(replying, |d| d.child(self.render_inline_reply(item, window, cx)));
         let id = item.thread_id.clone();
         let surface = t.surface;
@@ -515,10 +473,8 @@ impl Workspace {
     /// composer".
     fn render_inline_reply(&self, item: &HomeItem, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let Some(c) = self.compose.as_ref() else { return div().into_any_element() };
         let focused = c.body.focus_handle(cx).is_focused(window);
-        let ink_kbd = |k: String| super::widgets::kbd(&t, k).bg(t.fg).border_color(t.secondary).text_color(t.bg);
         div()
             .id("home-reply")
             .mt(px(12.))
@@ -567,24 +523,19 @@ impl Workspace {
                     .pt(px(8.))
                     .pb(px(10.))
                     .child(
-                        super::widgets::pill(&t, "home-send", "Send", super::widgets::Kind::Ink)
+                        pill(&t, "home-send", "Send", Kind::Ink)
                             .h(px(30.))
-                            .pr(px(6.))
-                            .child(
-                                div().flex().gap(px(3.)).children(caps(sc::COMPOSE_SEND, km).into_iter().map(ink_kbd)),
-                            )
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_SEND, window, cx))),
                     )
                     .child(
-                        super::widgets::pill(&t, "home-expand", "Open in composer", super::widgets::Kind::Secondary)
-                            .h(px(30.))
-                            .pr(px(6.))
-                            .child(keys(&t, &caps(sc::COMPOSE_EXPAND, km)))
+                        action(&t, "home-expand", "Open in composer")
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_EXPAND, window, cx))),
                     )
                     .child(div().flex_1())
-                    .child(crumb(&t, "Markdown"))
-                    .child(keys(&t, &caps(sc::COMPOSE_CLOSE, km))),
+                    .child(
+                        action(&t, "home-reply-close", "Close")
+                            .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_CLOSE, window, cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -592,9 +543,11 @@ impl Workspace {
     /// "Handled N": what was done here, with Undo while the last action can still be undone.
     fn render_handled(&self, now: i64, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
-        let last = self.home.handled.first()?;
-        let undoable = now - last.at <= crate::backend::UNDO_WINDOW_MS && last.verb != HandledVerb::Replied;
+        let mut handled = self.home.handled_for(self.vm.account.as_deref());
+        let last = handled.next()?;
+        let undoable = self.home.handled.first() == Some(last)
+            && now - last.at <= crate::backend::UNDO_WINDOW_MS
+            && last.verb != HandledVerb::Replied;
         let fg = t.fg;
         Some(
             div()
@@ -610,7 +563,7 @@ impl Workspace {
                         .font_family(fonts::MONO)
                         .text_size(px(styles::CAPTION.size))
                         .text_color(t.muted)
-                        .child(self.home.handled.len().to_string()),
+                        .child((1 + handled.count()).to_string()),
                 )
                 .child(div().min_w(px(0.)).truncate().text_color(t.muted).child(format!(
                     "{} {} · {}",
@@ -630,7 +583,6 @@ impl Workspace {
                             .text_color(t.secondary)
                             .hover(move |s| s.text_color(fg))
                             .child(div().underline().child("Undo"))
-                            .child(keys(&t, &caps(sc::UNDO, km)))
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::UNDO, window, cx))),
                     )
                 })
@@ -639,38 +591,39 @@ impl Workspace {
     }
 
     /// "Also today 4 updates · 2 newsletters": today's other unread mail by category (links to the inbox).
-    fn render_rest(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_rest(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let t = self.theme;
         let parts = rest_parts(&self.home.view.rest);
-        let secondary = t.fg;
-        div()
-            .mt(px(44.))
-            .pt(px(14.))
-            .border_t_1()
-            .border_color(t.line)
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(14.))
-            .gap_y(px(6.))
-            .text_size(px(13.))
-            .text_color(t.tertiary)
-            .map(|d| {
-                if parts.is_empty() {
-                    return d.child("Nothing else new today");
-                }
-                d.child("Also today").child(
+        if parts.is_empty() {
+            return None;
+        }
+        let fg = t.fg;
+        Some(
+            div()
+                .mt(px(44.))
+                .pt(px(14.))
+                .border_t_1()
+                .border_color(t.line)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(14.))
+                .gap_y(px(6.))
+                .text_size(px(13.))
+                .text_color(t.tertiary)
+                .child("Also today")
+                .child(
                     div()
                         .id("home-rest")
                         .cursor_pointer()
                         .text_color(t.secondary)
                         .underline()
-                        .hover(move |s| s.text_color(secondary))
+                        .hover(move |s| s.text_color(fg))
                         .child(parts.join(" · "))
                         .on_click(cx.listener(|this, _, window, cx| this.run(sc::GO_INBOX, window, cx))),
                 )
-            })
-            .into_any_element()
+                .into_any_element(),
+        )
     }
 
     /// Keeps the cursor row in view after a key moved it.

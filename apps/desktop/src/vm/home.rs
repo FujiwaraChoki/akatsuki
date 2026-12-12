@@ -147,12 +147,14 @@ pub fn context(day_start: i64, my_emails: impl IntoIterator<Item = String>) -> H
 
 /// Builds Home from the mirror: the newest [`HOME_SCAN`] inbox threads of `account` (or every account)
 /// through `build_home`. Visible state (this device's pending actions) counts, so an archived thread
-/// leaves at once.
+/// leaves at once. Keep the conversation being read eligible for unread-only sections until the reader
+/// closes. Otherwise marking it read on open would advance the reader and mark the next thread read too.
 pub fn load(
     store: &Store,
     mut ctx: HomeContext,
     splits: &[SplitView],
     account: Option<&str>,
+    reading: Option<&str>,
 ) -> Result<HomeView, StoreError> {
     let mut ids = store.list_ids(&ListQuery {
         label_key: Some("sys:inbox".into()),
@@ -182,7 +184,7 @@ pub fn load(
             label_keys: &s.label_keys,
             last_from: t.last_from.as_ref().map(|a| a.email.as_str()),
             last_message_at: t.last_message_at,
-            unread_count: if s.unread { t.unread_count.max(1) } else { 0 },
+            unread_count: if s.unread || reading == Some(s.id.as_str()) { t.unread_count.max(1) } else { 0 },
             is_bulk: t.is_bulk,
             triage: t.triage.as_ref().map(|x| (x.category, x.needs_reply)),
             snoozed_until: t.snoozed_until,
@@ -388,6 +390,11 @@ impl HomeVm {
         self.handled.retain(|h| h.item.thread_id != thread_id);
     }
 
+    /// Items handled in the current account, newest first. Switching accounts leaves the history intact.
+    pub fn handled_for<'a>(&'a self, account: Option<&'a str>) -> impl Iterator<Item = &'a Handled> {
+        self.handled.iter().filter(move |h| account.is_none_or(|a| h.item.account_id == a))
+    }
+
     /// Sections in screen order with their items; empty sections are left out.
     pub fn sections(&self) -> Vec<(HomeSection, Vec<&HomeItem>)> {
         let mut out: Vec<(HomeSection, Vec<&HomeItem>)> = Vec::new();
@@ -440,11 +447,40 @@ mod tests {
     fn home(store: &Store, now: i64) -> HomeView {
         let tz = TimeZone::UTC;
         let ctx = context(day_start(now, &tz), [demo::ME.to_owned(), "ME@outlook-demo.example".to_owned()]);
-        load(store, ctx, &demo::splits(), None).unwrap()
+        load(store, ctx, &demo::splits(), None, None).unwrap()
     }
 
     fn ids(v: &HomeView) -> Vec<&str> {
         v.items.iter().map(|i| i.thread_id.as_str()).collect()
+    }
+
+    #[test]
+    fn marking_an_open_conversation_read_does_not_advance_through_home() {
+        use crate::vm::mail::{ActionKind, Folder, MailVm, plan};
+        use akatsuki_shortcuts::ids as sc;
+
+        let mut store = seeded();
+        let now = now_ms();
+        let ctx = context(day_start(now, &TimeZone::UTC), [demo::ME.to_owned()]);
+        let mut vm = MailVm::home();
+        vm.home_ids = ids(&home(&store, now)).into_iter().map(str::to_owned).collect();
+        vm.refresh(&store).unwrap();
+        vm.cursor = vm.ids.iter().position(|id| id == "t-review").unwrap();
+        vm.handle(sc::NAV_OPEN, &store).unwrap();
+        for p in plan(ActionKind::MarkRead, &vm.targets(), &Folder::Home, &store).unwrap() {
+            store.add_overlay("read", &p.thread_ids, &p.action).unwrap();
+        }
+        let view = load(&store, ctx.clone(), &demo::splits(), None, vm.open.as_deref()).unwrap();
+        vm.home_ids = ids(&view).into_iter().map(str::to_owned).collect();
+        vm.refresh(&store).unwrap();
+        assert_eq!(vm.open.as_deref(), Some("t-review"));
+        assert!(!view.items.iter().find(|i| i.thread_id == "t-review").unwrap().unread);
+        assert!(!ids(&home(&store, now)).contains(&"t-review"), "leaves Home once closed");
+        for p in plan(ActionKind::Archive, &vm.targets(), &Folder::Home, &store).unwrap() {
+            store.add_overlay("archive", &p.thread_ids, &p.action).unwrap();
+        }
+        let view = load(&store, ctx, &demo::splits(), None, vm.open.as_deref()).unwrap();
+        assert!(!ids(&view).contains(&"t-review"), "archive still removes the open item");
     }
 
     #[test]
@@ -559,6 +595,9 @@ mod tests {
         vm.handle(std::slice::from_ref(&first), HandledVerb::Done, now);
         assert_eq!(vm.view.items.len(), before - 1);
         assert_eq!(vm.handled[0].verb, HandledVerb::Done);
+        assert_eq!(vm.handled_for(None).count(), 1);
+        assert_eq!(vm.handled_for(Some(&vm.handled[0].item.account_id)).count(), 1);
+        assert_eq!(vm.handled_for(Some("other-mailbox")).count(), 0);
         let plans = crate::vm::mail::plan(
             crate::vm::mail::ActionKind::Archive,
             std::slice::from_ref(&first),

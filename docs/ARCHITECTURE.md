@@ -53,9 +53,9 @@ Pin these exact versions. Do not use `^` or `~` for these packages. Other depend
 | `stripe` | `23.0.0` | |
 | `jose` | `6.2.12` | |
 | Rust `convex` | `0.10.4` | `ConvexClient::set_auth` |
-| Rust `async-imap` / `mail-parser` / `ammonia` | `0.12.0` / `0.11.9` / `4.2.4` | |
-| Rust `jsonwebtoken` / `chacha20poly1305` | `11.1.0` / `0.11.0` | |
-| Rust `axum` / `keyring` / `rusqlite` | `0.8.9` / `4.2.0` / `0.40.2` (feature `bundled`, FTS5 on) | |
+| Rust `async-imap` / `mail-parser` / `ammonia` | `0.12.0` / `0.11.9` / `4.2.6` | |
+| Rust `jsonwebtoken` / `chacha20poly1305` | `12.0.0` / `0.11.0` | |
+| Rust `axum` / `keyring` / `rusqlite` | `0.8.9` / `4.2.0` / `0.41.1` (feature `bundled`, FTS5 on) | |
 | Rust `gpui` | `0.2.2` | from crates.io, see `ref/Siberia` |
 
 These facts were verified by reading the installed package sources, and the design depends on them:
@@ -293,7 +293,7 @@ export const vAiProviderKind = v.union(
 export const vAiFeature = v.union(
   v.literal("summarize"), v.literal("instant_reply"), v.literal("compose"), v.literal("rewrite"),
   v.literal("extract_actions"), v.literal("triage"), v.literal("nl_search"), v.literal("voice_profile"),
-  v.literal("brief"), v.literal("dictation"),
+  v.literal("brief"), v.literal("thread_brief"), v.literal("write"), v.literal("learn"), v.literal("dictation"),
 );
 export type ThreadAction = Infer<typeof vThreadAction>;
 export type OpPayload = Infer<typeof vOpPayload>;
@@ -798,6 +798,8 @@ export default defineSchema({
     reevaluateFnId: v.optional(v.id("_scheduled_functions")),
     purgeFnId: v.optional(v.id("_scheduled_functions")),
     snapshotFetchedAt: v.optional(v.number()),
+    changeLease: v.optional(v.object({ token: v.string(), expiresAt: v.number() })),
+    cancellationConfirmedAt: v.optional(v.number()),
     updatedAt: v.number(),
   }).index("by_user", ["userId"]).index("by_customer", ["stripeCustomerId"]),
 
@@ -866,7 +868,7 @@ Callers below: W = web, D = desktop, M = mobile, K = sync worker, A = apps/api. 
 | `me.bootstrap` | mutation | user | `{ timezone: string }` | `null`. Idempotent: ensures the `profiles`, `billing` (status `none`), `aiSettings` and default `splits` rows exist (normally created by the Better Auth `user.onCreate` trigger, see 6.1) |
 | `me.updateProfile` | mutation | user | `{ name?, timezone?, onboarding? }` | `null` |
 | `me.updatePrefs` | mutation | user | `{ patch: Partial<Prefs> }` (validator: every field of `vPrefs` optional) | `null` |
-| `me.deleteAccount` | mutation | user | `{ confirm: "DELETE" }` | `null`. Marks every account `removing`, schedules `internal.accounts.purgeUser` and deletes the Better Auth user, its sessions and linked logins (D-393). Clients call apps/api `POST /v1/billing/cancel {immediately:true}` **before** it (the purge removes the billing row). Better Auth's own `deleteUser` is enabled too and purges through the `user.onDelete` trigger. A used trial survives as a `trialLedger` hash (D-393). |
+| `me.deleteAccount` | mutation | user | `{ confirm: "DELETE" }` | `null`. For linked customers, requires recent cancellation confirmation from apps/api via `POST /v1/billing/cancel {immediately:true}`. Deletes the billing link and Better Auth login atomically, marks accounts `removing` and schedules `internal.accounts.purgeUser`. The separate Better Auth deletion endpoint is disabled. A used trial survives as a `trialLedger` hash (D-393). |
 | `devices.register` | mutation | user | `{ deviceId, kind, name, appVersion, expoPushToken? }` | `null` (upsert, refreshes `lastSeenAt`) |
 | `devices.list` | query | user | `{}` | `DeviceView[]` |
 | `devices.remove` | mutation | user | `{ deviceId }` | `null`. The session itself is revoked through Better Auth `revokeSession`. |
@@ -898,6 +900,7 @@ Callers below: W = web, D = desktop, M = mobile, K = sync worker, A = apps/api. 
 | `drafts.get` | query | entitled | `{ clientDraftId }` | `DraftMeta \| null` |
 | `drafts.discard` | mutation | entitled | `{ clientOpId, clientDraftId }` | `{ opId }` (enqueues `delete_draft`, state `discarded`) |
 | `sends.list` | query | entitled | `{ states?: ("scheduled"\|"due"\|"sending"\|"failed"\|"unknown")[] }` | `ScheduledSendView[]` |
+| `sends.status` | query | entitled | `{ clientSendId: string }` | The caller's send state including `sent` and `cancelled`, or `null` |
 | `sends.cancel` | mutation | entitled | `{ clientSendId }` | `{ result: "cancelled" \| "too_late" }`. Writes a tombstone if no row exists yet (10.3) |
 | `sends.reschedule` | mutation | entitled | `{ clientSendId, sendAt }` | `null` (only while `scheduled`) |
 | `sends.resolveUnknown` | mutation | entitled | `{ clientSendId, resolution: "was_sent" \| "discard" }` | `null` |
@@ -957,6 +960,8 @@ Callers below: W = web, D = desktop, M = mobile, K = sync worker, A = apps/api. 
 | `ee.service.aiRecordUsage` | mutation | `{ userId, feature, model, inputTokens, outputTokens, audioSeconds, costMicros }` | `{ remainingMicros }` |
 | `ee.service.billingIdentity` | query | `{ userId }` | `{ email, stripeCustomerId?, trialUsedAt?, entitlement }` |
 | `ee.service.linkStripeCustomer` | mutation | `{ userId, stripeCustomerId }` | `null` |
+| `ee.service.beginBillingChange` | mutation | `{ userId, token }` | `boolean`. Serializes checkout and cancellation for this customer and invalidates any previous cancellation confirmation. |
+| `ee.service.endBillingChange` | mutation | `{ userId, token, canceledCustomerId?, trialUsed? }` | `null`. Releases the lease and records any trial observed during cancellation. Only a confirmed immediate cancellation permits deletion for the next five minutes. |
 | `ee.service.recordStripeEvent` | mutation | `{ eventId, type }` | `{ duplicate: boolean }` |
 | `ee.service.applyStripeSubscription` | mutation | `{ stripeCustomerId, userId?, snapshot: StripeSubSnapshot \| null, fetchedAt }` | `null` (13.2) |
 | `ee.service.trialWillEnd` | mutation | `{ stripeCustomerId }` | `null` (schedules the SES reminder) |
@@ -1510,7 +1515,7 @@ Graph uses upload sessions for attachments over 3 MB.
 | `GET /v1/ai/quota` | user | — | `{ period: "YYYY-MM", usedMicros, limitMicros, resetsAt }` |
 | `POST /v1/billing/checkout` | user | `{}` | `{ url }` (Stripe Checkout, 13.1); `409 already_subscribed` |
 | `POST /v1/billing/portal` | user | `{}` | `{ url }` |
-| `POST /v1/billing/cancel` | user | `{ immediately: boolean }` | `204`. `immediately:true` is only used during account deletion |
+| `POST /v1/billing/cancel` | user | `{ immediately: boolean }` | `204`. Immediate cancellation for account deletion expires open subscription checkout sessions, cancels all remaining subscriptions, verifies their final status and records confirmation in Convex before returning. |
 | `POST /hooks/stripe` | Stripe signature | raw body | `200` (13.2) |
 | `POST /internal/v1/triage` | worker service | `{ userId, items: TriageInput[] (≤ 25) }` | `{ results: { threadId, category, needsReply, model, promptVersion }[] }`. The precheck and budget apply to `userId` |
 
@@ -1929,6 +1934,7 @@ pub enum ActorCmd {
    - If a `cancelled` tombstone already exists for `clientSendId`, it returns `cancelled`.
    - If `undoSeconds === 0` and there is no `sendAt`, the mutation inserts the `send` op directly (state `due`).
 4. When `sends.fire` runs, the op executes as described in 5.6: `find_sent` first, then `markSendStarted`, then `send_draft`. On success the send is `sent`, `sentProviderMessageId` is stored, and the draft is `sent`. A draft deleted elsewhere makes the send `failed` (`draft_deleted`).
+5. Immediate sends subscribe to `sends.status({ clientSendId })`. The client shows "Sent" and removes its local draft only on `sent`. The undo deadline, a 202 response, a dropped connection and absence from `sends.list` provide no confirmation. Keep the draft when delivery is uncertain and tell the user to check Sent before sending again. A later send can be shown as scheduled once the server accepts it.
 
 ### 10.3 Undo
 
@@ -2025,7 +2031,7 @@ The parser resolves dates with an explicit `{ nowAt, timezone }`, because Convex
 | `learn` | default | `{ userName, today, memory: string \| null, evidence }` (≤ 12 of the user's own sent messages with their recipients) | `{ about, voice, people: { email, note }[], facts: string[] }`: the whole updated memory | object | device, and Convex `vaultMemory` as ciphertext (§12.8) |
 | `dictation` | transcription | audio | `{ text }` | — | none |
 
-Web and mobile use `thread_brief`, `write`, `rewrite`, `learn`, `triage`, `nl_search` and `dictation` (D-143). `summarize`, `instant_reply`, `extract_actions`, `compose` and `voice_profile` remain in the pack for the desktop app until it moves to §12.8 and §12.9.
+Web and mobile use `brief` for Home (D-140) and `thread_brief`, `write`, `rewrite`, `learn`, `triage`, `nl_search` and `dictation` (D-143). `summarize`, `instant_reply`, `extract_actions`, `compose` and `voice_profile` remain in the pack for the desktop app until it moves to §12.8 and §12.9.
 
 The prompt pack has no heavy-tier feature in v1. A feature moves to `heavy` only with an eval that shows a gain, and the move is a one-line change in `routing.json`.
 
@@ -2050,7 +2056,7 @@ A device without the key shows "Key not set on this device", and `keyOnDevices` 
 |---|---|
 | `device` | `ollama` without a `baseUrl` (its default is `127.0.0.1`), or `ollama` / `openai_compatible` with a loopback `baseUrl` (`localhost`, 127.0.0.0/8, `::1`). UI text: "Stays on this device" |
 | `network` | `ollama` / `openai_compatible` with an RFC 1918 or `.local` `baseUrl`. UI text: "Stays on your local network (<host>)" |
-| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "the conversation you open and what Akatsuki remembers about you" (brief), "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you" (write), "samples of your sent mail and what Akatsuki remembers about you" (learn), "the headers and snippets of the mail on Home" (brief), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
+| `provider` | Any BYO cloud provider, and `ollama` / `openai_compatible` on any other host. UI text: "Leaves this device: <what the feature sends>, sent to <host>"; what it sends is "the thread you run this on" (summarize, instant_reply, extract_actions), "your instruction, your draft and the thread you reply to" (compose), "the text you rewrite" (rewrite), "the headers and snippets of new mail" (triage), "your search and your label and split names" (nl_search), "samples of your sent mail" (voice_profile), "the conversation you open and what Akatsuki remembers about you" (thread_brief), "your instruction, your draft, the thread you reply to and what Akatsuki remembers about you" (write), "samples of your sent mail and what Akatsuki remembers about you" (learn), "the headers and snippets of the mail on Home" (brief), "your recording" (dictation), or "the mail you run AI on" (the settings row of the default route) |
 | `akatsuki` | The managed provider, every feature except dictation. UI text: "Sent to Akatsuki for processing, not stored" |
 | `akatsuki_openai` | Managed dictation (12.7 rule 4, D-128). UI text: "Sent to OpenAI through Akatsuki; may be kept up to 30 days for abuse monitoring" |
 
@@ -2068,6 +2074,7 @@ A device without the key shows "Key not set on this device", and `keyOnDevices` 
   "features": {
     "summarize": "default", "instant_reply": "default", "compose": "default", "rewrite": "default",
     "extract_actions": "default", "voice_profile": "default", "brief": "default",
+    "thread_brief": "fast", "write": "default", "learn": "default",
     "triage": "fast", "nl_search": "fast", "dictation": "transcription"
   },
   "tiers": {
@@ -2235,8 +2242,8 @@ UI contract (web and mobile): the `tldr` streams in under the subject, then what
 
 ### 13.1 Checkout (`POST /v1/billing/checkout`, apps/api)
 
-1. `ee.service.billingIdentity({userId})`.
-2. Create the Stripe customer if missing, with `metadata.userId` and the email from the JWT, then call `ee.service.linkStripeCustomer`.
+1. Acquire the user's billing lease with `ee.service.beginBillingChange` and call `ee.service.billingIdentity({userId})`. Both checkout and cancellation release the lease in `ee.service.endBillingChange` even if Stripe fails.
+2. Create the Stripe customer if missing, with `metadata.userId` and the email from the JWT, then call `ee.service.linkStripeCustomer`. For a linked customer, expire previous open subscription checkout sessions and check Stripe for a current subscription before issuing a new link. Reconcile any existing subscription with Convex.
 3. Resolve the price with `prices.list({ lookup_keys: [STRIPE_PRICE_LOOKUP_KEY /* "akatsuki_pro_monthly" */] })`, cached for 10 minutes.
 4. Create the session:
 
@@ -2246,7 +2253,7 @@ stripe.checkout.sessions.create({
   metadata: visitorId ? { tilly_visitor_id: visitorId } : undefined, // body `{ visitorId? }`, D-139
   line_items: [{ price, quantity: 1 }],
   payment_method_collection: "always",                      // card up front
-  subscription_data: trialUsedAt ? { metadata: { userId } } : {
+  subscription_data: trialUsedAt !== undefined ? { metadata: { userId } } : {
     trial_period_days: 14, metadata: { userId },
     trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
   },
@@ -2259,17 +2266,18 @@ Rules:
 
 - There is one trial per user, ever, and no free hosted tier.
 - New users start with `profiles.onboarding = "checkout"`.
+- Web users can reach `/billing` during onboarding, including from the reminder email after signing in. The trial ledger informs both checkout and the displayed price after re-registration.
 - `worker.createAccount` and `/v1/connect/*` refuse users without `hostedSync`.
 - Mobile does not sell. On iOS it shows no purchase link (App Store guideline 3.1.3(b)). The landing site and the web app sell.
 
 ### 13.2 Webhook (`POST /hooks/stripe`, apps/api)
 
 1. Verify with `stripe.webhooks.constructEvent(rawBody, sig, STRIPE_WEBHOOK_SECRET)`.
-2. `ee.service.recordStripeEvent({eventId, type})`. A duplicate returns 200 at once.
-3. For `checkout.session.completed`, `customer.subscription.{created,updated,deleted,paused,resumed}`, `invoice.paid` and `invoice.payment_failed`, **re-fetch** the customer's current subscription (`subscriptions.list({customer, status:"all", limit:1})`) and call `ee.service.applyStripeSubscription({stripeCustomerId, userId?, snapshot, fetchedAt})`.
+2. Deduplicate within the process and wait for any concurrent delivery of the same event. Record successful snapshot processing with `ee.service.recordStripeEvent({eventId, type})` after applying it so a failed update can be retried. Deduplicate reminder emails in Convex before scheduling them.
+3. For `checkout.session.completed`, `customer.subscription.{created,updated,deleted,paused,resumed}`, `invoice.paid` and `invoice.payment_failed`, **re-fetch** the customer's current subscription (paginate `subscriptions.list({customer, status:"all", limit:100})` until the first nonterminal plan, falling back to the most recent ended plan) and call `ee.service.applyStripeSubscription({stripeCustomerId, userId?, snapshot, fetchedAt})`.
    - The full snapshot replaces the stored state, so event order does not matter.
    - A snapshot older than `snapshotFetchedAt` is ignored.
-   - The first transition into `trialing` or `active` sets `trialUsedAt` if it is unset.
+   - The first transition into `trialing` or `active`, or a subscription carrying a trial end time, sets `trialUsedAt` if it is unset. Late terminal snapshots after account deletion are acknowledged without recreating the billing row.
 4. `customer.subscription.trial_will_end` calls `ee.service.trialWillEnd`, and Convex sends the SES reminder.
 
 `StripeSubSnapshot = { id, status, priceId, trialEnd?: number, currentPeriodEnd?: number, cancelAtPeriodEnd: boolean }`, with times converted to ms.
@@ -2468,6 +2476,7 @@ registry is tested against (D-252). Codes marked "—" never travel over HTTP on
 
 ### 16.2 Web and mobile
 
+- On compact portrait layouts the dock groups Home, Inbox and Search. Compose has its own button. Larger layouts use system tabs and a split reader (D-495).
 - `usePaginatedQuery(api.mail.listThreads, { view }, { initialNumItems: 50 })` (mobile: 30) and `useQuery(api.mail.unreadCounts, …)`.
 - Mobile persists the first page of each open view plus counts in expo-sqlite, so a cold start is instant. On Wi-Fi it prefetches the top 100 inbox bodies through `POST /v1/prefetch`.
 - The AI output cache is keyed by `(feature, inputHash, promptVersion, model)`.
@@ -2558,8 +2567,8 @@ Assumptions:
 | Worker | `CONVEX_URL`, `CONVEX_SITE_URL`, `WORKER_ISSUER`, `WORKER_SERVICE_PRIVATE_KEY`, `WORKER_SERVICE_KID`, `TOKEN_ENC_KEYS`, `STATE_KEY`, `SPOOL_KEY`, `LINK_SIGNING_KEY`, `IMG_PROXY_KEY`, `READ_RECEIPT_KEY`, `GOOGLE_MAIL_CLIENT_ID/SECRET`, `MICROSOFT_MAIL_CLIENT_ID/SECRET`, `GMAIL_PUBSUB_TOPIC`, `GMAIL_PUSH_AUDIENCE`, `GMAIL_PUSH_SERVICE_ACCOUNT`, `SYNC_PUSH`, `SHARD_COUNT`, `CORS_ORIGINS`, `PUBLIC_BASE_URL`, `API_INTERNAL_URL`, `BIND_ADDR`; optional: `SPOOL_DIR` (D-371), `MAIL_CA_FILE` (D-381), `MAIL_ALLOW_PRIVATE_HOSTS` (D-398) |
 | apps/api | `CONVEX_URL`, `CONVEX_SITE_URL`, `API_ISSUER`, `API_SERVICE_PRIVATE_KEY`, `API_SERVICE_KID`, `WORKER_ISSUER`, `WORKER_SERVICE_JWKS`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_LOOKUP_KEY`, `SITE_URL`, `CORS_ORIGINS`, `AKATSUKI_BILLING`, `BIND_ADDR` |
 | Clients (public, bundled at build time) | `VITE_CONVEX_URL`, `VITE_CONVEX_SITE_URL`, `VITE_SYNC_URL`, `VITE_API_URL`, `VITE_LOGIN_PROVIDERS` (D-261), `EXPO_PUBLIC_CONVEX_URL`, `EXPO_PUBLIC_CONVEX_SITE_URL`, `EXPO_PUBLIC_SYNC_URL`, `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_LOGIN_PROVIDERS` (D-332), `NEXT_PUBLIC_APP_URL` (landing: the app host it names); development and tests: `VITE_AKATSUKI_BACKEND` (`mock` selects the in-memory backend in a mock-mode build, D-404) |
-| Mobile builds (`apps/mobile/app.config.ts`, Expo CLI / EAS; public) | `EAS_PROJECT_ID`, `EXPO_OWNER` (D-338) |
-| Desktop (apps/desktop; read at start-up, D-314) | `AKATSUKI_CONVEX_URL`, `AKATSUKI_CONVEX_SITE_URL`, `AKATSUKI_SYNC_URL`, `AKATSUKI_API_URL`, `AKATSUKI_DATA_DIR`; development and tests: `AKATSUKI_DEMO`, `AKATSUKI_EXIT_AFTER_MS`, `AKATSUKI_SCRIPT`, `AKATSUKI_PROMPTS_DIR`, `AKATSUKI_REPO_ROOT` (`crates/ai`: the checkout whose `packages/prompts` a development build reads), `AKATSUKI_LIVE_SITE`, `AKATSUKI_LIVE_CONVEX`, `AKATSUKI_LIVE_OTP_LOG` |
+| Mobile builds (`apps/mobile/app.config.ts`, Expo CLI / EAS; public) | `EAS_PROJECT_ID`, `EXPO_OWNER`, `GOOGLE_SERVICES_JSON` (path to the Firebase Android client config, D-338) |
+| Desktop (apps/desktop, D-314 and D-491) | Packaging sets `AKATSUKI_DESKTOP_ENDPOINTS` at build time. At startup the app reads `AKATSUKI_CONVEX_URL`, `AKATSUKI_CONVEX_SITE_URL`, `AKATSUKI_SYNC_URL`, `AKATSUKI_API_URL`, `AKATSUKI_DATA_DIR`. Development and tests use `AKATSUKI_DEMO`, `AKATSUKI_EXIT_AFTER_MS`, `AKATSUKI_SCRIPT`, `AKATSUKI_PROMPTS_DIR`, `AKATSUKI_REPO_ROOT` (`crates/ai` uses the checkout's `packages/prompts`), `AKATSUKI_LIVE_SITE`, `AKATSUKI_LIVE_CONVEX`, `AKATSUKI_LIVE_OTP_LOG` |
 | Convex CLI | `CONVEX_DEPLOYMENT` (Convex Cloud), `CONVEX_SELF_HOSTED_URL`, `CONVEX_SELF_HOSTED_ADMIN_KEY` (local harness only, written by `make convex-up`) |
 | CI only | `CONVEX_DEPLOY_KEY` |
 | Ops only (owner tooling; never set on Convex, the worker, apps/api or a client) | `CLOUDFLARE_API_TOKEN` (DNS for `akatsuki.vc`), `STRIPE_PUBLISHABLE_KEY` (kept next to the secret key; no component reads it, because Checkout sessions are created server-side, §13.1) |

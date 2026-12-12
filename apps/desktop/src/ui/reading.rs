@@ -1,6 +1,6 @@
-//! The reader (§3.1.5): crumb, the serif subject, the from line, the AI block with its provenance
-//! line, messages without cards (collapsed 40 px rows, hairlines between) under the sender's
-//! avatar, one-line notices and the reply box. Remote images stay blocked; "Open original" shows the sanitized message in the browser.
+//! The reader (§3.1.5): subject, AI block with provenance, messages with sender avatars,
+//! verification codes and reply actions. Remote images stay blocked. “Open original” shows
+//! the sanitized message in the browser.
 
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
@@ -8,9 +8,8 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_shortcuts::ids as sc;
 
 use super::body;
-use super::widgets::{Kind, avatar, chip, crumb, icon, keys, label, pill, triage_label};
+use super::widgets::{Kind, action, avatar, chip, crumb, icon, label, pill, triage_label};
 use super::workspace::Workspace;
-use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::mail::Folder;
 use crate::vm::time;
@@ -108,13 +107,11 @@ impl Workspace {
                         .when_some(a.due.clone(), |d, due| {
                             d.child(div().font_family(fonts::MONO).text_size(px(12.)).text_color(t.muted).child(due))
                         })
-                        .child(
-                            pill(&t, ("ai-remind", i), "Remind me", super::widgets::Kind::Secondary)
-                                .h(px(26.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remind_action(&thread, &title_text, due.as_deref(), cx)
-                                })),
-                        ),
+                        .child(pill(&t, ("ai-remind", i), "Remind me", Kind::Secondary).h(px(26.)).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.remind_action(&thread, &title_text, due.as_deref(), cx)
+                            }),
+                        )),
                 );
             }
             if let Some(replies) = o.get("replies").and_then(|v| v.as_array()) {
@@ -123,7 +120,7 @@ impl Workspace {
                     let label_text = r.get("label").and_then(|v| v.as_str()).unwrap_or("Reply").to_owned();
                     let body_text = r.get("body").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                     row = row.child(
-                        pill(&t, ("ai-reply", i), label_text, super::widgets::Kind::Secondary)
+                        pill(&t, ("ai-reply", i), label_text, Kind::Secondary)
                             .max_w(px(280.))
                             .text_color(t.secondary)
                             .font_weight(FontWeight::NORMAL)
@@ -213,44 +210,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The reader pane with nothing open (three-pane layout).
-    pub(crate) fn render_no_thread(&mut self, _cx: &mut Context<'_, Self>) -> AnyElement {
-        let t = self.theme;
-        let km = self.settings.keymap.keymap();
-        let hint = |ids: &[&str], what: &str| {
-            let mut d = div().flex().items_center().gap(px(5.));
-            for id in ids {
-                d = d.child(keys(&t, &caps(id, km)));
-            }
-            d.child(what.to_owned())
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .bg(t.bg)
-            .child(div().font_family(fonts::SERIF).text_size(px(24.)).child("Pick a conversation."))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(12.))
-                    .text_size(px(13.))
-                    .text_color(t.muted)
-                    .child(hint(&[sc::NAV_NEXT, sc::NAV_PREV], "to move"))
-                    .child(hint(&[sc::NAV_OPEN], "to open"))
-                    .child(hint(&[sc::PALETTE_OPEN], "for everything else")),
-            )
-            .into_any_element()
-    }
-
     pub(crate) fn render_reading(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let Some(open) = self.vm.open.clone() else { return div().into_any_element() };
         let thread = self.store().thread(&open).ok().flatten();
         let labels = self.store().labels(None).unwrap_or_default();
@@ -299,13 +260,7 @@ impl Workspace {
             avatar(&t, name, email, size)
         };
         let mut messages = div().flex().flex_col();
-        let mut from_line = String::new();
         if let Some(tv) = &self.thread {
-            if let Some(last) = tv.messages.last() {
-                let who =
-                    last.from.as_ref().map(|a| a.name.clone().unwrap_or_else(|| a.email.clone())).unwrap_or_default();
-                from_line = format!("{who} · to me · {}", time::list_time(last.date, now, &self.tz));
-            }
             for (i, m) in tv.messages.iter().enumerate() {
                 let mid = m.id.as_str().to_owned();
                 let expanded = tv.expanded.contains(&mid);
@@ -544,43 +499,17 @@ impl Workspace {
             }
         }
         let ai = self.render_ai_panel(cx);
-        let stroke = t.stroke;
-        let reply_hints: Vec<(Vec<String>, &str)> = vec![
-            (caps(sc::THREAD_REPLY_ALL, km), "all"),
-            (caps(sc::THREAD_FORWARD, km), "forward"),
-            (caps(sc::AI_INSTANT_REPLY, km), "suggest"),
-        ];
-        let reply_box = div()
-            .id("reply-box")
-            .group("reply-box")
-            .flex_none()
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .pl(px(14.))
-            .pr(px(8.))
-            .rounded(px(akatsuki_tokens::radius::LG))
-            .border_1()
-            .border_color(t.line)
-            .bg(t.bg)
-            .cursor_text()
-            .hover(move |s| s.border_color(stroke))
-            .child(div().flex_1().text_color(t.muted).child("Reply…"))
-            .children(reply_hints.into_iter().map(|(c, what)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(styles::META.size))
-                    .text_color(t.muted)
-                    .invisible()
-                    .group_hover("reply-box", |s| s.visible())
-                    .child(keys(&t, &c))
-                    .child(what)
-            }))
-            .child(keys(&t, &caps(sc::THREAD_REPLY, km)))
-            .on_click(cx.listener(|this, _, window, cx| this.run(sc::THREAD_REPLY, window, cx)));
+        let mut reply_box = div().flex().flex_wrap().items_center().gap(px(4.)).child(
+            pill(&t, "reply", "Reply", Kind::Secondary)
+                .h(px(30.))
+                .on_click(cx.listener(|this, _, window, cx| this.run(sc::THREAD_REPLY, window, cx))),
+        );
+        for (id, text) in
+            [(sc::THREAD_REPLY_ALL, "Reply all"), (sc::THREAD_FORWARD, "Forward"), (sc::AI_INSTANT_REPLY, "AI replies")]
+        {
+            reply_box = reply_box
+                .child(action(&t, id, text).on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx))));
+        }
         div()
             .id("reading")
             .size_full()
@@ -619,7 +548,10 @@ impl Workspace {
                                         this.run(sc::THREAD_OPEN_ORIGINAL, window, cx)
                                     })),
                             )
-                            .child(keys(&t, &caps(sc::NAV_BACK, km))),
+                            .child(
+                                action(&t, "close-thread", "Close")
+                                    .on_click(cx.listener(|this, _, window, cx| this.run(sc::NAV_BACK, window, cx))),
+                            ),
                     )
                     .child(
                         div()
@@ -637,7 +569,6 @@ impl Workspace {
                             )
                             .children(chips.iter().map(|c| chip(&t, c))),
                     )
-                    .when(!from_line.is_empty(), |d| d.child(div().text_color(t.muted).child(from_line)))
                     .children(ai.map(|a| div().pt(px(8.)).child(a)))
                     .child(messages)
                     .child(div().pt(px(8.)).child(reply_box)),

@@ -133,6 +133,24 @@ describe("thread row model", () => {
     expect(m.avatar).toEqual({ name: "Ana Lopez", email: "ana@example.com", key: "ana@example.com" });
   });
 
+  it("uses the actual sender for the avatar rather than the list of participants", () => {
+    const thread = row({
+      messageCount: 2,
+      lastFrom: { name: "Jin Wu", email: "Jin@EXAMPLE.com" },
+      participants: [
+        { name: "Ana Lopez", email: "ana@example.com" },
+        { name: "Jin Wu", email: "Jin@example.com" },
+      ],
+    });
+    const model = threadRowModel(thread, { now: NOW, timeZone: "UTC", selfEmails: ME });
+    expect(model).toMatchObject({
+      sender: "Ana, Jin (2)",
+      avatar: { name: "Jin Wu", email: "Jin@EXAMPLE.com", key: "jin@example.com" },
+    });
+    const unknown = threadRowModel(row({ participants: [] }), { now: NOW, timeZone: "UTC", selfEmails: ME });
+    expect(unknown.avatar.email).toBe("");
+  });
+
   it("marks unread and shows snooze badges", () => {
     const m = threadRowModel(row({ subject: "  ", snoozedUntil: NOW + 1000 }), {
       now: NOW,

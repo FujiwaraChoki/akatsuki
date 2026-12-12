@@ -5,14 +5,14 @@ import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { router } from "expo-router";
 import type { MailState } from "../state/mail";
-import { startSend } from "../state/sendQueue";
+import { type SendResult, startSend } from "../state/sendQueue";
 import { composeFromThread, validateCompose } from "../vm/compose";
 import { convex } from "./clients";
 import { getDeviceId } from "./device";
 import { newClientId } from "./ids";
 
-/** Sends `text` as a reply to the thread; rejects with a sentence when it cannot. */
-export async function sendQuickReply(threadId: string, text: string, mail: MailState): Promise<void> {
+/** Resolves only after the send queue reports its outcome. Setup errors reject before dispatch. */
+export async function sendQuickReply(threadId: string, text: string, mail: MailState): Promise<SendResult> {
   if (!convex) throw new Error("Akatsuki is not configured in this build.");
   const data = await convex.query(api.mail.getThread, { threadId: threadId as Id<"threads"> });
   if (!data) throw new Error("This conversation is gone.");
@@ -30,10 +30,14 @@ export async function sendQuickReply(threadId: string, text: string, mail: MailS
   state.text = text;
   const problems = validateCompose(state);
   if (problems.errors.length > 0) throw new Error(problems.errors[0]);
-  startSend(state, {
-    deviceId: await getDeviceId(),
-    undoSeconds: mail.prefs?.undoSendSeconds ?? 10,
-    timeZone: mail.timeZone,
+  const deviceId = await getDeviceId();
+  return new Promise((resolve) => {
+    startSend(state, {
+      deviceId,
+      undoSeconds: mail.prefs?.undoSendSeconds ?? 10,
+      timeZone: mail.timeZone,
+      onOutcome: resolve,
+    });
   });
 }
 

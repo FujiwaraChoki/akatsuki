@@ -27,7 +27,7 @@ import type { BriefPanel as BriefPanelModel } from "../vm/assistant";
 import { initialsOf } from "../vm/avatar";
 import { type DocMessage, initiallyExpanded, threadDocument } from "../vm/bodyDocument";
 import { threadCodes } from "../vm/codes";
-import { displayName, formatAddress, fullDate } from "../vm/format";
+import { displayName, formatAddress, fullDate, listDate } from "../vm/format";
 import { mailtoConfirmation } from "../vm/unsubscribe";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { CodeCards } from "./CodeCards";
@@ -42,8 +42,7 @@ import { Button, Crumb, Screen, Spinner, showKeyHints, Txt } from "./ui";
 const PAPER_MUTED = blend("light", tokens.opacity.foreground.muted);
 const PAPER_BORDER = blend("light", tokens.opacity.foreground.border);
 
-/** The crumb's place word (spec §4.4 `INBOX · 3 MESSAGES`). */
-function crumbPlace(keys: readonly string[]): string | null {
+function mailboxName(keys: readonly string[]): string {
   if (keys.includes(SYS.trash)) return "Trash";
   if (keys.includes(SYS.spam)) return "Spam";
   if (keys.includes(SYS.inbox)) return "Inbox";
@@ -118,6 +117,7 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
     const now = Date.now();
     const docMessages: DocMessage[] = messages.map((m) => {
       const b = bodies[m._id as string];
+      const shortDate = listDate(m.date, now, mail.timeZone);
       return {
         id: m._id as string,
         from: displayName(m.from),
@@ -127,6 +127,7 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
         avatarKey: (m.isOutbound && accountEmail ? accountEmail : (m.from?.email ?? "")).toLowerCase(),
         to: `To ${[...m.to, ...m.cc].map(formatAddress).join(", ") || "undisclosed recipients"}`,
         date: fullDate(m.date, now, mail.timeZone),
+        time: shortDate.includes(":") ? shortDate : undefined,
         snippet: m.snippet,
         expanded: expanded.has(m._id as string),
         state: b?.state ?? "loading",
@@ -424,6 +425,14 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
     .filter((k) => k.startsWith("l:"))
     .map((k) => mail.labels.find((l) => l.labelKey === k)?.name)
     .filter((n): n is string => !!n);
+  const context = [
+    mailboxName(thread.labelKeys),
+    messages.length > 1 ? `${messages.length} messages` : null,
+    mail.accounts.length > 1 ? data.account.email : null,
+    ...labels,
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
 
   return (
     <Screen edges={["top", "left", "right"]}>
@@ -443,21 +452,17 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
           </>
         }
       />
-      <View style={{ paddingHorizontal: t.space[2], paddingBottom: t.space["1_5"], gap: 6 }}>
-        <Crumb>
-          {[
-            crumbPlace(thread.labelKeys),
-            `${messages.length} ${messages.length === 1 ? "message" : "messages"}`,
-            ...labels,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Crumb>
-        <Txt variant="subject" accessibilityRole="header" selectable>
+      <View style={{ paddingHorizontal: 20, paddingTop: 14, paddingBottom: 8, gap: 5 }}>
+        <Txt
+          variant="subject"
+          accessibilityRole="header"
+          selectable
+          style={{ fontSize: 33, lineHeight: 38, letterSpacing: -0.45 }}
+        >
           {thread.subject.trim() || "(no subject)"}
         </Txt>
-        <Txt variant="meta" tone="muted" numberOfLines={1}>
-          {data.account.email}
+        <Txt variant="meta" tone="muted" numberOfLines={2}>
+          {context}
         </Txt>
       </View>
       {remoteImages > 0 && !showImages ? (
@@ -524,15 +529,15 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
           threadId && router.push({ pathname: "/compose", params: { kind: "reply", threadId, body } })
         }
       />
-      <Toolbar>
+      <Toolbar label="Conversation">
         <ToolbarButton
           icon={inInbox ? "archive" : "inbox"}
           label={inInbox ? "Archive" : "Inbox"}
           onPress={commands["thread.archive"]!}
         />
         <ToolbarButton icon="clock" label="Snooze" onPress={commands["thread.snooze"]!} />
+        <ToolbarButton icon="tag" label="Label" onPress={commands["thread.label"]!} />
         <ToolbarPill icon="reply" label="Reply" onPress={commands["thread.reply"]!} />
-        <ToolbarButton icon="more" label="More" onPress={() => setMenu(true)} />
       </Toolbar>
       <ActionMenu visible={menu} onClose={() => setMenu(false)} items={menuItems} title="Conversation" />
     </Screen>

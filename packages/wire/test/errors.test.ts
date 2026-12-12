@@ -8,6 +8,8 @@ import {
   errorBody,
   httpStatusFor,
   isErrorCode,
+  isRetryableMutationError,
+  isSendUnconfirmed,
   parseErrorPayload,
   toErrorPayload,
   WireError,
@@ -49,6 +51,15 @@ describe("ERROR_CODES", () => {
 });
 
 describe("envelopes", () => {
+  it("distinguishes transport failures from permanent errors when replaying mail actions", () => {
+    expect(isRetryableMutationError(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isRetryableMutationError({ data: { code: "rate_limited" } })).toBe(true);
+    expect(isRetryableMutationError({ data: { code: "future", retryable: true } })).toBe(true);
+    expect(isRetryableMutationError({ data: { retryable: false }, message: "offline" })).toBe(false);
+    expect(isRetryableMutationError(WireError.of("invalid_action"))).toBe(false);
+    expect(isRetryableMutationError(new Error("Unexpected value"))).toBe(false);
+  });
+
   it("builds and parses §15 bodies", () => {
     const body = errorBody("rate_limited", { retryAfterMs: 1499.6 });
     expect(body).toEqual({
@@ -100,5 +111,16 @@ describe("envelopes", () => {
       "key_missing",
     );
     expect(toErrorPayload(new Error("boom"))).toEqual(errorBody("internal").error);
+  });
+});
+
+describe("submission errors", () => {
+  it("distinguishes an explicit worker rejection from a lost or ambiguous response", () => {
+    expect(isSendUnconfirmed(new WireError(errorBody("draft_version_conflict").error, 409))).toBe(false);
+    expect(isSendUnconfirmed(WireError.of("invalid_argument"))).toBe(false);
+    expect(isSendUnconfirmed(WireError.of("unreachable"))).toBe(true);
+    expect(isSendUnconfirmed(new WireError(errorBody("send_unconfirmed").error, 409))).toBe(true);
+    expect(isSendUnconfirmed(new WireError(errorBody("internal").error, 502))).toBe(true);
+    expect(isSendUnconfirmed(new SyntaxError("invalid json"))).toBe(true);
   });
 });

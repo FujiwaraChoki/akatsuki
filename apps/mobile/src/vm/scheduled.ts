@@ -28,7 +28,7 @@ export interface ScheduledRow {
 }
 
 /** The states the screen asks `sends.list` for. */
-export const SCHEDULED_STATES = ["scheduled", "failed", "unknown"] as const;
+export const SCHEDULED_STATES = ["scheduled", "due", "sending", "failed", "unknown"] as const;
 
 function recipients(to: ScheduledSendLike["preview"]["to"]): string {
   if (to.length === 0) return "No recipients";
@@ -65,6 +65,8 @@ export function scheduledRows(
             ],
           },
         ];
+      if (s.state === "due" || s.state === "sending")
+        return [{ ...base, status: s.state === "due" ? "Queued" : "Sending…", tone: "default", actions: [] }];
       if (s.state === "failed")
         return [
           {

@@ -8,7 +8,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { entitledMutation, entitledQuery, getOwned } from "./lib/auth";
 import { appError } from "./lib/errors";
-import { isLabelKey } from "./lib/model";
+import { isLabelKey, SYS } from "./lib/model";
 import {
   checkClientOpId,
   enqueueThreadAction,
@@ -45,7 +45,9 @@ export const listThreads = entitledQuery({
   },
   returns: paginationResultValidator(vThreadRow),
   handler: async (ctx, { view, paginationOpts }) => {
-    const { labelKey, accountId, unreadOnly } = view;
+    const { accountId, unreadOnly } = view;
+    // All unread is exactly the visible unread label, including queued mark-read and mark-unread ops.
+    const labelKey = view.labelKey === "all" && unreadOnly ? SYS.unread : view.labelKey;
     if (accountId) await getOwned(ctx, accountId, ctx.userId);
     if (labelKey === "all") {
       const base = accountId
@@ -53,11 +55,7 @@ export const listThreads = entitledQuery({
         : ctx.db.query("threads").withIndex("by_user_time", (q) => q.eq("userId", ctx.userId));
       const result = await base
         .order("desc")
-        .filter((q) =>
-          unreadOnly
-            ? q.and(q.eq(q.field("deletedPending"), false), q.gt(q.field("unreadCount"), 0))
-            : q.eq(q.field("deletedPending"), false),
-        )
+        .filter((q) => q.eq(q.field("deletedPending"), false))
         .paginate(paginationOpts);
       return { ...result, page: result.page.map(toThreadRow) };
     }

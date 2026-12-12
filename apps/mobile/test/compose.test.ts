@@ -9,6 +9,7 @@ import {
   draftContent,
   draftSignature,
   emptyCompose,
+  hasCcOrBcc,
   isBlank,
   MAX_ATTACHMENT_BYTES,
   type MessageMetaLike,
@@ -120,6 +121,16 @@ describe("replies", () => {
 });
 
 describe("drafts", () => {
+  it("keeps pending and committed Cc or Bcc recipients visible on restored drafts", () => {
+    const draft = emptyCompose("d1", "acc", "me@example.com");
+    expect(hasCcOrBcc(draft)).toBe(false);
+    for (const field of ["cc", "bcc"] as const) {
+      const pending = { ...draft, pending: { ...draft.pending, [field]: "bo@x.io" } };
+      expect(hasCcOrBcc(pending)).toBe(true);
+      expect(hasCcOrBcc(commitPending(pending, field))).toBe(true);
+    }
+  });
+
   it("validates and builds DraftContent with pending recipients committed", () => {
     let s = emptyCompose("d1", "acc", "me@example.com");
     expect(isBlank(s)).toBe(true);
@@ -236,7 +247,13 @@ describe("undo send", () => {
 
   it("handles immediate sends, tombstones, later sends and errors", () => {
     const s = sendReducer({ kind: "idle" }, { type: "submit", clientSendId: "s1", later: false });
-    expect(sendReducer(s, { type: "accepted", sendAt: 0, state: "due" }).kind).toBe("sent");
+    const due = sendReducer(s, { type: "accepted", sendAt: 0, state: "due" });
+    expect(due.kind).toBe("queued");
+    const scheduled = sendReducer(s, { type: "accepted", sendAt: 1, state: "scheduled" });
+    expect(sendReducer(scheduled, { type: "elapsed" })).toEqual(due);
+    expect(sendReducer(due, { type: "outcome", result: "sent" }).kind).toBe("sent");
+    expect(sendReducer(due, { type: "outcome", result: "pending" }).kind).toBe("unknown");
+    expect(sendReducer(due, { type: "outcome", result: "failed" }).kind).toBe("failed");
     expect(sendReducer(s, { type: "accepted", sendAt: 0, state: "cancelled" }).kind).toBe("cancelled");
     const later = sendReducer(
       sendReducer({ kind: "idle" }, { type: "submit", clientSendId: "s2", later: true }),

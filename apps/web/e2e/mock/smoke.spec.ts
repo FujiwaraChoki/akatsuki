@@ -1,29 +1,6 @@
 // Smoke tests of the production bundle (mock backend) under the production CSP.
 import { expect, type Page, test } from "@playwright/test";
-import { walkIntro } from "../onboarding";
-
-const CODE = "123456";
-
-async function signIn(page: Page) {
-  await page.goto("/");
-  await expect(page).toHaveURL(/\/signin$/);
-  await page.getByLabel("Email").fill("you@example.com");
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await page.getByLabel("Code").fill(CODE);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
-
-async function onboardWithGmail(page: Page) {
-  await signIn(page);
-  await walkIntro(page);
-  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
-  await page.getByRole("button", { name: /Gmail/ }).click();
-  await expect(page).toHaveURL(/\/onboarding\/ready$/);
-  await page.getByRole("button", { name: /Open Akatsuki/ }).click();
-  await expect(page).toHaveURL(/\/home$/);
-  await page.goto("/inbox");
-  await expect(page.getByRole("listbox", { name: "Inbox conversations" })).toBeVisible();
-}
+import { onboard } from "../onboarding";
 
 const activeId = (page: Page) =>
   page.getByRole("listbox", { name: /conversations/ }).getAttribute("aria-activedescendant");
@@ -50,13 +27,13 @@ test.afterEach(async ({ page }) => {
 test("sign-in page renders under the production CSP", async ({ page }) => {
   const res = await page.goto("/signin");
   expect(res?.headers()["content-security-policy"]).toContain("default-src 'self'");
-  await expect(page.getByRole("heading", { name: "Mail at the speed of thought." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to Akatsuki." })).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
 });
 
 test("sign in, connect Gmail, read and archive with the keyboard, undo with z", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   const list = page.getByRole("listbox", { name: "Inbox conversations" });
   const first = await activeId(page);
   await page.keyboard.press("j");
@@ -81,7 +58,7 @@ test("sign in, connect Gmail, read and archive with the keyboard, undo with z", 
 test("keyboard focus: the list has it, F6 cycles landmarks, Tab leaves other controls alone", async ({
   page,
 }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   const list = page.getByRole("listbox", { name: "Inbox conversations" });
   await expect(list).toBeFocused();
   await page.keyboard.press("F6");
@@ -102,7 +79,7 @@ test("keyboard focus: the list has it, F6 cycles landmarks, Tab leaves other con
 });
 
 test("command palette, theme and shortcuts help", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
@@ -118,7 +95,7 @@ test("command palette, theme and shortcuts help", async ({ page }) => {
 });
 
 test("search with suggestions, then the full mailbox", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   await page.keyboard.press("/");
   const input = page.getByRole("combobox", { name: "Search mail" });
   await expect(input).toBeFocused();
@@ -129,14 +106,20 @@ test("search with suggestions, then the full mailbox", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/search\?q=is%3Astarred/);
   await expect(page.getByRole("listbox", { name: "Search conversations" })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 720 });
+  const allMail = page.getByRole("button", { name: "Search all mail" });
+  await expect(allMail).toBeVisible();
+  expect(await allMail.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press("Escape");
   await expect(page).toHaveURL(/\/inbox$/);
 });
 
 test("split tabs, g sequences and Inbox Zero", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   await page.keyboard.press("Tab");
   await expect(page).toHaveURL(/\/inbox\/split\/splitvip$/);
+  await page.getByRole("tab", { selected: true }).press("ArrowRight");
+  await expect(page.getByRole("tab", { name: /News/, selected: true })).toBeFocused();
   await page.keyboard.press("g");
   await page.keyboard.press("s");
   await expect(page).toHaveURL(/\/starred$/);
@@ -149,7 +132,7 @@ test("split tabs, g sequences and Inbox Zero", async ({ page }) => {
 });
 
 test("an op failure shows a toast with Retry, and the thread comes back", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   const list = page.getByRole("listbox", { name: "Inbox conversations" });
   const failing = list.getByRole("option", { name: /Shared folder moved/ });
   await expect(failing).toBeVisible();
@@ -162,7 +145,7 @@ test("an op failure shows a toast with Retry, and the thread comes back", async 
 });
 
 test("remote images stay blocked until asked", async ({ page }) => {
-  await onboardWithGmail(page);
+  await onboard(page);
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   const banner = page.getByRole("note").filter({ hasText: "Images hidden" }).first();
@@ -177,16 +160,15 @@ test("remote images stay blocked until asked", async ({ page }) => {
 });
 
 test("sign out returns to the sign-in page", async ({ page }) => {
-  await onboardWithGmail(page);
-  // First Light: sign out lives in the account menu ("All inboxes ⌄").
+  await onboard(page);
   await page.getByRole("button", { name: /account menu/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Mail at the speed of thought." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to Akatsuki." })).toBeVisible();
 });
 
 test("a phone-width screen has a menu, compose, palette and a way back (375 px)", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  await onboardWithGmail(page);
+  await onboard(page);
   const menu = page.getByRole("button", { name: "Menu" });
   await expect(menu).toBeVisible();
   await expect(page.getByRole("button", { name: "Compose" })).toBeVisible();
@@ -207,4 +189,55 @@ test("a phone-width screen has a menu, compose, palette and a way back (375 px)"
   await expect(page).toHaveURL(/\/inbox\/t\/thr\d+$/);
   await page.getByRole("button", { name: /Back to Inbox/ }).click();
   await expect(page).toHaveURL(/\/inbox$/);
+});
+
+test("More reveals secondary folders and shortcuts reveal the active folder", async ({ page }) => {
+  await onboard(page);
+  const nav = page.getByRole("navigation", { name: "Mailboxes" });
+  const more = nav.getByRole("button", { name: "More", exact: true });
+  const trash = nav.getByRole("link", { name: "Trash" });
+  await expect(trash).toBeHidden();
+  await more.press("Enter");
+  await expect(trash).toBeVisible();
+  await nav.getByRole("button", { name: "Less" }).click();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(nav.getByRole("link", { name: "All mail" })).toHaveAttribute("aria-current", "page");
+  await expect(trash).toBeVisible();
+});
+
+test("a narrow Home keeps the sender and actions visible, with optional compose fields", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await onboard(page);
+  await page.goto("/home");
+  const home = page.getByRole("region", { name: "Home conversations" });
+  const selected = home.locator('[aria-current="true"]');
+  await expect(selected.locator(".ak-home__name")).toBeVisible();
+  await expect(selected.getByRole("button", { name: "Snooze until tomorrow" })).toBeVisible();
+  expect(await home.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await selected.getByRole("button", { name: "Reply" }).click();
+  const reply = page.getByRole("dialog", { name: "Reply" });
+  await expect(reply.getByRole("button", { name: "Open in composer" })).toBeHidden();
+  await expect(reply.getByRole("button", { name: "Preview" })).toBeHidden();
+  await expect(reply.getByRole("button", { name: "Write with AI" })).toBeHidden();
+  await reply.getByRole("button", { name: "Cc, Bcc" }).click();
+  await expect(reply.getByLabel("Cc", { exact: true })).toBeFocused();
+  await expect(reply.getByLabel("Bcc", { exact: true })).toBeVisible();
+  await reply.getByLabel("Message", { exact: true }).fill("Thanks **again**");
+  await reply.getByRole("button", { name: "Preview" }).click();
+  await expect(reply.locator("strong")).toHaveText("again");
+});
+
+test("phone filters and secondary conversation actions are available by touch", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await onboard(page);
+  await page.getByRole("button", { name: "Inbox, inbox filters" }).click();
+  await page.getByRole("menuitem", { name: "VIP" }).click();
+  await expect(page).toHaveURL(/\/inbox\/split\/splitvip$/);
+  await page.getByRole("option").first().click();
+  await expect(page.getByRole("button", { name: "Reply all" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Forward" })).toBeVisible();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: /Labels/ }).click();
+  await expect(page.getByRole("dialog", { name: "Labels" }).getByRole("combobox")).toBeFocused();
 });

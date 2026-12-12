@@ -1,7 +1,6 @@
 //! The thread list (§3.1.4): virtualized (`uniform_list` renders only the visible rows, read from
-//! the mirror per frame), fixed column tracks `16 | 168 | 1fr | auto | 72`, the cursor row's
-//! surface, ink unread dots, key hints on the cursor row and hover actions; quiet empty states and the
-//! inbox-zero horizon. The sender column opens with the other person's avatar, the row's one hue.
+//! the mirror per frame), responsive sender and subject widths, tinted avatars, ink unread dots,
+//! hover actions and quiet empty states with the inbox-zero horizon.
 
 use std::ops::Range;
 
@@ -10,9 +9,8 @@ use gpui::{AnimationExt, AnyElement, Context, FontWeight, Window, div, prelude::
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{avatar, chip, icon, keys, triage_label};
+use super::widgets::{avatar, chip, icon, triage_label};
 use super::workspace::Workspace;
-use crate::keys::caps;
 use crate::theme::{fonts, styles};
 use crate::vm::mail::Folder;
 use crate::vm::people::row_person;
@@ -24,9 +22,14 @@ const SENDER_W: f32 = 168.;
 const TIME_W: f32 = 72.;
 
 impl Workspace {
-    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+    fn render_rows(
+        &mut self,
+        width: f32,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<AnyElement> {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let ids: Vec<String> = self.vm.ids.get(range.clone()).map(<[String]>::to_vec).unwrap_or_default();
         let rows = self.store().summaries(&ids).unwrap_or_default();
         let accounts = self.store().accounts().unwrap_or_default();
@@ -43,13 +46,13 @@ impl Workspace {
         };
         let now = now_ms();
         let row_h = self.settings.density.row_height();
-        let compact = row_h < 40.;
+        // Give the subject priority when the reader or composer narrows this pane.
+        let compact = row_h < 40. || width < 720.;
+        let sender_width = (width * 0.24).clamp(112., SENDER_W);
         let avatar_size = if compact { 16. } else { 20. };
         // The cursor row is the strong surface while the list owns the keys, and drops to the plain surface
         // otherwise (§2.8, D-135).
         let list_has_keys = self.overlay == super::workspace::Overlay::None && !self.compose_has_focus(window, cx);
-        let cursor_hints: Vec<String> =
-            [sc::THREAD_ARCHIVE, sc::THREAD_SNOOZE, sc::THREAD_REPLY].iter().flat_map(|id| caps(id, km)).collect();
         rows.into_iter()
             .enumerate()
             .map(|(i, r)| {
@@ -86,7 +89,6 @@ impl Workspace {
                 }
                 let group = gpui::SharedString::from(format!("row-{ix}"));
                 let (surface, surface_strong) = (t.surface, t.surface_strong);
-                let id = r.id.clone();
                 div()
                     .id(("row", ix))
                     .group(group.clone())
@@ -117,7 +119,7 @@ impl Workspace {
                     }))
                     .child(
                         div()
-                            .w(px(SENDER_W))
+                            .w(px(sender_width))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -184,6 +186,8 @@ impl Workspace {
                             .when(multi_account, |d| {
                                 d.child(
                                     div()
+                                        .max_w(px(if compact { 72. } else { 128. }))
+                                        .truncate()
                                         .text_size(px(styles::CAPTION.size))
                                         .text_color(t.muted)
                                         .child(account_tag(&r.account_id)),
@@ -196,28 +200,23 @@ impl Workspace {
                         div()
                             .relative()
                             .w(px(TIME_W))
+                            .h(px(24.))
+                            .items_center()
                             .flex_none()
                             .flex()
                             .justify_end()
-                            .map(|d| {
-                                if is_cursor {
-                                    d.child(keys(&t, &cursor_hints))
-                                } else {
-                                    d.child(
-                                        div()
-                                            .font_family(fonts::MONO)
-                                            .text_size(px(styles::META.size))
-                                            .text_color(t.muted)
-                                            .group_hover(group.clone(), |s| s.invisible())
-                                            .child(when),
-                                    )
-                                    .child(self.hover_actions(ix, &group, cx))
-                                }
-                            }),
+                            .child(
+                                div()
+                                    .font_family(fonts::MONO)
+                                    .text_size(px(styles::META.size))
+                                    .text_color(t.muted)
+                                    .group_hover(group.clone(), |s| s.invisible())
+                                    .child(when),
+                            )
+                            .child(self.hover_actions(ix, &group, cx)),
                     )
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                         this.vm.cursor = ix;
-                        let _ = &id;
                         if e.modifiers().secondary() {
                             this.run(akatsuki_shortcuts::ids::SELECT_TOGGLE, window, cx);
                         } else {
@@ -232,14 +231,8 @@ impl Workspace {
     /// Archive, snooze and label buttons that take the time's place while the pointer is on a row.
     fn hover_actions(&self, ix: usize, group: &gpui::SharedString, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let mut acts = div()
-            .absolute()
-            .right_0()
-            .top(px(-14.))
-            .flex()
-            .gap(px(2.))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible());
+        let mut acts =
+            div().absolute().right_0().top_0().flex().invisible().group_hover(group.clone(), |s| s.visible());
         for (i, (glyph, id)) in
             [("archive", sc::THREAD_ARCHIVE), ("clock", sc::THREAD_SNOOZE), ("tag", sc::THREAD_LABEL)]
                 .into_iter()
@@ -248,7 +241,7 @@ impl Workspace {
             acts = acts.child(
                 div()
                     .id(("row-act", ix * 4 + i))
-                    .size(px(28.))
+                    .size(px(24.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -257,46 +250,48 @@ impl Workspace {
                     .child(icon(glyph, 15., t.muted))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.vm.cursor = ix;
-                        this.vm.selected.clear();
+                        let Some(target) = this.vm.ids.get(ix).cloned() else { return };
+                        // Commands prefer the open conversation to the cursor. Scope this action
+                        // to just the clicked row, even when the reader shows a different thread.
+                        this.vm.clear_selection();
+                        if this.vm.open.is_none() {
+                            this.vm.cursor = ix;
+                        }
+                        this.vm.selected.insert(target);
                         this.run(id, window, cx);
+                        this.vm.clear_selection();
                     })),
             );
         }
         acts.into_any_element()
     }
 
-    pub(crate) fn render_list(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(crate) fn render_list(&mut self, width: f32, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
         if self.vm.ids.is_empty() {
             return self.render_empty(cx);
         }
         let n = self.vm.ids.len();
-        let _ = window;
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(t.bg)
             .child(
-                uniform_list("threads", n, cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)))
-                    .track_scroll(self.list_scroll.clone())
-                    .flex_1()
-                    .w_full(),
+                uniform_list(
+                    "threads",
+                    n,
+                    cx.processor(move |this, range, window, cx| this.render_rows(width, range, window, cx)),
+                )
+                .track_scroll(self.list_scroll.clone())
+                .flex_1()
+                .w_full(),
             )
             .into_any_element()
     }
 
     fn render_empty(&mut self, _cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
-        let hint = |text: &str, ids: &[&str]| {
-            let mut row = div().flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(t.tertiary);
-            for id in ids {
-                row = row.child(keys(&t, &caps(id, km)));
-            }
-            row.child(text.to_owned())
-        };
         let serif = |size: f32, text: String| {
             div()
                 .font_family(fonts::SERIF)
@@ -330,21 +325,11 @@ impl Workspace {
                         )
                         .into_any_element()
                 };
-                base.overflow_hidden()
-                    .child(horizon)
-                    .child(serif(36., "Inbox zero".into()))
-                    .child(hint("to undo the last one", &[sc::UNDO]))
-                    .child(hint("for All mail", &[sc::GO_ALL]))
-                    .into_any_element()
+                base.overflow_hidden().child(horizon).child(serif(36., "Inbox zero".into())).into_any_element()
             }
             Folder::Search { query } => base
                 .child(serif(24., format!("No results for “{query}”")))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(t.muted)
-                        .child("Try fewer words, or search the full mailbox from the top bar."),
-                )
+                .child(div().text_size(px(13.)).text_color(t.muted).child("Try fewer words or a different search."))
                 .into_any_element(),
             f => {
                 let title = match f {
@@ -357,10 +342,7 @@ impl Workspace {
                     Folder::Sent => "Nothing sent yet",
                     _ => "Nothing here",
                 };
-                base.child(serif(styles::EMPTY.size, title.into()))
-                    .child(div().text_size(px(13.)).text_color(t.muted).child("This list is empty."))
-                    .child(hint("for the Inbox", &[sc::GO_INBOX]))
-                    .into_any_element()
+                base.child(serif(styles::EMPTY.size, title.into())).into_any_element()
             }
         }
     }

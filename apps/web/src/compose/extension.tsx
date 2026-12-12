@@ -87,6 +87,7 @@ function ComposeOverlay({ me }: { me: MeView }) {
     worker: backend.worker,
     mutations: m,
     fetchDraft: backend.fetchDraft,
+    sendOutcome: backend.sendOutcome,
     toast,
     dismiss,
     local: draftStore(),
@@ -140,7 +141,7 @@ function ComposeOverlay({ me }: { me: MeView }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh when a draft opens or closes
   useEffect(() => {
     void refreshLocalDrafts();
-  }, [state.draft?.clientDraftId]);
+  }, [state.draft?.clientDraftId, state.sends]);
   useEffect(() => {
     const next = state.sends.reduce((n, s) => Math.min(n, s.undoUntil), Number.POSITIVE_INFINITY);
     if (!Number.isFinite(next)) return;
@@ -199,7 +200,7 @@ function ScheduledDialog({ timezone }: { timezone: string }) {
   const backend = useBackend();
   const m = backend.useMutations();
   const { toast } = useToast();
-  const sends = backend.useSends(open ? ["scheduled", "failed", "unknown"] : undefined);
+  const sends = backend.useSends(open ? ["scheduled", "due", "sending", "failed", "unknown"] : undefined);
   const [reschedule, setReschedule] = useState<ScheduledSendView | null>(null);
   const rows = (open ? (sends ?? []) : []).filter((s) => s.state !== "cancelled" && s.draftId);
   const act = (p: Promise<unknown>, done: string) =>
@@ -226,6 +227,9 @@ function ScheduledDialog({ timezone }: { timezone: string }) {
                     to {s.preview.to.map((a) => a.name ?? a.email).join(", ") || "nobody"}
                   </span>
                 </div>
+                {(s.state === "due" || s.state === "sending") && (
+                  <span className="ak-scheduled__when">{s.state === "due" ? "Queued" : "Sending…"}</span>
+                )}
                 {s.state === "scheduled" && (
                   <>
                     <span className="ak-scheduled__when">{fullDate(s.sendAt, timezone)}</span>
@@ -236,9 +240,15 @@ function ScheduledDialog({ timezone }: { timezone: string }) {
                       size="sm"
                       variant="ghost"
                       onClick={() =>
-                        void act(
-                          m.cancelSend({ clientSendId: s.clientSendId }),
-                          "Cancelled. The message stays in Drafts.",
+                        void m.cancelSend({ clientSendId: s.clientSendId }).then(
+                          ({ result }) =>
+                            toast({
+                              title:
+                                result === "cancelled"
+                                  ? "Cancelled. The message stays in Drafts."
+                                  : "Too late to undo. Check Sent for confirmation.",
+                            }),
+                          (e) => toast({ title: errorMessage(e), tone: "error" }),
                         )
                       }
                     >
@@ -315,31 +325,33 @@ function DraftFooter({ thread }: { thread: ThreadDetail }) {
   const draft = [...thread.messages].reverse().find((x) => x.isDraft);
   const [busy, setBusy] = useState(false);
   const id = thread.thread._id;
-  // Under the last message: three plain buttons, each with its key, aligned with the message body (D-148).
+  // Pin all three reply actions to the foot of the reader, aligned with the body (D-148).
   // r opens the inline composer in their place.
   const replyBar = (
     <fieldset className="ak-thread__reply">
       <legend className="ak-visually-hidden">Respond</legend>
-      <button
-        type="button"
-        className="ak-replybtn"
-        aria-keyshortcuts="r"
-        onClick={() => composer.requestReply(id, "reply")}
-      >
-        <IconReply />
-        Reply
-        <Kbd shortcut="thread.reply" />
-      </button>
-      <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "reply_all")}>
-        <IconReplyAll />
-        Reply all
-        <Kbd shortcut="thread.replyAll" />
-      </button>
-      <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "forward")}>
-        <IconForward />
-        Forward
-        <Kbd shortcut="thread.forward" />
-      </button>
+      <div className="ak-replybox">
+        <button
+          type="button"
+          className="ak-replybtn"
+          aria-keyshortcuts="r"
+          onClick={() => composer.requestReply(id, "reply")}
+        >
+          <IconReply />
+          Reply
+          <Kbd shortcut="thread.reply" />
+        </button>
+        <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "reply_all")}>
+          <IconReplyAll />
+          Reply all
+          <Kbd shortcut="thread.replyAll" />
+        </button>
+        <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "forward")}>
+          <IconForward />
+          Forward
+          <Kbd shortcut="thread.forward" />
+        </button>
+      </div>
     </fieldset>
   );
   if (!draft) return replyBar;

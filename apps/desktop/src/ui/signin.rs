@@ -58,8 +58,8 @@ impl Workspace {
         } else if !configured {
             form = form
                 .child(div().text_color(t.secondary).child(
-                    "No server is set up on this computer. Self-hosting? Set AKATSUKI_CONVEX_URL and \
-                     AKATSUKI_CONVEX_SITE_URL, or add them to desktop.json.",
+                    "Set AKATSUKI_CONVEX_URL, AKATSUKI_CONVEX_SITE_URL and AKATSUKI_SYNC_URL, \
+                     or configure the three endpoints in desktop.json.",
                 ))
                 .child(
                     pill(&t, "demo", "Open the demo mailbox", Kind::Brand)

@@ -53,7 +53,7 @@ export default function Scheduled() {
         id: `sched:${clientSendId}`,
         text:
           err instanceof Error && err.message === "too_late"
-            ? "Too late: it is already being sent."
+            ? "Too late to undo. Check Sent for confirmation."
             : errorText(err),
         tone: "error",
       }),

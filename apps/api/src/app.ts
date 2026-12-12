@@ -330,6 +330,15 @@ export function createApp(deps: AppDeps) {
     if (!deps.billing) return sendError(c, "provider_unavailable");
     return next();
   };
+  const billingChange: MiddlewareHandler<AppEnv> = async (c, next) => {
+    const lease = { userId: c.get("userId")!, token: crypto.randomUUID() };
+    if (!(await deps.convex.beginBillingChange(lease))) return sendError(c, "rate_limited", 1_000);
+    try {
+      await next();
+    } finally {
+      await deps.convex.endBillingChange({ ...lease, ...c.get("cancellation") });
+    }
+  };
   const emptyJson = async (c: Context<AppEnv>) => {
     try {
       const text = await c.req.text();
@@ -339,7 +348,7 @@ export function createApp(deps: AppDeps) {
     }
   };
 
-  app.post("/v1/billing/checkout", requireBilling, limit(JSON_BODY_MAX), async (c) => {
+  app.post("/v1/billing/checkout", requireBilling, limit(JSON_BODY_MAX), billingChange, async (c) => {
     const userId = c.get("userId")!;
     const rl = checkoutLimiter.take(userId);
     if (!rl.ok) return sendError(c, "rate_limited", rl.retryAfterMs);
@@ -349,14 +358,31 @@ export function createApp(deps: AppDeps) {
     if (["trialing", "active", "grace"].includes(ident.entitlement.state))
       return sendError(c, "already_subscribed");
     let customerId = ident.stripeCustomerId;
+    let trialEligible = ident.trialUsedAt === undefined;
     if (!customerId) {
       customerId = await deps.billing!.createCustomer({ email: c.get("userEmail") ?? ident.email, userId });
       await deps.convex.linkStripeCustomer({ userId, stripeCustomerId: customerId });
+    } else {
+      // A second tab or a slow webhook can leave Convex behind a completed checkout.
+      await deps.billing!.expireCheckouts(customerId);
+      const fetchedAt = now();
+      const sub = await deps.billing!.latestSubscription(customerId);
+      if (sub) {
+        await deps.convex.applyStripeSubscription({
+          stripeCustomerId: customerId,
+          userId,
+          snapshot: toSnapshot(sub),
+          fetchedAt,
+        });
+        if (sub.status !== "canceled" && sub.status !== "incomplete_expired")
+          return sendError(c, "already_subscribed");
+        if (sub.trial_end != null) trialEligible = false;
+      }
     }
     const url = await deps.billing!.createCheckout({
       customerId,
       userId,
-      trialEligible: ident.trialUsedAt === undefined,
+      trialEligible,
       ...(visitorId ? { visitorId } : {}),
     });
     return c.json({ url });
@@ -368,11 +394,17 @@ export function createApp(deps: AppDeps) {
     return c.json({ url: await deps.billing!.createPortal(ident.stripeCustomerId) });
   });
 
-  app.post("/v1/billing/cancel", requireBilling, limit(JSON_BODY_MAX), async (c) => {
+  app.post("/v1/billing/cancel", requireBilling, limit(JSON_BODY_MAX), billingChange, async (c) => {
     const body = z.object({ immediately: z.boolean() }).safeParse(await emptyJson(c));
     if (!body.success) return sendError(c, "invalid_argument");
     const ident = await deps.convex.billingIdentity({ userId: c.get("userId")! });
-    if (ident.stripeCustomerId) await deps.billing!.cancel(ident.stripeCustomerId, body.data.immediately);
+    if (ident.stripeCustomerId) {
+      const trialUsed = await deps.billing!.cancel(ident.stripeCustomerId, body.data.immediately);
+      if (body.data.immediately)
+        c.set("cancellation", { canceledCustomerId: ident.stripeCustomerId, trialUsed });
+    } else if (["trialing", "active", "grace"].includes(ident.entitlement.state)) {
+      return sendError(c, "internal");
+    }
     return c.body(null, 204);
   });
 

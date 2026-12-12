@@ -269,6 +269,7 @@ export class MockStore {
         updatedAt: 0,
       },
       entitlement: this.extras.billing.entitlement,
+      billing: this.extras.billing.billing,
     };
   }
 

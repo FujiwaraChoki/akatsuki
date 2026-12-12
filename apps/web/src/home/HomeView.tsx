@@ -25,7 +25,7 @@ export interface HomeViewProps {
   onCursor: (id: string) => void;
   onActivate: (id: string) => void;
   onReply: (id: string) => void;
-  onDone: (id: string) => void;
+  onArchive: (id: string) => void;
   onTomorrow: (id: string) => void;
   onUndo: () => void;
   onShowRest: () => void;
@@ -43,10 +43,16 @@ export function HomeView(props: HomeViewProps) {
   const userName = me.name ?? me.email;
   const brief = useBrief(ai, items, userName, tz);
   const { inline, draft } = useComposer();
-  const provenance = brief.available ? ai.provenance("brief") : null;
+  const hasBrief = brief.available && items.length > 0;
+  const provenance = hasBrief ? ai.provenance("brief") : null;
   const restText = restLine(rest);
   const handledCount = handled.reduce((n, b) => n + b.ids.length, 0);
   const lastHandled = handled[handled.length - 1];
+  // The global Undo command targets the latest undoable send, then the latest mailbox action.
+  // Never offer it for a delivered reply or when it would act on a different item.
+  const canUndoLast =
+    lastHandled?.verb !== "Replied" &&
+    lastHandled?.scheduledClientSendId === composer.undoable()?.clientSendId;
   const present = new Set(items.map((i) => i.thread._id as string));
 
   // Keep the cursor row in view (j/k, and names in the brief).
@@ -77,7 +83,7 @@ export function HomeView(props: HomeViewProps) {
           aria-label="Brief"
           aria-busy={brief.status === "running" || undefined}
         >
-          {brief.available && brief.brief.segments.length > 0 ? (
+          {hasBrief && brief.brief.segments.length > 0 ? (
             <p className="ak-home__brief-text">
               {brief.brief.segments.map((s, i) =>
                 s.threadId && present.has(s.threadId) ? (
@@ -100,7 +106,7 @@ export function HomeView(props: HomeViewProps) {
             <p className="ak-home__brief-text">
               {loading
                 ? " "
-                : brief.available && brief.status === "running"
+                : hasBrief && brief.status === "running"
                   ? "Reading your mail…"
                   : countSentence(items)}
             </p>
@@ -119,7 +125,7 @@ export function HomeView(props: HomeViewProps) {
             <section key={section} className="ak-home__section" aria-label={SECTION_TITLE[section]}>
               <h2 className="ak-home__section-title">
                 {SECTION_TITLE[section]}
-                <span className="ak-home__section-count">{rows.length}</span>
+                <span className="ak-visually-hidden"> ({rows.length})</span>
               </h2>
               <ul className="ak-home__list">
                 {rows.map((i) => {
@@ -165,36 +171,24 @@ export function HomeView(props: HomeViewProps) {
                         <div className="ak-home__meta">
                           <span className="ak-home__name">{name}</span>
                           <span className="ak-home__why">{homeWhy(i.reason, at, now)}</span>
-                          {cursor && !showInline && (
-                            <span className="ak-home__hints">
-                              <button
-                                type="button"
-                                className="ak-home__hint"
-                                onClick={() => props.onReply(id)}
-                              >
-                                <Kbd shortcut="thread.reply" /> Write
-                              </button>
-                              <button
-                                type="button"
-                                className="ak-home__hint"
-                                onClick={() => props.onDone(id)}
-                              >
-                                <Kbd shortcut="thread.archive" /> Done
-                              </button>
-                              <button
-                                type="button"
-                                className="ak-home__hint"
-                                onClick={() => props.onTomorrow(id)}
-                              >
-                                <Kbd shortcut="thread.snooze" /> Tomorrow
-                              </button>
-                            </span>
-                          )}
                         </div>
-                        <p className="ak-home__what" data-ai={what ? "" : undefined}>
-                          {what ?? (i.thread.snippet || "(no preview)")}
-                        </p>
+                        {(what || i.thread.snippet) && (
+                          <p className="ak-home__what">{what || i.thread.snippet}</p>
+                        )}
                         <p className="ak-home__subject">{i.thread.subject || "(no subject)"}</p>
+                        {cursor && !showInline && (
+                          <div className="ak-home__actions">
+                            <button type="button" onClick={() => props.onReply(id)}>
+                              Reply
+                            </button>
+                            <button type="button" onClick={() => props.onArchive(id)}>
+                              Archive
+                            </button>
+                            <button type="button" onClick={() => props.onTomorrow(id)}>
+                              Snooze until tomorrow
+                            </button>
+                          </div>
+                        )}
                         {showInline && <InlineSlot />}
                       </div>
                     </li>
@@ -205,10 +199,6 @@ export function HomeView(props: HomeViewProps) {
           );
         })}
 
-        {!loading && items.length === 0 && handledCount === 0 && (
-          <p className="ak-home__empty">You are all caught up.</p>
-        )}
-
         {handledCount > 0 && lastHandled && (
           <p className="ak-home__handled" aria-live="polite">
             <span>Handled {handledCount}</span>
@@ -216,39 +206,21 @@ export function HomeView(props: HomeViewProps) {
               {lastHandled.verb} {lastHandled.names.slice(0, 3).join(", ")}
               {lastHandled.names.length > 3 ? ` and ${lastHandled.names.length - 3} more` : ""}
             </span>
-            <button type="button" className="ak-textbutton" onClick={props.onUndo}>
-              Undo <Kbd shortcut="undo" />
-            </button>
+            {canUndoLast && (
+              <button type="button" className="ak-textbutton" onClick={props.onUndo}>
+                Undo <Kbd shortcut="undo" />
+              </button>
+            )}
           </p>
         )}
 
-        <footer className="ak-home__foot">
-          {restText && (
+        {restText && (
+          <footer className="ak-home__foot">
             <button type="button" className="ak-home__rest" onClick={props.onShowRest}>
               Also today · {restText}
             </button>
-          )}
-          <p className="ak-home__keys">
-            <span>
-              <Kbd shortcut="nav.next" /> <Kbd shortcut="nav.prev" /> Move
-            </span>
-            <span>
-              <Kbd shortcut="nav.open" /> Open
-            </span>
-            <span>
-              <Kbd shortcut="thread.reply" /> Write
-            </span>
-            <span>
-              <Kbd shortcut="thread.archive" /> Done
-            </span>
-            <span>
-              <Kbd shortcut="thread.snooze" /> Tomorrow
-            </span>
-            <span>
-              <Kbd shortcut="undo" /> Undo
-            </span>
-          </p>
-        </footer>
+          </footer>
+        )}
       </div>
     </section>
   );

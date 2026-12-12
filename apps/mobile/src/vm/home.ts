@@ -4,7 +4,7 @@
 // sentence shown in place of the brief, the "Also today" line, and the input and cache rule for the AI brief.
 // Pure: no React, no network; the screen is app/(app)/home.tsx.
 import type { BriefItem } from "@akatsuki/ai";
-import { type HomeReason, type HomeSection, homeWhy } from "@akatsuki/mail-model";
+import { type HomeReason, type HomeSection, homeAgo, homeWhy } from "@akatsuki/mail-model";
 import { displayName } from "./format.ts";
 import type { ThreadRowLike } from "./threadList.ts";
 import { addDays, wallTime, zonedInstant } from "./zoned.ts";
@@ -51,6 +51,8 @@ export interface HomeItemModel {
   email: string | null;
   /** "asked you 2 days ago", "VIP", "back 1 hour ago". */
   why: string;
+  /** Short metadata shown beside the sender. VoiceOver uses the full reason. */
+  detail: string;
   /** The brief's one line for it, else the snippet. */
   what: string;
   whatFromAi: boolean;
@@ -70,7 +72,7 @@ export interface HomeSectionModel {
 }
 
 /** What the user did to an item on Home. */
-export type HandledVerb = "Done" | "Snoozed until tomorrow" | "Replied";
+export type HandledVerb = "Archived" | "Snoozed until tomorrow" | "Replied";
 
 export interface HandledEntry {
   id: string;
@@ -123,6 +125,7 @@ export function homeItemModel(
     firstName: firstNameOf(from),
     email: from?.email.toLowerCase() ?? null,
     why,
+    detail: item.reason === "unanswered" ? homeAgo(homeAt(item), opts.now) : why,
     what,
     whatFromAi: !!ai,
     subject,
@@ -272,7 +275,7 @@ export function removeHandled(list: readonly HandledEntry[], id: string): Handle
   return list.filter((h) => h.id !== id);
 }
 
-/** "Done · Travel plans" for a Handled row. */
+/** "Archived · Travel plans" for a Handled row. */
 export function handledText(h: HandledEntry): string {
   return `${h.verb} · ${h.item.subject}`;
 }

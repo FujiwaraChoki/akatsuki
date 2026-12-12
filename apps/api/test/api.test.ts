@@ -400,14 +400,15 @@ describe("billing routes", () => {
       constructEvent: () => {
         throw new Error("unused");
       },
-      latestSubscription: async () => null,
+      latestSubscription: async (): Promise<Stripe.Subscription | null> => null,
+      expireCheckouts: async () => {},
       createCustomer: async () => "cus_new",
       createCheckout: async (a: unknown) => {
         created.push(a);
         return "https://checkout.stripe.com/c/test";
       },
       createPortal: async () => "https://billing.stripe.com/p/test",
-      cancel: async () => {},
+      cancel: async () => true,
     };
     const t = await testApp({ billing });
     t.convex.entitlement = { state: "none", hostedSync: false, managedAi: false, until: 0 };
@@ -425,6 +426,12 @@ describe("billing routes", () => {
     res = await t.app.request(post("/v1/billing/checkout", t.token, '{"visitorId":"x; y"}'));
     expect(res.status).toBe(200);
     expect(created.at(-1)).not.toHaveProperty("visitorId");
+    // Stripe processed an earlier checkout, but its webhook hasn't reached Convex.
+    billing.latestSubscription = async () => ({ id: "sub_1", status: "trialing" }) as Stripe.Subscription;
+    res = await t.app.request(post("/v1/billing/checkout", t.token, "{}"));
+    expect(res.status).toBe(409);
+    expect(created).toHaveLength(4);
+    expect(t.convex.applied).toHaveLength(1);
     t.convex.entitlement = { state: "active", hostedSync: true, managedAi: true, until: 1 };
     res = await t.app.request(post("/v1/billing/checkout", t.token, "{}"));
     expect(res.status).toBe(409);
@@ -432,6 +439,21 @@ describe("billing routes", () => {
     expect(await json(res)).toEqual({ url: "https://billing.stripe.com/p/test" });
     res = await t.app.request(post("/v1/billing/cancel", t.token, JSON.stringify({ immediately: true })));
     expect(res.status).toBe(204);
+    expect(t.convex.canceledCustomerId).toBe("cus_new");
+    expect(t.convex.billingToken).toBeUndefined();
+    billing.cancel = async () => {
+      throw new Error("Stripe unavailable");
+    };
+    res = await t.app.request(post("/v1/billing/cancel", t.token, JSON.stringify({ immediately: true })));
+    expect(res.status).toBe(500);
+    expect(t.convex.canceledCustomerId).toBeUndefined();
+    expect(t.convex.billingToken).toBeUndefined();
+    billing.cancel = async () => true;
+    t.convex.endBillingChange = async () => {
+      throw new Error("Convex unavailable");
+    };
+    res = await t.app.request(post("/v1/billing/cancel", t.token, JSON.stringify({ immediately: true })));
+    expect(res.status).toBe(500);
   });
 
   it("billing routes are absent when AKATSUKI_BILLING=off", async () => {

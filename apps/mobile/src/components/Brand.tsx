@@ -1,5 +1,4 @@
-// The two brand marks (design spec §2.4, §2.10): the red dot, and the horizon, a 1px dawn line with a band of
-// light standing on it, used only on sign-in and at inbox zero. Static on mobile (no animation).
+// The red dot closes the wordmark and the Home greeting. The horizon marks inbox zero.
 import { type StyleProp, Text, type TextStyle, View, type ViewStyle } from "react-native";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import { useTheme } from "../theme/ThemeProvider";
@@ -15,35 +14,28 @@ export function Dot({ size = 12, style }: { size?: number; style?: StyleProp<Vie
   );
 }
 
-/**
- * A serif headline whose final period is drawn as a dawn dot (0.16em, on the baseline). The accessible name keeps
- * the period ("Mail at the speed of thought.").
- */
+/** Align the mark to the type baseline. A nested view in a Text run descends below it on iOS. */
 export function DotHeadline({ text, style }: { text: string; style?: StyleProp<TextStyle> }) {
   const t = useTheme();
   const words = text.replace(/\.$/, "");
-  const size = t.text.display.fontSize;
-  const dot = Math.max(5, Math.round(size * 0.16));
   return (
-    <Text
+    <View
+      accessible
       accessibilityRole="header"
       accessibilityLabel={`${words}.`}
-      maxFontSizeMultiplier={1.4}
-      style={[t.text.display, { color: t.colors.text }, style]}
+      style={{ flexDirection: "row", alignItems: "baseline", gap: 3 }}
     >
-      {words}
-      <Text accessibilityElementsHidden>{" "}</Text>
-      <View
-        style={{
-          width: dot,
-          height: dot,
-          borderRadius: dot / 2,
-          backgroundColor: t.colors.dawn,
-          marginLeft: Math.round(size * 0.03),
-          transform: [{ translateX: -Math.round(size * 0.12) }, { translateY: -Math.round(size * 0.04) }],
-        }}
-      />
-    </Text>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.68}
+        maxFontSizeMultiplier={1.4}
+        style={[t.text.display, { flexShrink: 1, color: t.colors.text }, style]}
+      >
+        {words}
+      </Text>
+      <Dot size={7} />
+    </View>
   );
 }
 

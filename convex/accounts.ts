@@ -5,6 +5,7 @@ import type { Id, TableNames } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { billingDisabled } from "./ee/entitlement";
 import { entitledMutation, getOwned, userMutation, userQuery } from "./lib/auth";
+import { removeBillingForDeletion } from "./lib/billing";
 import { appError } from "./lib/errors";
 import { toMailAccountView, vMailAccountView } from "./lib/rows";
 
@@ -227,7 +228,6 @@ const USER_TABLES = [
   "vaultDevices",
   "vaultMemory",
   "profiles",
-  "billing",
 ] as const satisfies readonly TableNames[];
 
 async function userBatch(ctx: MutationCtx, table: (typeof USER_TABLES)[number], userId: string, n: number) {
@@ -302,11 +302,6 @@ async function userBatch(ctx: MutationCtx, table: (typeof USER_TABLES)[number], 
         .query("profiles")
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .take(n);
-    case "billing":
-      return await ctx.db
-        .query("billing")
-        .withIndex("by_user", (q) => q.eq("userId", userId))
-        .take(n);
   }
 }
 
@@ -315,6 +310,8 @@ export const purgeUser = internalMutation({
   args: { userId: v.string() },
   returns: v.null(),
   handler: async (ctx, { userId }) => {
+    // Also guard jobs queued by older versions, before they can discard a customer link.
+    await removeBillingForDeletion(ctx, userId);
     const accounts = await ctx.db
       .query("mailAccounts")
       .withIndex("by_user", (q) => q.eq("userId", userId))

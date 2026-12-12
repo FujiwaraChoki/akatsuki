@@ -46,6 +46,25 @@ describe("ids", () => {
 });
 
 describe("env", () => {
+  it("rejects missing, local and malformed production endpoints before bundling", () => {
+    const raw = {
+      EXPO_PUBLIC_CONVEX_URL: "https://x.convex.cloud",
+      EXPO_PUBLIC_CONVEX_SITE_URL: "https://x.convex.site",
+      EXPO_PUBLIC_SYNC_URL: "https://sync.example.com",
+      EXPO_PUBLIC_API_URL: "https://api.example.com",
+    };
+    expect(readEnv(raw, true).missing).toEqual([]);
+    for (const url of [
+      undefined,
+      "https://localhost",
+      "http://192.168.1.5:8787",
+      "https://sync.example.com/path",
+      "https://u:p@sync.example.com",
+    ]) {
+      expect(readEnv({ ...raw, EXPO_PUBLIC_SYNC_URL: url }, true).missing).toEqual(["EXPO_PUBLIC_SYNC_URL"]);
+    }
+  });
+
   it("accepts https and local http, and reports what is missing", () => {
     const ok = readEnv({
       EXPO_PUBLIC_CONVEX_URL: "https://x.convex.cloud",
@@ -119,6 +138,18 @@ describe("keyboard", () => {
   it("covers every shared shortcut one way or the other", () => {
     for (const s of SHORTCUTS) expect(MOBILE_SHORTCUTS.has(s.id) !== MOBILE_UNSUPPORTED.has(s.id)).toBe(true);
     for (const id of MOBILE_SHORTCUTS) expect(SHORTCUTS.some((s) => s.id === id)).toBe(true);
+  });
+
+  it("navigates to Home and expands its inline reply with the shared bindings", () => {
+    const matcher = createMobileMatcher("mac", "superhuman");
+    const list = new Set(["list"] as const);
+    const compose = new Set(["compose"] as const);
+    expect(matcher.handle(toKeyEventLike({ key: "KeyG" }), list).kind).toBe("pending");
+    expect(matcher.handle(toKeyEventLike({ key: "KeyO" }), list)).toEqual({ kind: "match", id: "go.home" });
+    expect(matcher.handle(toKeyEventLike({ key: "KeyG" }), compose).kind).toBe("none");
+    const expand = toKeyEventLike({ key: "KeyE", metaKey: true, shiftKey: true });
+    expect(matcher.handle(expand, compose)).toEqual({ kind: "match", id: "compose.expand" });
+    expect(matcher.handle(expand, list).kind).toBe("none");
   });
 
   it("lists palette commands for the active scope", () => {
@@ -203,6 +234,28 @@ describe("outbox", () => {
     expect(r).toEqual({ replayed: 1, dropped: 0, kept: 0 });
   });
 
+  it("keeps Undo behind a failed apply without using up its attempts", async () => {
+    const storage = memoryOutboxStorage();
+    await storage.put({ clientOpId: "a", fn: "mail.apply", args: {}, createdAt: 1, attempts: 1 });
+    await storage.put({
+      clientOpId: "b",
+      fn: "mail.undo",
+      args: { undoClientOpId: "a" },
+      createdAt: 2,
+      attempts: 1,
+    });
+    const ob = createOutbox(storage);
+    const calls: string[] = [];
+    const result = await ob.replay(async (e) => {
+      calls.push(e.fn);
+      if (e.fn === "mail.apply") throw new Error("Network request failed");
+      return "done";
+    }, 3);
+    expect(calls).toEqual(["mail.apply"]);
+    expect(result).toEqual({ replayed: 0, dropped: 0, kept: 2 });
+    expect((await ob.pending()).map((e) => e.attempts)).toEqual([2, 1]);
+  });
+
   it("drops stale entries and counts attempts", async () => {
     const storage = memoryOutboxStorage();
     await storage.put({ clientOpId: "old", fn: "mail.apply", args: {}, createdAt: 0, attempts: 1 });
@@ -276,6 +329,15 @@ describe("theme", () => {
     expect(resolveMode("light", "dark")).toBe("light");
     expect(resolveMode(undefined, null)).toBe("light");
     for (const file of Object.values(FONT_FILES)) expect(file).toMatch(/\.ttf$/);
+  });
+
+  it("uses system text on iOS while retaining the title and code faces", () => {
+    const ios = makeTheme("dark", true);
+    expect(ios.text.reading).toMatchObject({ fontFamily: "System", fontSize: 17 });
+    expect(ios.text.unread.fontWeight).toBe("600");
+    expect(ios.text.display.fontFamily).toBe("InstrumentSerif");
+    expect(ios.text.crumb.fontFamily).toBe("GeistMono-Medium");
+    expect(makeTheme("dark").text.body.fontFamily).toBe("Geist");
   });
 
   it("keeps native chrome colours in app.config.ts equal to the tokens", async () => {

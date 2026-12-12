@@ -965,6 +965,68 @@ async fn already_sent_message_is_never_sent_again() {
 }
 
 #[tokio::test]
+async fn missing_sent_folder_blocks_the_send_until_lookup_recovers() {
+    let mut h = harness(AccountStatus::Live, Some("100"), FakeProvider::gmail());
+    h.provider.st().find_sent_errors.push_back(ProviderError::NotFound);
+    h.convex.enqueue(send_op("op00001"));
+    h.actor.ops_step().await.unwrap();
+    let op = h.convex.op("op00001");
+    assert_eq!(op.state, OpState::Queued);
+    assert_eq!(op.last_error.unwrap().code, "provider_transient");
+    assert_eq!(h.provider.st().send_calls, 0);
+    assert!(h.convex.st().marks.is_empty());
+
+    let now = h.convex.st().now;
+    assert!(op.available_at > now);
+    h.convex.advance(op.available_at - now);
+    h.actor.ops_step().await.unwrap();
+    assert_eq!(h.convex.op("op00001").state, OpState::Done);
+    assert_eq!(h.provider.st().find_sent_calls, 2);
+    assert_eq!(h.provider.st().send_calls, 1);
+}
+
+#[tokio::test]
+async fn unusable_sent_lookup_exhausts_attempts_without_sending() {
+    let mut h = harness(AccountStatus::Live, Some("100"), FakeProvider::gmail());
+    h.provider
+        .st()
+        .sent
+        .insert(RFC.into(), akatsuki_providers::SentRef { provider_message_id: " ".into(), provider_thread_id: None });
+    h.convex.enqueue(send_op("op00001"));
+    for _ in 0..akatsuki_core::sync::max_attempts("send") {
+        h.actor.ops_step().await.unwrap();
+        h.convex.advance(900_000);
+    }
+    assert_eq!(h.convex.op("op00001").state, OpState::Failed);
+    assert_eq!(h.provider.st().send_calls, 0);
+    assert!(h.convex.st().marks.is_empty());
+}
+
+#[tokio::test]
+async fn missing_sent_folder_during_verification_never_confirms_or_resends() {
+    let mut h = harness(AccountStatus::Live, Some("100"), FakeProvider::gmail());
+    h.provider.st().send_errors.push_back((ProviderError::Transient("timeout".into(), None), true));
+    h.convex.enqueue(send_op("op00001"));
+    h.actor.ops_step().await.unwrap();
+    h.convex.reap();
+    h.provider.st().find_sent_errors.push_back(ProviderError::NotFound);
+    h.actor.ops_step().await.unwrap();
+    let op = h.convex.op("op00001");
+    assert_eq!(op.state, OpState::Queued);
+    assert!(op.verify_only);
+    assert_eq!(op.attempt, 1);
+    assert_eq!(op.available_at - h.convex.st().now, 30_000);
+    h.convex.advance(600_000);
+    h.provider.st().find_sent_errors.push_back(ProviderError::NotFound);
+    h.actor.ops_step().await.unwrap();
+    let op = h.convex.op("op00001");
+    assert_eq!(op.state, OpState::Unknown);
+    assert_eq!(op.last_error.unwrap().code, "send_unconfirmed");
+    assert_eq!(h.provider.st().send_calls, 1);
+    assert_eq!(h.convex.st().marks.len(), 1);
+}
+
+#[tokio::test]
 async fn ambiguous_send_is_verified_not_resent() {
     let mut h = harness(AccountStatus::Live, Some("100"), FakeProvider::gmail());
     // The provider takes the message but the connection resets before we hear back.
@@ -1331,8 +1393,9 @@ async fn http_triage_posts_a_worker_token_and_maps_budget_errors() {
         .mount(&server)
         .await;
     let pem = {
+        use p256::elliptic_curve::Generate;
         use p256::pkcs8::EncodePrivateKey;
-        let signing = p256::ecdsa::SigningKey::random(&mut rand08::rngs::OsRng);
+        let signing = p256::ecdsa::SigningKey::generate();
         signing.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap().to_string()
     };
     let minter =

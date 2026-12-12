@@ -6,7 +6,7 @@ any organisation, for a fee or as a hosted service needs written permission from
 (sami@samihindi.com).
 
 This stack replaces Convex Cloud with the self-hosted Convex backend (FSL-1.1-Apache-2.0) and runs the sync
-worker next to it. Billing is off: every user on your install is entitled to everything.
+worker next to it. Billing is off. Everyone on the installation gets sync access. Managed AI is optional.
 
 | Service | Container | Loopback port | Public URL (your reverse proxy) | Needed |
 |---|---|---|---|---|
@@ -50,7 +50,7 @@ npx convex env set --from-file ../infra/secrets/<stamp>/convex.env.part   # issu
 npx convex env set SITE_URL https://app.example.com
 npx convex env set BETTER_AUTH_SECRET "$(openssl rand -base64 32)"
 npx convex env set AKATSUKI_BILLING off
-npx convex env set EMAIL_TRANSPORT ses     # plus the AWS_SES_* names from .env.example, or sign in with OAuth only
+npx convex env set EMAIL_TRANSPORT ses     # configure AWS_SES_* or set this to none for OAuth only
 npx convex deploy -y
 ```
 
@@ -71,6 +71,10 @@ Self-supplied OAuth clients work without Google verification while the consent s
 | Microsoft | login (`MICROSOFT_LOGIN_CLIENT_*`, Convex env) | `https://convex-site.example.com/api/auth/callback/microsoft` |
 | GitHub | login (`GITHUB_LOGIN_CLIENT_*`, Convex env) | `https://convex-site.example.com/api/auth/callback/github` |
 
+For OAuth-only sign-in, set the login client credentials in Convex and set
+`VITE_LOGIN_PROVIDERS=google,microsoft` when building the web client. Include only configured providers.
+A mailbox OAuth client by itself does not enable sign-in.
+
 IMAP accounts need no OAuth client. The worker connects only to public addresses on the standard mail ports
 (IMAP 993/143, SMTP 465/587/25/2525). If your mail server is on your own network (a `192.168.x.x` address, a
 `.lan` name that resolves privately) or uses another port, add `MAIL_ALLOW_PRIVATE_HOSTS=1` to `sync.env`; only do
@@ -85,6 +89,10 @@ docker compose -f infra/selfhost/docker-compose.yml --profile ai --profile web u
 
 `--build` builds `akatsuki-sync` (and `akatsuki-api`) from this checkout. Push notifications from Gmail and
 Microsoft need public webhooks; the default `AKATSUKI_SYNC_PUSH=off` polls instead.
+
+If you run the `ai` profile, configure the API provider keys and set
+`npx convex env set AKATSUKI_MANAGED_AI on` from `convex/` to enable access to managed AI.
+Direct connections with a user's own provider key do not need this flag.
 
 ## Web client
 

@@ -53,6 +53,8 @@ let state: ComposerState = {
   slot: null,
 };
 const listeners = new Set<() => void>();
+type SendListener = (send: PendingSend, state: "sent" | "scheduled") => void;
+const sendListeners = new Set<SendListener>();
 let seq = 0;
 
 function set(patch: Partial<ComposerState>) {
@@ -112,6 +114,16 @@ export const composer = {
   },
   addSend(s: PendingSend) {
     set({ sends: [...state.sends.filter((x) => x.clientSendId !== s.clientSendId), s] });
+  },
+  /** A confirmed reply can outlive the undo window. Publish it once without keeping the draft. */
+  onSendConfirmed(listener: SendListener) {
+    sendListeners.add(listener);
+    return () => {
+      sendListeners.delete(listener);
+    };
+  },
+  confirmSend(send: PendingSend, outcome: "sent" | "scheduled") {
+    for (const listener of [...sendListeners]) listener(send, outcome);
   },
   removeSend(clientSendId: string) {
     if (state.sends.some((s) => s.clientSendId === clientSendId))

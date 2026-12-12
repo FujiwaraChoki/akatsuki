@@ -4,7 +4,7 @@
 import { Heading, Kbd, usePrefersReducedMotion } from "@akatsuki/ui";
 import { type ReactNode, useState } from "react";
 import type { MailboxView } from "../app/routes.ts";
-import { clearedToday } from "./statusEcho.ts";
+import { clearedToday } from "./cleared.ts";
 
 const DAWN_KEY = "ak:dawn-day";
 
@@ -44,9 +44,6 @@ export function InboxZero({ now = Date.now() }: { now?: number }) {
             {cleared} conversation{cleared === 1 ? "" : "s"} cleared today
           </p>
         )}
-        <p className="ak-zero__hint">
-          <Kbd shortcut="undo" /> to undo the last one · <Kbd shortcut="go.all" /> for All mail
-        </p>
       </div>
     </div>
   );
@@ -127,23 +124,12 @@ export function NoResults({ q }: { q: string }) {
   );
 }
 
-/** The idle reading pane: a plain serif line and the keys that matter. */
+/** Leave the reader quiet until a conversation opens. */
 export function ReadingEmpty({ count }: { count: number }) {
   if (count === 0) return null;
   return (
     <div className="ak-empty ak-reading__empty">
-      <div className="ak-zero__copy">
-        <Heading level={2} variant="subject" className="ak-reading__title">
-          {count > 0 ? "Pick a conversation." : "Nothing open."}
-        </Heading>
-        {count > 0 ? (
-          <p className="ak-empty__line">
-            <Kbd shortcut="nav.next" />
-            <Kbd shortcut="nav.prev" /> to move · <Kbd shortcut="nav.open" /> to open ·{" "}
-            <Kbd shortcut="palette.open" /> for everything else
-          </p>
-        ) : null}
-      </div>
+      <p className="ak-empty__line">Select a conversation to read it.</p>
     </div>
   );
 }

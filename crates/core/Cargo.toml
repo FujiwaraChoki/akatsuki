@@ -33,4 +33,3 @@ store = ["dep:rusqlite", "dep:zstd"]
 tokio = { workspace = true, features = ["macros", "rt"] }
 rsa.workspace = true
 p256.workspace = true
-rand08.workspace = true

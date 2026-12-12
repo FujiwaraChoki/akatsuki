@@ -3,6 +3,7 @@
 // is written again, and avatar batching.
 import { BRIEF_ITEMS_MAX, briefVars } from "@akatsuki/ai";
 import { describe, expect, it } from "vitest";
+import { AvatarCache, avatarGrants, avatarTone } from "../src/vm/avatars.ts";
 import {
   addHandled,
   avatarBatches,
@@ -163,7 +164,7 @@ describe("count sentence", () => {
   it("leaves handled items out", () => {
     const all = homeSections(DATA, { now: NOW, selfEmails: ME });
     const t1 = all[0]!.items[0]!;
-    const handled: HandledEntry[] = [{ id: "t1", item: t1, verb: "Done", undo: null }];
+    const handled: HandledEntry[] = [{ id: "t1", item: t1, verb: "Archived", undo: null }];
     expect(countSentence(homeSections(DATA, { now: NOW, selfEmails: ME, handled }))).toBe(
       "1 person is waiting on you. 1 important. 1 back today.",
     );
@@ -205,7 +206,7 @@ describe("handled", () => {
 
   it("folds items into Handled, newest first, and Undo puts them back", () => {
     const undo = () => {};
-    let list = addHandled([], { id: "t1", item: m, verb: "Done", undo });
+    let list = addHandled([], { id: "t1", item: m, verb: "Archived", undo });
     list = addHandled(list, { id: "t3", item: { ...m, id: "t3" }, verb: "Snoozed until tomorrow", undo });
     expect(list.map((h) => h.id)).toEqual(["t3", "t1"]);
     expect(
@@ -226,11 +227,11 @@ describe("handled", () => {
         s.items.map((i) => i.id),
       ),
     ).toEqual(["t1", "t2", "t4"]);
-    expect(handledText({ id: "t1", item: m, verb: "Done", undo: null })).toBe("Done · Subject t1");
+    expect(handledText({ id: "t1", item: m, verb: "Archived", undo: null })).toBe("Archived · Subject t1");
   });
 
   it("a newer message brings a handled conversation back", () => {
-    const list = addHandled([], { id: "t1", item: m, verb: "Done", undo: null });
+    const list = addHandled([], { id: "t1", item: m, verb: "Archived", undo: null });
     expect(isHidden(list, { _id: "t1", lastMessageAt: m.lastMessageAt })).toBe(true);
     expect(isHidden(list, { _id: "t1", lastMessageAt: m.lastMessageAt + 1 })).toBe(false);
     expect(isHidden(list, { _id: "t2", lastMessageAt: 0 })).toBe(false);
@@ -286,6 +287,64 @@ describe("brief", () => {
 });
 
 describe("avatars", () => {
+  it("keeps one colour pair per sender and selects the appropriate contrast in each theme", () => {
+    const light = avatarTone("Ana@example.com", "light");
+    expect(avatarTone(" ana@EXAMPLE.com ", "light")).toEqual(light);
+    const dark = avatarTone("ana@example.com", "dark");
+    expect(dark).not.toEqual(light);
+    const luminance = (hex: string) =>
+      [1, 3, 5].reduce((sum, position, i) => {
+        const v = Number.parseInt(hex.slice(position, position + 2), 16) / 255;
+        return sum + [0.2126, 0.7152, 0.0722][i]! * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      }, 0);
+    for (const mode of ["light", "dark"] as const) {
+      for (const letter of "abcdefghijklmnopqrstuvwxyz") {
+        const pair = avatarTone(letter, mode);
+        const a = luminance(pair.background),
+          b = luminance(pair.foreground);
+        expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("does not reuse cached or pending contact photos across sessions", async () => {
+    const first = new AvatarCache(true);
+    const second = new AvatarCache(true);
+    const sender = "ana@example.com";
+    const photo = { kind: "photo", url: "https://example.com/first" } as const;
+    const logo = { kind: "logo", url: "https://example.com/logo" } as const;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const late = first.request([sender], async () => {
+      await pending;
+      return { [sender]: photo };
+    });
+    await second.request([sender], async () => ({ [sender]: logo }));
+    finish();
+    await late;
+    expect(first.get(sender)).toEqual(photo);
+    expect(second.get(sender)).toEqual(logo);
+    expect(new AvatarCache(true).get(sender)).toBeUndefined();
+  });
+
+  it("drops photos while disabled, keeps logos, and tracks changes in mailbox grants", async () => {
+    const account = { _id: "a1", status: "active", grantedScopes: ["contacts"] };
+    const granted = avatarGrants([account]);
+    expect(granted).not.toBe("");
+    expect(avatarGrants([{ ...account, status: "removing" }])).toBe("");
+    expect(avatarGrants([{ ...account, grantedScopes: [] }])).toBe("");
+    expect(avatarGrants([{ ...account, grantedScopes: ["directory"] }])).not.toBe(granted);
+    const cache = new AvatarCache(false);
+    await cache.request(["a@example.com", "b@example.com"], async () => ({
+      "a@example.com": { kind: "photo", url: "https://example.com/photo" },
+      "b@example.com": { kind: "logo", url: "https://example.com/logo" },
+    }));
+    expect(cache.get("a@example.com")).toBeNull();
+    expect(cache.get("b@example.com")?.kind).toBe("logo");
+  });
+
   it("draws initials", () => {
     expect(initials("Lena Fischer", "lena@x.io")).toBe("LF");
     expect(initials("Ines", null)).toBe("I");

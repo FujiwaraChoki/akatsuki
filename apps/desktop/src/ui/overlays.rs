@@ -10,7 +10,7 @@ use gpui::{Animation, AnimationExt, AnyElement, Context, Focusable, FontWeight, 
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, SHORTCUTS, ids as sc};
 
-use super::widgets::{Kind, crumb, field_frame, icon, kbd, keys, label, pill, raised};
+use super::widgets::{Kind, action, avatar, field_frame, icon, kbd, keys, label, pill, raised};
 use super::workspace::{Overlay, PickerKind, Workspace};
 use crate::keys::{self, caps};
 use crate::theme::{fonts, styles};
@@ -63,7 +63,9 @@ impl Workspace {
     /// Where the open picker anchors.
     fn anchor(&self, window: &Window) -> Anchor {
         match &self.overlay {
-            Overlay::Picker(PickerKind::SendLater | PickerKind::Snippet | PickerKind::Rewrite) => Anchor::Compose,
+            Overlay::Picker(
+                PickerKind::SendLater | PickerKind::Snippet | PickerKind::Rewrite | PickerKind::ComposeTools,
+            ) => Anchor::Compose,
             Overlay::Picker(
                 PickerKind::Snooze(_) | PickerKind::Remind(_) | PickerKind::Label(_) | PickerKind::Move(_),
             ) if self.vm.open.is_none() || self.three_panes(window) => {
@@ -88,6 +90,8 @@ impl Workspace {
             Overlay::Picker(PickerKind::Remind(_)) => Some("Remind me if nobody replies by"),
             Overlay::Picker(PickerKind::Label(_)) => Some("Label"),
             Overlay::Picker(PickerKind::Move(_)) => Some("Move to"),
+            Overlay::Picker(PickerKind::Account) => Some("Switch account"),
+            Overlay::Picker(PickerKind::ComposeTools) => Some("Writing tools"),
             Overlay::Picker(PickerKind::GoLabel) => Some("Go to label"),
             Overlay::Picker(PickerKind::Unsubscribe { foreign: true, .. }) => {
                 Some("Check the address: it is not at the sender's domain")
@@ -110,7 +114,7 @@ impl Workspace {
         let anchor = if picker { self.anchor(window) } else { Anchor::Centre };
         let row_h = if picker { 32. } else { 40. };
         let width = match (&self.overlay, anchor) {
-            (Overlay::Picker(PickerKind::Snippet), _) => 400.,
+            (Overlay::Picker(PickerKind::Account | PickerKind::Snippet), _) => 400.,
             (Overlay::Picker(PickerKind::Label(_) | PickerKind::Move(_)), _) => 320.,
             (Overlay::Picker(_), Anchor::Row(_) | Anchor::Compose) => 280.,
             _ => 560.,
@@ -146,6 +150,11 @@ impl Workspace {
                     .text_color(if active { t.fg } else { t.secondary })
                     .when(active, move |d| d.bg(surface_strong))
                     .when(item.checked, |d| d.child(icon("check", 13., t.fg)))
+                    .when(
+                        matches!(self.overlay, Overlay::Picker(PickerKind::Account))
+                            && item.id != crate::commands::ids::GO_ACCOUNT_PREFIX,
+                        |d| d.child(avatar(&t, None, &item.label, 20.)),
+                    )
                     .child(div().flex_1().min_w(px(0.)).truncate().child(item.label.clone()))
                     .when_some(item.hint.clone().filter(|_| hint_caps.is_none()), |d, h| {
                         d.child(
@@ -260,7 +269,13 @@ impl Workspace {
                     gpui::MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 )
-                .child(div().absolute().bottom(px(64.)).right(px(32.)).child(appear(panel, "popover-in", reduce)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(if self.three_panes(window) { 64. } else { 80. }))
+                        .right(px(32.))
+                        .child(appear(panel, "popover-in", reduce)),
+                )
                 .into_any_element(),
         }
     }
@@ -322,9 +337,7 @@ impl Workspace {
     fn compose_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let t = self.theme;
         let ai_strip = self.render_compose_ai(window, cx);
-        let tools = self.render_compose_tools(cx);
         let c = self.compose.as_ref()?;
-        let km = self.settings.keymap.keymap();
         let row = |name: &str, f: &gpui::Entity<super::input::TextField>, window: &Window, cx: &gpui::App| {
             let focused = f.focus_handle(cx).is_focused(window);
             div()
@@ -401,19 +414,18 @@ impl Workspace {
                     .items_center()
                     .gap(px(10.))
                     .pb(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(title))
                     .child(div().flex_1())
                     .child(
                         div()
+                            .min_w(px(0.))
+                            .truncate()
                             .text_size(px(styles::META.size))
                             .text_color(t.muted)
-                            .child(if saved { format!("Draft saved · from {from}") } else { format!("from {from}") }),
+                            .child(if saved { format!("Draft saved · from {from}") } else { format!("From {from}") }),
                     )
                     .child(
-                        div()
-                            .id("compose-close")
-                            .cursor_pointer()
-                            .child(keys(&t, &caps(sc::COMPOSE_CLOSE, km)))
+                        action(&t, "compose-close", "Close")
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_CLOSE, window, cx))),
                     ),
             )
@@ -424,7 +436,7 @@ impl Workspace {
                         .cursor_pointer()
                         .text_size(px(styles::META.size))
                         .text_color(t.muted)
-                        .child("Cc Bcc")
+                        .child("Cc / Bcc")
                         .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_CC, window, cx))),
                 )
             }))
@@ -434,7 +446,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .py(px(12.))
-                    .min_h(px(200.))
+                    .min_h(px(80.))
                     .text_size(px(styles::READING.size))
                     .line_height(px(styles::READING.size * styles::READING.line_height))
                     .child(c.body.clone()),
@@ -456,37 +468,24 @@ impl Workspace {
                     .child(
                         pill(&t, "send", "Send", Kind::Ink)
                             .h(px(30.))
-                            .pr(px(6.))
-                            .child(
-                                div().flex().gap(px(3.)).children(caps(sc::COMPOSE_SEND, km).into_iter().map(|k| {
-                                    kbd(&t, k).bg(t.fg).border_color(t.secondary).text_color(t.bg)
-                                })),
-                            )
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_SEND, window, cx))),
                     )
                     .child(
-                        pill(&t, "later", "Send later", Kind::Secondary)
-                            .h(px(30.))
-                            .pr(px(6.))
-                            .child(keys(&t, &caps(sc::COMPOSE_SEND_LATER, km)))
+                        action(&t, "later", "Send later")
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_SEND_LATER, window, cx))),
                     )
-                    .child(tools)
-                    .child(div().flex_1())
-                    // The body is markdown (D-141): a quiet note, no toolbar.
-                    .child(crumb(&t, "Markdown"))
                     .child(
-                        div()
-                            .id("attach")
-                            .size(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(akatsuki_tokens::radius::MD))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.surface))
-                            .child(icon("paperclip", 15., t.muted))
+                        action(&t, "attach", "Attach")
+                            .child(icon("paperclip", 14., t.tertiary))
                             .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_ATTACH, window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        action(&t, "writing-tools", "Tools")
+                            .child(icon("chevron-up", 12., t.tertiary))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_palette(Overlay::Picker(PickerKind::ComposeTools), window, cx)
+                            })),
                     ),
             );
         Some(panel)
@@ -522,7 +521,7 @@ impl Workspace {
                 .right(px(24.))
                 .bottom(px(16.))
                 .w(px(620.))
-                .h(px(560.))
+                .h(px((f32::from(window.viewport_size().height) - 32.).min(560.)))
                 .child(
                     panel
                         .size_full()
@@ -535,7 +534,7 @@ impl Workspace {
         )
     }
 
-    fn render_bottom(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+    fn render_bottom(&mut self, lift: f32, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let t = self.theme;
         let now = now_ms();
         let km = self.settings.keymap.keymap();
@@ -557,7 +556,6 @@ impl Workspace {
         };
         // Bottom-left of the list pane, 12 px above the window's foot (above the status pill while it is up);
         // never over the reader.
-        let lift = if self.status_line().is_some() { super::status::PILL_CLEARANCE } else { 0. };
         let mut stack = div()
             .absolute()
             .bottom(px(12. + lift))
@@ -567,7 +565,9 @@ impl Workspace {
             .items_start()
             .gap(px(8.));
         let mut any = false;
-        if let Some(p) = &self.pending_send {
+        if let Some(p) = &self.pending_send
+            && now < p.undo_until
+        {
             any = true;
             let left = p.seconds_left(now);
             stack = stack.child(
@@ -638,7 +638,6 @@ impl Workspace {
                     .when(!toast.undo && !error, |d| d.pr(px(14.))),
             );
         }
-        let _ = window;
         any.then(|| appear(stack, "toast-in", self.reduce_motion))
     }
 
@@ -657,15 +656,11 @@ impl Workspace {
             Overlay::Settings(tab) => out.push(self.render_settings(tab, window, cx)),
             Overlay::None => {}
         }
-        if self.signed_in()
-            && let Some(p) = self.render_status_pill(cx)
-        {
-            out.push(p);
-        }
-        if self.signed_in()
-            && let Some(b) = self.render_bottom(window, cx)
-        {
-            out.push(b);
+        if self.signed_in() {
+            let status = self.render_status_pill();
+            let lift = if status.is_some() { super::status::PILL_CLEARANCE } else { 0. };
+            out.extend(status);
+            out.extend(self.render_bottom(lift, cx));
         }
         out
     }
@@ -721,25 +716,31 @@ impl Workspace {
             let (line, egress, recording) = match d {
                 crate::backend::DictationState::Recording { started_ms, egress } => {
                     let secs = (now_ms() - started_ms).max(0) / 1000;
-                    (format!("Listening… {}:{:02} · Dictate again to stop", secs / 60, secs % 60), egress.clone(), true)
+                    (format!("Listening… {}:{:02}", secs / 60, secs % 60), egress.clone(), true)
                 }
                 crate::backend::DictationState::Transcribing { egress } => {
                     ("Transcribing…".to_owned(), egress.clone(), false)
                 }
                 _ => (String::new(), String::new(), false),
             };
-            strip = strip
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(styles::META.size))
-                        .text_color(t.tertiary)
-                        .when(recording, |d| d.child(div().size(px(6.)).rounded_full().bg(t.dawn)))
-                        .child(line),
-                )
-                .when(!egress.is_empty(), |d| d.child(note(egress)));
+            strip =
+                strip
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(styles::META.size))
+                            .text_color(t.tertiary)
+                            .when(recording, |d| d.child(div().size(px(6.)).rounded_full().bg(t.dawn)))
+                            .child(line)
+                            .when(recording, |d| {
+                                d.child(action(&t, "stop-dictation", "Stop").on_click(
+                                    cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_DICTATE, window, cx)),
+                                ))
+                            }),
+                    )
+                    .when(!egress.is_empty(), |d| d.child(note(egress)));
         }
         if c.ai_undo.is_some() && c.ai_edit.is_none() {
             any = true;
@@ -757,43 +758,5 @@ impl Workspace {
             );
         }
         any.then(|| strip.into_any_element())
-    }
-
-    /// Ghost buttons beside Send: snippet, write with AI, rewrite, dictate.
-    fn render_compose_tools(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let t = self.theme;
-        let km = self.settings.keymap.keymap();
-        let recording = self.backend.is_recording();
-        let tool = |id: &'static str, text: &str, command: &'static str| {
-            let surface = t.surface;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(akatsuki_tokens::radius::MD))
-                .cursor_pointer()
-                .text_size(px(styles::META.size))
-                .text_color(t.tertiary)
-                .hover(move |s| s.bg(surface))
-                .when(command == sc::COMPOSE_DICTATE && recording, |d| {
-                    d.child(div().size(px(6.)).rounded_full().bg(t.dawn))
-                })
-                .child(text.to_owned())
-                .child(keys(&t, &caps(command, km)))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(2.))
-            .child(tool("tool-ai", "Write with AI", sc::COMPOSE_AI_WRITE))
-            .child(tool("tool-snippet", "Snippet", sc::COMPOSE_SNIPPET))
-            .child(tool("tool-rewrite", "Rewrite", sc::COMPOSE_REWRITE))
-            .child(tool("tool-dictate", if recording { "Stop" } else { "Dictate" }, sc::COMPOSE_DICTATE))
-            .into_any_element()
     }
 }

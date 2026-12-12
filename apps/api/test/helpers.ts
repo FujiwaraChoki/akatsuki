@@ -52,6 +52,8 @@ export class FakeConvex implements ConvexGateway {
   trialEnds: string[] = [];
   stripeCustomerId: string | undefined;
   trialUsedAt: number | undefined;
+  billingToken?: string;
+  canceledCustomerId?: string;
 
   async aiPrecheck(a: { userId: string; feature: string; tier: string; estCostMicros: number }) {
     this.prechecks.push(a);
@@ -74,6 +76,18 @@ export class FakeConvex implements ConvexGateway {
   }
   async linkStripeCustomer(a: { stripeCustomerId: string }) {
     this.stripeCustomerId = a.stripeCustomerId;
+    return null;
+  }
+  async beginBillingChange(a: { token: string }) {
+    if (this.billingToken) return false;
+    this.billingToken = a.token;
+    this.canceledCustomerId = undefined;
+    return true;
+  }
+  async endBillingChange(a: { token: string; canceledCustomerId?: string }) {
+    if (this.billingToken !== a.token) throw new Error("lease lost");
+    this.billingToken = undefined;
+    this.canceledCustomerId = a.canceledCustomerId;
     return null;
   }
   async recordStripeEvent(a: { eventId: string }) {

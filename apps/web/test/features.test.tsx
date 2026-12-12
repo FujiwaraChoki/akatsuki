@@ -58,6 +58,21 @@ beforeEach(() => {
 });
 
 describe("compose", () => {
+  it("keeps focus on Subject when a mailbox update arrives after adding a recipient", async () => {
+    const { backend } = setup();
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("c");
+    const dialog = await screen.findByRole("dialog", { name: "New message" });
+    const to = within(dialog).getByRole("combobox", { name: "To" });
+    const subject = within(dialog).getByLabelText("Subject");
+    await waitFor(() => expect(document.activeElement).toBe(to));
+    fireEvent.change(to, { target: { value: "lena@example.org" } });
+    act(() => subject.focus());
+    act(() => backend.store.emit());
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(document.activeElement).toBe(subject);
+  });
+
   it("c opens the composer; Ctrl+Enter sends with Undo; z brings the draft back", async () => {
     const { user, backend } = setup();
     await screen.findByRole("listbox", { name: /Inbox conversations/ });
@@ -180,7 +195,13 @@ describe("compose with AI", () => {
     await user.type(body, "Hi Lena, ");
     // This account is on the older consent, so the conversation is prepared on request (D-143).
     await user.click(await screen.findByRole("button", { name: /^Prepare/ }));
-    await screen.findByRole("button", { name: /Sounds good/ }, { timeout: 4000 });
+    // The label can stream in before the reply is complete and its shortcut is active.
+    const suggestion = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: /Sounds good/ },
+      { timeout: 4000 },
+    );
+    await waitFor(() => expect(suggestion.disabled).toBe(false));
     // 1, 2, 3 work while the docked composer is open (it is a dialog, but not a modal one).
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     key("1");
@@ -200,7 +221,7 @@ describe("compose with AI", () => {
     const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
     await user.type(body, "First sentence here. Second one is long.");
     // First Light (D-487): the rewrite options live in the Write-with-AI popover, not a strip.
-    await user.click(within(dialog).getByRole("button", { name: "Rewrite and dictate" }));
+    await user.click(within(dialog).getByRole("button", { name: /^Rewrite/ }));
     await user.click(within(dialog).getByRole("button", { name: "Shorter" }));
     await waitFor(() => expect(body.value).toBe("First sentence here."));
   });
@@ -303,6 +324,34 @@ describe("settings", () => {
 });
 
 describe("AI", () => {
+  it("keeps the default provider visible and lets a single feature use a different model", async () => {
+    const { user, backend } = setup("/settings/ai");
+    await user.click(await screen.findByRole("button", { name: "Use Akatsuki AI" }));
+    await screen.findByRole("combobox", { name: "Default provider" });
+    expect(screen.queryByLabelText("Default model")).toBeNull();
+    const customize = screen.getByText("Customize by feature");
+    expect(customize.closest("details")?.open).toBe(false);
+    await user.selectOptions(screen.getByLabelText("Add a provider"), "ollama");
+    await user.type(screen.getByLabelText("Model"), "llama3.2");
+    await user.click(screen.getByRole("button", { name: "Add provider" }));
+    await screen.findByText("Ollama (local) added.");
+    await user.click(customize);
+    const briefProvider = screen.getByLabelText("Conversation briefs provider");
+    await user.selectOptions(briefProvider, "Ollama (local)");
+    const model = await screen.findByLabelText("Conversation briefs model");
+    await user.type(model, "other-model");
+    await user.tab();
+    const routes = () => backend.store.extras.aiSettings?.routes;
+    await waitFor(() =>
+      expect(routes()?.find((r) => r.feature === "thread_brief")?.model).toBe("other-model"),
+    );
+    expect(screen.getByRole("row", { name: /Conversation briefs Stays on this device/ })).toBeTruthy();
+    await user.selectOptions(briefProvider, "");
+    await waitFor(() => expect(routes()?.map((r) => r.feature)).toEqual(["default"]));
+    expect(screen.queryByLabelText("Conversation briefs model")).toBeNull();
+    expect(backend.store.extras.aiSettings?.consent.grantedAt).toBeUndefined();
+  });
+
   const PROFILE = "11111111-1111-4111-8111-111111111111";
   const aiOn = (backend: ReturnType<typeof setup>["backend"], consent: Record<string, unknown> = {}) =>
     act(() => {

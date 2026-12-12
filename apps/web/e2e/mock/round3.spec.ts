@@ -2,19 +2,7 @@
 // palette, the search field follows the list on screen, labels can be created from the picker and renamed or
 // deleted in Settings, and phone toasts stay clear of the top controls.
 import { expect, type Page, test } from "@playwright/test";
-import { connectGmailToInbox } from "../onboarding.ts";
-
-const CODE = "123456";
-
-async function onboard(page: Page) {
-  await page.goto("/");
-  await page.getByLabel("Email").fill("you@example.com");
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await page.getByLabel("Code").fill(CODE);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await connectGmailToInbox(page);
-  await expect(page.getByRole("listbox", { name: "Inbox conversations" })).toBeVisible();
-}
+import { onboard } from "../onboarding";
 
 const inbox = (page: Page) => page.getByRole("listbox", { name: "Inbox conversations" });
 const composer = (page: Page) => page.getByRole("dialog", { name: /New message|Reply|Forward/ });
@@ -143,7 +131,7 @@ test("phones: toasts dock at the bottom, clear of the search field and a thread'
   await inbox(page).focus();
   await page.keyboard.press("e");
   await clear("Archived.", page.getByRole("combobox", { name: "Search mail" }));
-  // In a thread: the toolbar (archive, trash, snooze, star, labels) stays reachable.
+  // In a thread: the toolbar stays reachable.
   await inbox(page).focus();
   await page.keyboard.press("Enter");
   const toolbar = page.locator(".ak-thread__toolbar");

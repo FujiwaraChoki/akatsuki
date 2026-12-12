@@ -40,17 +40,17 @@ fn keys(state: &AppState) -> Result<TokenKeys, ApiError> {
     })
 }
 
-/// The pref and granted scopes, at most [`crate::avatars::CONTEXT_TTL`] old.
+/// Read the setting and grants afresh for each batch or photo fetch. An opt-out must
+/// take effect even while a previously issued URL and its cached PNG are still valid.
 async fn context(svc: &Services, user_id: &str) -> Result<UserContext, ApiError> {
-    if let Some(c) = svc.avatars.cached_context(user_id) {
-        return Ok(c);
-    }
     let c = svc
         .api
         .user_context(&UserContextArgs { user_id: user_id.to_owned() })
         .await
         .map_err(|e| convex_api_error(&e))?;
-    svc.avatars.remember_context(user_id, &c);
+    if !c.entitlement.hosted_sync {
+        return Err(ApiError::new(ErrorCode::NotEntitled));
+    }
     Ok(c)
 }
 
@@ -82,7 +82,7 @@ async fn account_photo(
     // Only the account's own actor holds its tokens; another user's account never matches (checked before
     // the cache, so a cached photo is never served across users either).
     let handle = svc.registry.get(account).filter(|h| h.user_id() == user_id)?;
-    let key = CacheKey::Photo(account.as_str().to_owned(), email.to_owned());
+    let key = CacheKey::Photo(account.as_str().to_owned(), email.to_owned(), sources);
     if let Some(hit) = svc.avatars.cache.get(&key) {
         return hit;
     }
@@ -122,6 +122,7 @@ async fn account_photo(
         outcome("found");
     } else if had_photo {
         outcome("decode_failed");
+        return None;
     }
     svc.avatars.cache.put(key, png.clone(), if png.is_some() { PHOTO_TTL } else { NO_PHOTO_TTL });
     png
@@ -154,11 +155,6 @@ pub async fn lookup(
     let svc = services(&state.services)?;
     let keys = keys(&state)?;
     let base = public_base(&state.config)?.trim_end_matches('/').to_owned();
-    // One context read (cached briefly) serves the entitlement check and the photo settings.
-    let ctx = context(svc, &user.user_id).await?;
-    if !ctx.entitlement.hosted_sync {
-        return Err(ApiError::new(ErrorCode::NotEntitled));
-    }
     // Requested keys as sent (trimmed, lowercase); invalid addresses answer `null`.
     let requested: Vec<(String, Option<String>)> = body
         .emails
@@ -174,6 +170,7 @@ pub async fn lookup(
         requested.iter().filter_map(|(_, v)| v.clone()).filter(|e| seen.insert(e.clone())).collect()
     };
     svc.limits.avatars(&user.user_id, u32::try_from(unique.len()).unwrap_or(u32::MAX))?;
+    let ctx = context(svc, &user.user_id).await?;
     let accounts = photo_accounts(&ctx);
     let h = user_hash(&user.user_id);
     let exp = url_expiry(now_ms());

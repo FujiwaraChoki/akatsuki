@@ -3,7 +3,7 @@
 // (`POST /v1/billing/checkout`, `/portal`); the entitlement updates live from Convex once Stripe's webhook lands.
 // Self-hosted servers run without billing. The onboarding step for new hosted users is `CheckoutStep`.
 import { Button, errorMessage, Heading, useToast } from "@akatsuki/ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useBackend } from "../../backend/context.tsx";
 import type { BillingInfo, MeView } from "../../backend/types.ts";
 import { codeOf } from "../../components/ErrorState.tsx";
@@ -11,14 +11,23 @@ import { fullDate } from "../../lib/format.ts";
 import { Row, Section } from "../ui.tsx";
 
 export const PRICE_COPY = "Akatsuki Pro is $20 a month after a 14-day free trial.";
-const CHECKOUT_FLAG = "ak:checkout-started";
+const RENEWAL_PRICE = "Akatsuki Pro is $20 a month.";
+const SUBSCRIBE = "Subscribe for $20 a month";
 const money = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
+function returnedFromCheckout() {
+  const params = new URLSearchParams(window.location.search);
+  return params.has("session_id") || params.get("checkout") === "done";
+}
 
 /** The Tilly visitor id akatsuki.vc set on `.akatsuki.vc`, sent with checkout so Tilly can tell which page
  *  or source led to the subscription (D-139). */
 export function tillyVisitorId(cookie = document.cookie): string | undefined {
   const m = /(?:^|; )tilly_visitor_id=([^;]*)/.exec(cookie);
-  return m?.[1] ? decodeURIComponent(m[1]) : undefined;
+  try {
+    return m?.[1] ? decodeURIComponent(m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Starts Stripe Checkout (or the portal) and leaves the app; resolves only on failure. */
@@ -29,17 +38,11 @@ function useBillingActions() {
   const go = async (kind: "checkout" | "portal") => {
     setBusy(kind);
     try {
-      const visitorId = tillyVisitorId();
+      const visitorId = kind === "checkout" ? tillyVisitorId() : undefined;
       const { url } =
         kind === "checkout"
           ? await backend.api.checkout(visitorId ? { visitorId } : {})
           : await backend.api.portal();
-      if (kind === "checkout")
-        try {
-          sessionStorage.setItem(CHECKOUT_FLAG, String(Date.now()));
-        } catch {
-          /* ignore */
-        }
       window.location.assign(url);
     } catch (e) {
       const code = codeOf(e);
@@ -90,7 +93,7 @@ export function describePlan(info: BillingInfo, tz: string): { title: string; de
           "Syncing is paused. Your mail stays with your provider; Akatsuki deletes its copy of your metadata 30 days after the end.",
       };
     default:
-      return { title: "No plan", detail: PRICE_COPY };
+      return { title: "No plan", detail: b.trialUsedAt !== undefined ? RENEWAL_PRICE : PRICE_COPY };
   }
 }
 
@@ -98,32 +101,33 @@ export function BillingSection({ me }: { me: MeView }) {
   const backend = useBackend();
   const info = backend.useBilling();
   const { go, busy, configured } = useBillingActions();
-  const [returned] = useState(() => new URLSearchParams(window.location.search).has("session_id"));
   if (!info) return null;
   const plan = describePlan(info, me.profile.timezone);
-  const subscribed =
-    info.entitlement.state === "trialing" ||
-    info.entitlement.state === "active" ||
-    info.entitlement.state === "grace";
+  const subscribed = !["none", "canceled", "incomplete_expired"].includes(info.billing.status);
+  const used = info.billing.trialUsedAt !== undefined;
   const selfhost = info.entitlement.state === "selfhost";
+  const confirming = !selfhost && !subscribed && returnedFromCheckout();
   return (
     <Section
       title="Billing"
-      description={selfhost ? undefined : `${PRICE_COPY} Card required for the trial; cancel any time.`}
+      description={
+        selfhost || confirming
+          ? undefined
+          : used
+            ? `${RENEWAL_PRICE} Cancel any time.`
+            : `${PRICE_COPY} Card required for the trial. Cancel any time.`
+      }
     >
-      {returned && !subscribed && (
-        <p className="ak-banner" role="status">
-          Thanks. Stripe is confirming your subscription; this page updates by itself.
-        </p>
-      )}
       <div className="ak-plan">
         <Heading level={3} variant="heading" className="ak-plan__title">
-          {plan.title}
+          {confirming ? "Confirming subscription" : plan.title}
         </Heading>
-        <p className="ak-settings__hint">{plan.detail}</p>
+        <p className="ak-settings__hint" role={confirming ? "status" : undefined}>
+          {confirming ? "This page updates once Stripe confirms your subscription." : plan.detail}
+        </p>
         {!selfhost && (
           <div className="ak-settings__actions">
-            {subscribed ? (
+            {subscribed || confirming ? (
               <Button loading={busy === "portal"} disabled={!configured} onClick={() => void go("portal")}>
                 Manage billing
               </Button>
@@ -134,7 +138,7 @@ export function BillingSection({ me }: { me: MeView }) {
                 disabled={!configured}
                 onClick={() => void go("checkout")}
               >
-                {info.billing.trialUsedAt ? "Subscribe for $20 a month" : "Start 14-day free trial"}
+                {used ? SUBSCRIBE : "Start 14-day free trial"}
               </Button>
             )}
             {!configured && (
@@ -173,32 +177,20 @@ export function CheckoutStep() {
   const backend = useBackend();
   const me = backend.useMe();
   const { go, busy, configured } = useBillingActions();
-  const [waiting] = useState(() => {
-    try {
-      const at = Number(sessionStorage.getItem(CHECKOUT_FLAG));
-      return Number.isFinite(at) && Date.now() - at < 30 * 60_000;
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    if (me && me.profile.onboarding !== "checkout")
-      try {
-        sessionStorage.removeItem(CHECKOUT_FLAG);
-      } catch {
-        /* ignore */
-      }
-  }, [me]);
+  const waiting = returnedFromCheckout();
+  const used = me?.billing.trialUsedAt !== undefined;
   // Rendered inside the onboarding shell (dot, steps, horizon and "Sign out" come from there).
   return (
     <>
       <Heading level={1} variant="display" className="ak-onboarding__title ak-onboarding__title--step">
-        {waiting ? "Almost there." : "Start your trial."}
+        {waiting ? "Almost there." : used ? "Subscribe to Pro." : "Start your trial."}
       </Heading>
       <p className="ak-onboarding__lede">
         {waiting
-          ? "Stripe is confirming your trial. This page moves on by itself in a few seconds."
-          : `${PRICE_COPY} Your card is needed up front and you can cancel any time before the trial ends.`}
+          ? "Stripe is confirming your subscription. This page moves on by itself in a few seconds."
+          : used
+            ? `${RENEWAL_PRICE} You have already used your trial. Payment starts when you subscribe.`
+            : `${PRICE_COPY} Your card is needed up front and you can cancel any time before the trial ends.`}
       </p>
       <ul className="ak-plan__features ak-onboarding__features">
         <li>Gmail, Outlook and IMAP in one keyboard-first inbox</li>
@@ -209,11 +201,11 @@ export function CheckoutStep() {
         <Button
           variant="brand"
           size="lg"
-          loading={busy === "checkout"}
+          loading={busy !== null}
           disabled={!configured}
-          onClick={() => void go("checkout")}
+          onClick={() => void go(waiting ? "portal" : "checkout")}
         >
-          {waiting ? "Open checkout again" : "Start 14-day free trial"}
+          {waiting ? "Manage billing" : used ? SUBSCRIBE : "Start 14-day free trial"}
         </Button>
       </div>
       {!configured && <p className="ak-onboarding__error">Billing is not configured in this build.</p>}

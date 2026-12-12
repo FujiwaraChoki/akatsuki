@@ -1,5 +1,5 @@
 // Runtime configuration from the environment (names in ARCHITECTURE §18 and infra/api.env.example).
-// Values are never logged; `describeConfig` reports only which optional integrations are present.
+// Values are never logged. Report integration presence and Stripe key type for deployment checks.
 import { z } from "zod";
 
 const csv = (v: string | undefined) =>
@@ -103,11 +103,14 @@ function splitHostPort(addr: string): [string, string] {
 }
 
 export function describeConfig(c: ApiConfig) {
+  const key = /^(rk|sk)_(test|live)_/.exec(c.stripeSecretKey ?? "");
   return {
     managedAi: Boolean(c.openrouterApiKey),
     transcription: Boolean(c.openaiApiKey),
     billing: c.billing,
     stripe: Boolean(c.stripeSecretKey && c.stripeWebhookSecret),
+    stripeKeyMode: key?.[2] ?? (c.stripeSecretKey ? "unknown" : "unset"),
+    stripeRestricted: key?.[1] === "rk",
     workerTriage: Boolean(c.workerServiceJwks),
     corsOrigins: c.corsOrigins.length,
   };

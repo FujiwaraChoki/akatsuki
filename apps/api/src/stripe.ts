@@ -21,8 +21,9 @@ export function normalizeStatus(status: string): BillingStatus {
 export interface BillingProvider {
   /** Verifies the `stripe-signature` header against the raw body; throws on any mismatch. */
   constructEvent(rawBody: string, signature: string): Stripe.Event;
-  /** The customer's most recent subscription (any status), re-fetched so event order never matters. */
+  /** The most recent nonterminal subscription, falling back to the last ended plan. */
   latestSubscription(customerId: string): Promise<Stripe.Subscription | null>;
+  expireCheckouts(customerId: string): Promise<void>;
   createCustomer(a: { email: string; userId: string }): Promise<string>;
   createCheckout(a: {
     customerId: string;
@@ -32,7 +33,8 @@ export interface BillingProvider {
     visitorId?: string;
   }): Promise<string>;
   createPortal(customerId: string): Promise<string>;
-  cancel(customerId: string, immediately: boolean): Promise<void>;
+  /** Returns whether Stripe observed a trial or active plan, even if webhooks have not arrived. */
+  cancel(customerId: string, immediately: boolean): Promise<boolean>;
 }
 
 const ms = (s: number | null | undefined) => (typeof s === "number" ? s * 1000 : undefined);
@@ -112,15 +114,30 @@ export function createStripeBilling(opts: {
     return id;
   }
 
+  const subscriptions = (customer: string) =>
+    stripe.subscriptions.list({ customer, status: "all", limit: 100 });
   async function latestSubscription(customerId: string) {
-    const list = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 1 });
-    return list.data[0] ?? null;
+    let latest: Stripe.Subscription | null = null;
+    for await (const sub of subscriptions(customerId)) {
+      latest ??= sub;
+      if (sub.status !== "canceled" && sub.status !== "incomplete_expired") return sub;
+    }
+    return latest;
+  }
+  async function expireCheckouts(customer: string) {
+    // Old Checkout links must not create another subscription after a retry or account deletion.
+    for await (const session of stripe.checkout.sessions.list({ customer, status: "open", limit: 100 })) {
+      if (session.mode !== "subscription") continue;
+      const expired = await stripe.checkout.sessions.expire(session.id);
+      if (expired.status !== "expired") throw new Error("Stripe did not confirm checkout expiration");
+    }
   }
 
   return {
     constructEvent: (rawBody, signature) =>
       stripe.webhooks.constructEvent(rawBody, signature, opts.webhookSecret),
     latestSubscription,
+    expireCheckouts,
     async createCustomer({ email, userId }) {
       const customer = await stripe.customers.create({ email, metadata: { userId } });
       return customer.id;
@@ -154,13 +171,18 @@ export function createStripeBilling(opts: {
       return portal.url;
     },
     async cancel(customerId, immediately) {
-      const list = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 10 });
-      for (const sub of list.data) {
-        if (!["trialing", "active", "past_due", "unpaid", "incomplete", "paused"].includes(sub.status))
-          continue;
-        if (immediately) await stripe.subscriptions.cancel(sub.id);
-        else await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true });
+      if (immediately) await expireCheckouts(customerId);
+      let trialUsed = false;
+      // The SDK async iterator visits every page, including older still-billable plans.
+      for await (const sub of subscriptions(customerId)) {
+        if (sub.trial_end != null || sub.status === "trialing" || sub.status === "active") trialUsed = true;
+        if (sub.status === "canceled" || sub.status === "incomplete_expired") continue;
+        if (immediately) {
+          const canceled = await stripe.subscriptions.cancel(sub.id);
+          if (canceled.status !== "canceled") throw new Error("Stripe did not confirm cancellation");
+        } else await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true });
       }
+      return trialUsed;
     },
   };
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBackend } from "../backend/context.tsx";
 import type { AccountId, HomeResult, ThreadId, ThreadRow } from "../backend/types.ts";
-import { useComposer } from "../compose/store.ts";
+import { composer } from "../compose/store.ts";
 import { dayStartOf, type HomeItemView, mergeHome } from "./model.ts";
 
 export interface HandledBatch {
@@ -12,6 +12,8 @@ export interface HandledBatch {
   verb: string;
   /** Names for the line ("Mia, Kofi"). */
   names: string[];
+  /** Keep a scheduled reply folded only while it remains scheduled on the server. */
+  scheduledClientSendId?: string;
 }
 
 const NO_ITEMS: HomeResult["items"] = [];
@@ -71,9 +73,19 @@ export function useHomeState(opts: {
   // Gone entirely (deleted, moved to another account): drop it.
   if (fresh) for (const id of seenIds) if (!fresh.some((r) => r._id === id)) seen.current.items.delete(id);
 
-  const [handled, setHandled] = useState<HandledBatch[]>([]);
+  const [batches, setHandled] = useState<HandledBatch[]>([]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new day or mailbox starts a new fold
   useEffect(() => setHandled([]), [scope]);
+  const sends = backend.useSends();
+  const handled = useMemo(
+    () =>
+      batches.filter(
+        (b) =>
+          !b.scheduledClientSendId ||
+          sends?.some((s) => s.clientSendId === b.scheduledClientSendId && s.state === "scheduled"),
+      ),
+    [batches, sends],
+  );
   const handledIds = useMemo(() => new Set(handled.flatMap((b) => b.ids as string[])), [handled]);
 
   // The fresh rows' content, so a new array with the same rows does not rebuild Home.
@@ -89,41 +101,38 @@ export function useHomeState(opts: {
     [serverItems, freshKey, handledIds, myEmails],
   );
 
-  const markHandled = useCallback((rows: readonly ThreadRow[], verb: string) => {
-    if (rows.length === 0) return;
-    setHandled((h) => [
-      ...h,
-      {
-        ids: rows.map((r) => r._id),
-        verb,
-        names: rows.map((r) => r.lastFrom?.name?.split(/\s+/)[0] || r.lastFrom?.email || "(no sender)"),
-      },
-    ]);
-  }, []);
+  const markHandled = useCallback(
+    (rows: readonly ThreadRow[], verb: string, scheduledClientSendId?: string) => {
+      if (rows.length === 0) return;
+      setHandled((h) => [
+        ...h,
+        {
+          ids: rows.map((r) => r._id),
+          verb,
+          ...(scheduledClientSendId && { scheduledClientSendId }),
+          names: rows.map((r) => r.lastFrom?.name?.split(/\s+/)[0] || r.lastFrom?.email || "(no sender)"),
+        },
+      ]);
+    },
+    [],
+  );
   const unhandle = useCallback(
     (ids: readonly string[]) => setHandled((h) => h.filter((b) => !b.ids.some((id) => ids.includes(id)))),
     [],
   );
 
-  // A reply sent from Home (inline or not) handles its item; undoing the send brings it back.
-  const { sends, draft } = useComposer();
-  const sentRef = useRef(new Set<string>());
-  useEffect(() => {
-    for (const s of sends) {
-      const tid = s.draft.threadId;
-      if (!tid || sentRef.current.has(s.clientSendId)) continue;
-      sentRef.current.add(s.clientSendId);
-      const item = items.find((i) => i.thread._id === tid);
-      if (item) markHandled([item.thread], s.kind === "later" ? "Scheduled" : "Replied");
-    }
-  }, [sends, items, markHandled]);
-  useEffect(() => {
-    const tid = draft?.threadId;
-    if (!tid) return;
-    const sent = (b: HandledBatch) =>
-      (b.verb === "Replied" || b.verb === "Scheduled") && b.ids.includes(tid as ThreadId);
-    setHandled((h) => (h.some(sent) ? h.filter((b) => !sent(b)) : h));
-  }, [draft?.threadId]);
+  // The composer's pending sends include requests that can still fail or be undone.
+  useEffect(
+    () =>
+      composer.onSendConfirmed(({ draft, clientSendId }, state) => {
+        if (draft.mode !== "reply" && draft.mode !== "reply_all") return;
+        const item = items.find((i) => i.thread._id === draft.threadId);
+        if (!item) return;
+        if (state === "scheduled") markHandled([item.thread], "Scheduled", clientSendId);
+        else markHandled([item.thread], "Replied");
+      }),
+    [items, markHandled],
+  );
 
   return { items, rest: res?.rest ?? NO_REST, loading: res === undefined, handled, markHandled, unhandle };
 }

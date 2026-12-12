@@ -1,8 +1,5 @@
-// One conversation on Home (D-140, mockup "B · Briefing v3", phone mode): a 36pt avatar with an ink unread dot,
-// the name (600 when unread) and the quiet why line, the "what" line at 15, the subject small in tertiary. Tap opens
-// the conversation; the reply icon opens an inline reply addressed "To {name}" with Send and "Open in composer";
-// a long press selects it and shows Reply, Done and Tomorrow. Swipe right is Done (archive, the ink layer), swipe
-// left is Tomorrow (snooze to tomorrow morning, the neutral layer), like the list rows.
+// Home keeps a short preview in the list. Selection reveals the subject, reason,
+// and actions. Swipe right to archive, left to snooze until tomorrow.
 import type { Avatar } from "@akatsuki/wire";
 import { memo, useCallback, useState } from "react";
 import { type LayoutChangeEvent, Pressable, StyleSheet, TextInput, View } from "react-native";
@@ -20,17 +17,18 @@ import * as haptics from "../lib/haptics";
 import { useTheme } from "../theme/ThemeProvider";
 import type { HomeItemModel } from "../vm/home";
 import { SWIPE_SHORT, type SwipeSides, swipeResult } from "../vm/swipe";
+import { HeaderButton } from "./Header";
 import { Icon } from "./Icon";
 import { SenderAvatar } from "./SenderAvatar";
 import { Button, NO_OUTLINE, Txt } from "./ui";
 
-/** Done (right) and Tomorrow (left); no long swipe. */
+/** Archive (right) and Tomorrow (left); no long swipe. */
 const SIDES: SwipeSides = {
-  leading: { id: "archive", label: "Done", removes: true },
+  leading: { id: "archive", label: "Archive", removes: true },
   trailing: [{ id: "snooze", label: "Tomorrow", removes: true }, null],
 };
 
-export type HomeAction = "reply" | "done" | "tomorrow" | "open";
+export type HomeAction = "reply" | "archive" | "tomorrow" | "open";
 
 export interface HomeItemProps {
   model: HomeItemModel;
@@ -71,14 +69,14 @@ function HomeItemImpl({
   const [width, setWidth] = useState(0);
   const x = useSharedValue(0);
   const stage = useSharedValue(0);
-  const surface = selected ? t.colors.surfaceStrong : t.colors.background;
+  const surface = selected ? t.colors.surface : t.colors.background;
 
   const release = useCallback(
     (dx: number) => {
       const action = swipeResult(dx, width, SIDES);
       if (action) {
         haptics.impact();
-        onAction(model.id, action.id === "archive" ? "done" : "tomorrow");
+        onAction(model.id, action.id === "archive" ? "archive" : "tomorrow");
         // The item normally leaves Home at once; if the action could not run it stays, so bring it back.
         setTimeout(() => {
           x.value = reduced ? 0 : withSpring(0, { damping: 20, stiffness: 300 });
@@ -135,39 +133,26 @@ function HomeItemImpl({
   );
 
   const body = (
-    <View style={{ flex: 1, minWidth: 0, opacity: model.pending ? 0.8 : 1 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, paddingRight: 28 }}>
+    <View style={{ flex: 1, minWidth: 0, opacity: model.pending ? 0.75 : 1 }}>
+      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, paddingRight: replying ? 0 : 35 }}>
         <Txt
+          variant={model.unread ? "unread" : "bodyStrong"}
           numberOfLines={1}
-          style={[
-            model.unread ? t.text.unread : t.text.bodyStrong,
-            { fontSize: 14, lineHeight: 19, flexShrink: 1 },
-          ]}
+          style={{ fontSize: 17, lineHeight: 22, flexShrink: 1 }}
         >
           {model.name}
         </Txt>
-        <Txt variant="meta" tone="tertiary" numberOfLines={1} style={{ flexShrink: 2 }}>
-          {model.why}
+        <Txt variant="meta" tone="muted" numberOfLines={1} style={{ fontSize: 13, flexShrink: 2 }}>
+          {model.detail}
         </Txt>
       </View>
-      {model.what ? (
-        <Txt
-          variant="body"
-          numberOfLines={replying || selected ? undefined : 4}
-          style={{ marginTop: 5, fontSize: 15, lineHeight: 23 }}
-        >
-          {model.what}
-        </Txt>
-      ) : null}
-      <Txt variant="caption" tone="tertiary" numberOfLines={1} style={{ marginTop: 4, fontSize: 12.5 }}>
-        {model.subject}
+      <Txt variant="body" tone="secondary" numberOfLines={selected ? undefined : 2} style={{ marginTop: 3 }}>
+        {model.what || model.subject}
       </Txt>
-      {selected && !replying ? (
-        <View style={{ flexDirection: "row", gap: t.space[1], paddingTop: 14, flexWrap: "wrap" }}>
-          <Button title="Reply" compact onPress={() => onAction(model.id, "reply")} />
-          <Button title="Done" compact onPress={() => onAction(model.id, "done")} />
-          <Button title="Tomorrow" compact onPress={() => onAction(model.id, "tomorrow")} />
-        </View>
+      {model.what && selected ? (
+        <Txt variant="meta" tone="muted" numberOfLines={1} style={{ marginTop: 5 }}>
+          {model.subject}
+        </Txt>
       ) : null}
     </View>
   );
@@ -194,7 +179,7 @@ function HomeItemImpl({
         >
           <Icon name="archive" color={t.colors.background} />
           <Txt variant="bodyStrong" tone="inverse">
-            Done
+            Archive
           </Txt>
         </Animated.View>
         <Animated.View
@@ -230,16 +215,16 @@ function HomeItemImpl({
             accessibilityState={{ selected }}
             accessibilityActions={[
               { name: "reply", label: "Reply" },
-              { name: "done", label: "Done" },
-              { name: "tomorrow", label: "Tomorrow" },
+              { name: "archive", label: "Archive" },
+              { name: "tomorrow", label: "Snooze until tomorrow" },
             ]}
             onAccessibilityAction={(e) => onAction(model.id, e.nativeEvent.actionName as HomeAction)}
             style={({ pressed }) => ({
               flexDirection: "row",
               gap: 12,
               paddingHorizontal: 12,
-              paddingTop: 14,
-              paddingBottom: replying ? 6 : 14,
+              paddingTop: 15,
+              paddingBottom: replying || selected ? 8 : 15,
               backgroundColor: pressed && !selected ? t.colors.surface : surface,
             })}
           >
@@ -254,33 +239,43 @@ function HomeItemImpl({
             </View>
             {body}
           </Pressable>
-          {/* Above the row's press target, so the icon is its own button. */}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Reply to ${model.name}`}
-            onPress={() => onAction(model.id, "reply")}
-            hitSlop={8}
-            style={({ pressed }) => ({
-              position: "absolute",
-              top: 6,
-              right: 4,
-              width: 40,
-              height: 36,
-              alignItems: "center",
-              justifyContent: "center",
-              opacity: pressed ? 0.55 : 1,
-            })}
-          >
-            <Icon name="reply" size={18} color={t.colors.muted} />
-          </Pressable>
+          {!replying ? (
+            <View style={{ position: "absolute", top: 4, right: 0 }}>
+              <HeaderButton
+                label={`Reply to ${model.name}`}
+                icon="reply"
+                onPress={() => onAction(model.id, "reply")}
+              />
+            </View>
+          ) : null}
+          {selected && !replying ? (
+            <View
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingLeft: 54, paddingBottom: 8 }}
+            >
+              <Button
+                title="Archive"
+                variant="ghost"
+                compact
+                icon={<Icon name="archive" size={16} color={t.colors.tertiary} />}
+                onPress={() => onAction(model.id, "archive")}
+              />
+              <Button
+                title="Tomorrow"
+                accessibilityLabel="Snooze until tomorrow"
+                variant="ghost"
+                compact
+                icon={<Icon name="clock" size={16} color={t.colors.tertiary} />}
+                onPress={() => onAction(model.id, "tomorrow")}
+              />
+            </View>
+          ) : null}
           {replying ? (
             <View
               onLayout={(e) => onReplyLayout?.(model.id, e)}
-              style={{ paddingLeft: 60, paddingRight: 12, paddingBottom: 14 }}
+              style={{ paddingHorizontal: 12, paddingBottom: 12 }}
             >
               <ReplyBox
                 to={model.name}
-                firstName={model.firstName}
                 draft={draft}
                 sending={sending}
                 onChange={(v) => onDraft(model.id, v)}
@@ -296,10 +291,9 @@ function HomeItemImpl({
   );
 }
 
-/** The inline reply (mockup `.replybox`): "To {name}", the text, Send, Open in composer, Cancel. */
+/** Keep Send and Cancel on one row, with the full composer beside the recipient. */
 function ReplyBox({
   to,
-  firstName,
   draft,
   sending,
   onChange,
@@ -308,7 +302,6 @@ function ReplyBox({
   onCancel,
 }: {
   to: string;
-  firstName: string;
   draft: string;
   sending: boolean;
   onChange: (text: string) => void;
@@ -321,18 +314,20 @@ function ReplyBox({
   return (
     <View
       style={{
-        borderWidth: 1,
-        borderColor: t.colors.border,
-        borderRadius: t.radius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: t.colors.borderSubtle,
+        borderRadius: 18,
         backgroundColor: t.colors.background,
       }}
     >
-      <Txt variant="caption" tone="muted" style={{ paddingHorizontal: 14, paddingTop: 10 }}>
-        To{" "}
-        <Txt variant="caption" tone="secondary" style={{ fontFamily: t.text.bodyStrong.fontFamily }}>
-          {to}
+      <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 14, minHeight: 44 }}>
+        <Txt variant="meta" tone="secondary" style={{ flex: 1 }}>
+          To {to}
         </Txt>
-      </Txt>
+        {!sending ? (
+          <HeaderButton label="Open in composer" icon="external" onPress={onOpenInComposer} />
+        ) : null}
+      </View>
       <TextInput
         accessibilityLabel={`Reply to ${to}`}
         value={draft}
@@ -340,14 +335,14 @@ function ReplyBox({
         autoFocus
         multiline
         textAlignVertical="top"
-        placeholder={`Write to ${firstName}`}
+        placeholder="Write a reply"
         placeholderTextColor={t.colors.muted}
         selectionColor={t.colors.dawn}
         cursorColor={t.colors.dawn}
         editable={!sending}
         style={[
           t.text.reading,
-          { minHeight: 88, maxHeight: 240, color: t.colors.text, paddingHorizontal: 14, paddingVertical: 8 },
+          { minHeight: 72, maxHeight: 240, color: t.colors.text, paddingHorizontal: 14, paddingVertical: 8 },
           NO_OUTLINE,
         ]}
       />
@@ -362,17 +357,24 @@ function ReplyBox({
         }}
       >
         <Button
+          title="Cancel"
+          variant="ghost"
+          compact
+          disabled={sending}
+          onPress={onCancel}
+          style={{ minHeight: 44 }}
+        />
+        <View style={{ flex: 1 }} />
+        <Button
           title="Send"
-          variant="primary"
+          variant="brand"
           compact
           busy={sending}
           disabled={empty}
           onPress={onSend}
           accessibilityLabel={`Send to ${to}`}
+          style={{ minHeight: 44, paddingHorizontal: 22 }}
         />
-        <Button title="Open in composer" compact onPress={onOpenInComposer} />
-        <View style={{ flex: 1 }} />
-        <Button title="Cancel" variant="ghost" compact onPress={onCancel} />
       </View>
     </View>
   );

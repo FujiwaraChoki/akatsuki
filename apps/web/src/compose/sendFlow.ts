@@ -6,11 +6,11 @@
 // 3. Undo calls `sends.cancel({clientSendId})` directly on Convex: `cancelled` reopens the composer from this
 //    device's copy (also when Undo beat `/v1/send`: Convex keeps a tombstone that `scheduleSend` honours);
 //    `too_late` says so.
-// 4. After the window the toast says "Sent.", the device copy is deleted, and a "remind me if no reply"
-//    follow-up becomes an `if_no_reply` reminder on the thread (D-283).
+// 4. The undo deadline is independent of delivery. Only sends.status can confirm an immediate send.
 import type { ToastApi } from "@akatsuki/ui";
 import { errorMessage } from "@akatsuki/ui";
 import type { SendAccepted } from "@akatsuki/wire";
+import { isSendUnconfirmed } from "@akatsuki/wire/errors";
 import type { Backend, Mutations, ThreadId, WorkerApi } from "../backend/types.ts";
 import { fullDate } from "../lib/format.ts";
 import { uuidv7 } from "../lib/ids.ts";
@@ -22,6 +22,7 @@ export interface SendDeps {
   worker: Pick<WorkerApi, "send">;
   mutations: Pick<Mutations, "cancelSend" | "setReminder">;
   fetchDraft: Backend["fetchDraft"];
+  sendOutcome: Backend["sendOutcome"];
   toast: ToastApi["toast"];
   dismiss: ToastApi["dismiss"];
   local: KvStore<LocalDraft>;
@@ -37,9 +38,13 @@ export interface SendDeps {
 
 /** Undo after scheduling a later send stays available this long. */
 export const LATER_UNDO_MS = 10_000;
+const UNCONFIRMED = "Delivery is unconfirmed. Check Sent before sending again.";
 
-const undone = new Set<string>();
-const inflight = new Map<string, Promise<SendAccepted | null>>();
+interface InFlight {
+  request: Promise<SendAccepted | null>;
+  undo?: Promise<boolean>;
+}
+const inflight = new Map<string, InFlight>();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,17 +64,31 @@ export function sendDraft(
   const undoUntil = later ? now + LATER_UNDO_MS : sendAt;
   const pending: PendingSend = { clientSendId, draft, kind: later ? "later" : "undo", sendAt, undoUntil };
   const canUndo = undoUntil > now;
-  if (canUndo) composer.addSend(pending);
+  composer.addSend(pending);
   const toastId = `send:${clientSendId}`;
-  deps.toast({
-    id: toastId,
-    title: later ? `Scheduled for ${fullDate(sendAt, deps.timezone)}.` : canUndo ? "Sending…" : "Sent.",
-    ...(canUndo && {
-      action: { label: "Undo", shortcut: "undo", onAction: () => void undoSend(clientSendId, deps) },
-    }),
-    durationMs: canUndo ? undoUntil - now : 3000,
-  });
+  const show = (title: string) => {
+    const remaining = undoUntil - (deps.now?.() ?? Date.now());
+    deps.toast({
+      id: toastId,
+      title,
+      ...(canUndo &&
+        remaining > 0 && {
+          action: { label: "Undo", shortcut: "undo", onAction: () => void undoSend(clientSendId, deps) },
+        }),
+      durationMs: remaining > 0 ? remaining : 3000,
+    });
+  };
+  show(later ? "Scheduling…" : "Sending…");
 
+  const failed = (title: string) =>
+    deps.toast({
+      id: toastId,
+      tone: "error",
+      title,
+      description: "Your message is still a draft on this device.",
+      action: { label: "Open draft", onAction: () => deps.reopen(draft) },
+      durationMs: null,
+    });
   const request = deps.worker
     .send({
       clientSendId,
@@ -80,33 +99,55 @@ export function sendDraft(
       undoSeconds,
       deviceId: deps.deviceId,
     })
-    .then((accepted) => accepted)
-    .catch((e) => {
-      composer.removeSend(clientSendId);
-      deps.dismiss(toastId);
-      if (!undone.has(clientSendId))
-        deps.toast({
-          id: toastId,
-          tone: "error",
-          title: `Couldn't send: ${errorMessage(e)}`,
-          description: "Your message is still a draft on this device.",
-          action: { label: "Open draft", onAction: () => deps.reopen(draft) },
-          durationMs: null,
-        });
+    .catch(async (e: unknown) => {
+      const active = inflight.get(clientSendId);
+      if (active && !(await active.undo))
+        failed(isSendUnconfirmed(e) ? UNCONFIRMED : `Couldn't send: ${errorMessage(e)}`);
       return null;
     });
-  inflight.set(clientSendId, request);
+  const active: InFlight = { request };
+  inflight.set(clientSendId, active);
 
   void request.then(async (accepted) => {
-    if (!accepted || accepted.state === "cancelled" || undone.has(clientSendId)) return;
-    const wait = Math.max(0, undoUntil - (deps.now?.() ?? Date.now()));
-    if (wait > 0) await sleep(wait);
-    inflight.delete(clientSendId);
-    if (undone.has(clientSendId)) return;
-    composer.removeSend(clientSendId);
-    if (!later) deps.toast({ id: toastId, title: "Sent.", durationMs: 2500 });
-    await deps.local.delete(draft.clientDraftId).catch(() => undefined);
-    if (draft.followUp) await followUp(draft, sendAt + FOLLOW_UP_MS[draft.followUp], deps);
+    try {
+      if (!accepted || inflight.get(clientSendId) !== active) return;
+      if (accepted.state === "cancelled") {
+        if (!active.undo) deps.toast({ id: toastId, title: "Sending cancelled." });
+        return;
+      }
+      const scheduled = later && accepted.state === "scheduled";
+      if (scheduled && !active.undo) {
+        show(`Scheduled for ${fullDate(accepted.sendAt, deps.timezone)}.`);
+        composer.confirmSend(pending, "scheduled");
+      }
+      const wait = undoUntil - (deps.now?.() ?? Date.now());
+      if (wait > 0) await sleep(wait);
+      if (inflight.get(clientSendId) !== active || (await active.undo)) return;
+      if (!scheduled) {
+        const result = await deps.sendOutcome(clientSendId).catch(() => "pending" as const);
+        if (inflight.get(clientSendId) !== active) return;
+        if (result === "failed") {
+          failed("The message could not be sent.");
+          return;
+        }
+        if (result !== "sent") {
+          deps.toast({
+            id: toastId,
+            title: result === "cancelled" ? "Sending cancelled." : UNCONFIRMED,
+            ...(result !== "cancelled" && { tone: "error" as const, durationMs: null }),
+          });
+          return;
+        }
+        composer.confirmSend(pending, "sent");
+        deps.toast({ id: toastId, title: "Sent.", durationMs: 2500 });
+      }
+      // A later send has a durable provider draft and is managed from Scheduled messages.
+      await deps.local.delete(draft.clientDraftId).catch(() => undefined);
+      if (draft.followUp) await followUp(draft, accepted.sendAt + FOLLOW_UP_MS[draft.followUp], deps);
+    } finally {
+      inflight.delete(clientSendId);
+      composer.removeSend(clientSendId);
+    }
   });
   return pending;
 }
@@ -115,25 +156,23 @@ export function sendDraft(
 export async function undoSend(clientSendId: string, deps: SendDeps): Promise<boolean> {
   const p = composer.get().sends.find((s) => s.clientSendId === clientSendId);
   if (!p) return false;
-  undone.add(clientSendId);
+  const active = inflight.get(clientSendId);
+  if (!active || active.undo) return false;
   composer.removeSend(clientSendId);
   deps.dismiss(`send:${clientSendId}`);
-  let result: "cancelled" | "too_late";
-  try {
-    result = (await deps.mutations.cancelSend({ clientSendId })).result;
-  } catch (e) {
-    undone.delete(clientSendId);
-    deps.toast({ title: `Couldn't undo: ${errorMessage(e)}`, tone: "error" });
-    return false;
-  }
-  if (result === "too_late") {
-    undone.delete(clientSendId);
-    deps.toast({ title: "Too late to undo. The message was sent." });
-    return false;
-  }
+  active.undo = deps.mutations.cancelSend({ clientSendId }).then(
+    ({ result }) => {
+      if (result === "too_late") deps.toast({ title: "Too late to undo. Check Sent for confirmation." });
+      return result === "cancelled";
+    },
+    (e) => {
+      deps.toast({ title: `Couldn't undo: ${errorMessage(e)}`, tone: "error" });
+      return false;
+    },
+  );
+  if (!(await active.undo)) return false;
   // The worker may still be saving the final draft; wait for /v1/send so the reopened copy has its version.
-  const running = inflight.get(clientSendId);
-  if (running) await Promise.race([running, sleep(5000)]);
+  await Promise.race([active.request, sleep(5000)]);
   inflight.delete(clientSendId);
   const meta = await deps.fetchDraft(p.draft.clientDraftId).catch(() => null);
   deps.reopen({ ...p.draft, version: meta?.version ?? p.draft.version });
@@ -169,6 +208,5 @@ async function followUp(draft: LocalDraft, at: number, deps: SendDeps): Promise<
 
 /** Test seam. */
 export function resetSendFlow(): void {
-  undone.clear();
   inflight.clear();
 }

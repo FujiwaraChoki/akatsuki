@@ -1127,6 +1127,9 @@ mod avatars {
             let url = av[email]["url"].as_str().unwrap();
             assert!(url.starts_with("https://sync.akatsuki.vc/v1/av/"), "{url}");
             assert!(!url.contains("partner") && !url.contains("ada") && !url.contains("example"), "opaque: {url}");
+            if av[email]["kind"] == "photo" {
+                e.respond("worker:userContext", ctx(true, json!(["contacts", "other_contacts"])));
+            }
             let (s, h, b) = get(&e, url).await;
             assert_eq!(s, StatusCode::OK, "{email}");
             assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "image/png");
@@ -1139,6 +1142,7 @@ mod avatars {
             assert_eq!(img.dimensions(), (side, side), "{email}");
         }
         // The same address asked twice in a day gets the same URL (browser caches work).
+        e.respond("worker:userContext", ctx(true, json!(["contacts", "other_contacts"])));
         let again = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["carol@example.org"]})))).await;
         assert_eq!(js(&again.2)["avatars"]["carol@example.org"], av["carol@example.org"]);
         // Logos and photos are cached: one icon fetch, one photo fetch, one provider lookup per address.
@@ -1231,6 +1235,7 @@ mod avatars {
             src: Source::Photo { u: "user_1".into(), a: "acc00001".into(), e: "ada@partner.io".into() },
             exp: url_expiry(now()),
         });
+        e.respond("worker:userContext", ctx(false, json!(["contacts", "other_contacts"])));
         let (s, _, _) = e.call(Request::get(photo.clone()).body(Body::empty()).unwrap()).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         assert!(e.provider.st().photo_calls.is_empty());
@@ -1254,6 +1259,7 @@ mod avatars {
             e.provider.st().photo_calls[0].1,
             ContactSources { contacts: true, other_contacts: false, directory: false }
         );
+        e.respond("worker:userContext", ctx(true, json!(["contacts"])));
         let (s, _, b) = get(&e, a["url"].as_str().unwrap()).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(image::load_from_memory(&b).unwrap().dimensions(), (64, 64), "small photos are not blown up");
@@ -1266,6 +1272,59 @@ mod avatars {
         });
         let (s, _, _) = e.call(Request::get(forged).body(Body::empty()).unwrap()).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "acc00001 belongs to user_1: its actor never answers for user_2");
+    }
+
+    #[tokio::test]
+    async fn photo_lookups_and_existing_urls_follow_preference_and_grant_changes() {
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        let lookup = || authed("POST", "/v1/avatars", Some(json!({"emails": ["ada@gmail.com"]})));
+        let saved = || ctx(true, json!(["contacts"]));
+        let both = || ctx(true, json!(["contacts", "other_contacts"]));
+        let off = || ctx(false, json!(["contacts", "other_contacts"]));
+
+        // No saved contact. Adding the other-contacts grant must bypass the cached miss.
+        e.respond("worker:userContext", saved());
+        let (_, _, b) = e.call(lookup()).await;
+        assert_eq!(js(&b)["avatars"]["ada@gmail.com"], Value::Null);
+        e.provider.st().photos.insert("ada@gmail.com".into(), ContactPhoto::Bytes(png(64, 64)));
+        e.respond("worker:userContext", both());
+        let (_, _, b) = e.call(lookup()).await;
+        let avatar = js(&b)["avatars"]["ada@gmail.com"].clone();
+        assert_eq!(avatar["kind"], "photo");
+        let url = avatar["url"].as_str().unwrap();
+
+        // Losing just the additional grant must not serve the photo from the old search.
+        e.provider.st().photos.clear();
+        e.respond("worker:userContext", saved());
+        assert_eq!(get(&e, url).await.0, StatusCode::NOT_FOUND);
+        e.respond("worker:userContext", both());
+        assert_eq!(get(&e, url).await.0, StatusCode::OK);
+
+        let mut lapsed = both();
+        lapsed["entitlement"]["hostedSync"] = json!(false);
+        e.respond("worker:userContext", lapsed);
+        assert_eq!(get(&e, url).await.0, StatusCode::NOT_FOUND);
+
+        // Switching off takes effect on the very next request, even with a warm cache.
+        e.respond("worker:userContext", off());
+        assert_eq!(get(&e, url).await.0, StatusCode::NOT_FOUND);
+        e.respond("worker:userContext", off());
+        let (_, _, b) = e.call(lookup()).await;
+        assert_eq!(js(&b)["avatars"]["ada@gmail.com"], Value::Null);
+        assert_eq!(e.provider.st().photo_calls.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_photo_can_be_retried_without_waiting_for_the_negative_cache() {
+        let (e, _server, _) = setup(StubTxt::default()).await;
+        let email = "ada@gmail.com";
+        for (bytes, expected) in [(vec![0], Value::Null), (png(64, 64), json!("photo"))] {
+            e.provider.st().photos.insert(email.into(), ContactPhoto::Bytes(bytes));
+            e.respond("worker:userContext", ctx(true, json!(["contacts"])));
+            let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": [email]})))).await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(js(&b)["avatars"][email]["kind"], expected);
+        }
     }
 
     #[tokio::test]
@@ -1286,11 +1345,13 @@ mod avatars {
         let dups = vec!["dup@gmail.com"; 50];
         assert_eq!(e.call(authed("POST", "/v1/avatars", Some(json!({"emails": dups})))).await.0, StatusCode::OK);
         for round in 0..5 {
+            e.respond("worker:userContext", ctx(false, json!([])));
             let batch: Vec<String> = (0..50).map(|i| format!("p{round}-{i}@gmail.com")).collect();
             let (s, _, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": batch})))).await;
             assert_eq!(s, StatusCode::OK, "round {round}: {}", String::from_utf8_lossy(&b));
         }
         let last: Vec<String> = (0..49).map(|i| format!("q{i}@gmail.com")).collect();
+        e.respond("worker:userContext", ctx(false, json!([])));
         assert_eq!(e.call(authed("POST", "/v1/avatars", Some(json!({"emails": last})))).await.0, StatusCode::OK);
         let (s, h, b) = e.call(authed("POST", "/v1/avatars", Some(json!({"emails": ["late@gmail.com"]})))).await;
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);

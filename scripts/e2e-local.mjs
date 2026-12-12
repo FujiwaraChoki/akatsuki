@@ -378,8 +378,9 @@ async function apiFlow(ctx) {
     ((await fakeState()).mailboxes.Drafts ?? []).some((m) => m.subject === subject),
   );
   check(true, "draft saved to the IMAP Drafts folder");
+  const clientSendId = `e2e-send-${randomUUID()}`;
   const sendRes = await worker(syncUrl, "POST", "/v1/send", jwt, {
-    clientSendId: `e2e-send-${randomUUID()}`,
+    clientSendId,
     clientDraftId,
     baseVersion: saved.version,
     undoSeconds: 0,
@@ -410,7 +411,10 @@ async function apiFlow(ctx) {
     const open = await query("sends:list", {}, jwt);
     return !open.some((s) => s._id === accepted.sendId);
   });
-  check(true, "the send is complete in Convex");
+  check(
+    (await query("sends:status", { clientSendId }, jwt)) === "sent",
+    "the sender sees an explicit sent status in Convex",
+  );
 
   // New mail on the server reaches Convex (IMAP IDLE, or the poll).
   const fresh = `e2e new mail ${Date.now()}`;

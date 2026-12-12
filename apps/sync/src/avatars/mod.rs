@@ -23,8 +23,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use akatsuki_core::convex::worker::UserContext;
 use akatsuki_core::time::{DAY_MS, UnixMs};
+use akatsuki_providers::contacts::ContactSources;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -48,8 +48,6 @@ pub const NO_PHOTO_TTL: Duration = Duration::from_secs(10 * 60);
 pub const CACHE_MAX_ENTRIES: usize = 20_000;
 /// PNG bytes kept at most.
 pub const CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// How long the pref and the granted scopes are trusted (turning the pref off takes effect within this).
-pub const CONTEXT_TTL: Duration = Duration::from_secs(10);
 /// Largest favicon or photo fetched.
 pub const IMAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
 const TOKEN_AAD: &[u8] = b"akatsuki:avatar:v1";
@@ -156,8 +154,8 @@ pub fn url_expiry(now: UnixMs) -> UnixMs {
 pub enum CacheKey {
     /// A domain's logo.
     Logo(String),
-    /// (account, address).
-    Photo(String, String),
+    /// (account, address, granted address books). Adding or dropping a grant changes the search.
+    Photo(String, String, ContactSources),
 }
 
 struct Entry {
@@ -284,13 +282,12 @@ impl AvatarDeps {
     }
 }
 
-/// The avatar service: dependencies, the PNG cache, a short-lived context cache and the lookup gate.
+/// The avatar service: dependencies, the PNG cache and the lookup gate.
 pub struct Avatars {
     /// External parts.
     pub deps: AvatarDeps,
     /// PNG cache.
     pub cache: AvatarCache,
-    contexts: Mutex<HashMap<String, (UserContext, Instant)>>,
     /// Outbound lookups at once, for the whole process.
     pub gate: tokio::sync::Semaphore,
 }
@@ -313,32 +310,7 @@ impl Default for Avatars {
 impl Avatars {
     /// A service over `deps`.
     pub fn new(deps: AvatarDeps) -> Self {
-        Self {
-            deps,
-            cache: AvatarCache::default(),
-            contexts: Mutex::new(HashMap::new()),
-            gate: tokio::sync::Semaphore::new(LOOKUPS_IN_FLIGHT),
-        }
-    }
-
-    /// A context read within [`CONTEXT_TTL`].
-    pub fn cached_context(&self, user_id: &str) -> Option<UserContext> {
-        let m = self.contexts.lock().unwrap_or_else(|e| e.into_inner());
-        m.get(user_id).filter(|(_, at)| at.elapsed() < CONTEXT_TTL).map(|(c, _)| c.clone())
-    }
-
-    /// Remembers a context.
-    pub fn remember_context(&self, user_id: &str, c: &UserContext) {
-        let mut m = self.contexts.lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() > 10_000 {
-            m.retain(|_, (_, at)| at.elapsed() < CONTEXT_TTL);
-        }
-        m.insert(user_id.to_owned(), (c.clone(), Instant::now()));
-    }
-
-    /// Drops a user's cached context (their accounts or grants changed).
-    pub fn forget_context(&self, user_id: &str) {
-        self.contexts.lock().unwrap_or_else(|e| e.into_inner()).remove(user_id);
+        Self { deps, cache: AvatarCache::default(), gate: tokio::sync::Semaphore::new(LOOKUPS_IN_FLIGHT) }
     }
 
     /// The logo of a sender domain as a PNG: the BIMI logo of the domain (or, without a record, of its

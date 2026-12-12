@@ -87,6 +87,11 @@
       "html": "<p>*not em* and _x_ and \\ and \\q</p>"
     },
     {
+      "name": "escaped punctuation and code inside emphasis",
+      "md": "*3 \\* 4* and **write `**` here** and *path\\\\*",
+      "html": "<p><em>3 * 4</em> and <strong>write <code>**</code> here</strong> and <em>path\\</em></p>"
+    },
+    {
       "name": "link",
       "md": "See [the doc](https://example.com/a?b=1&c=2) now",
       "html": "<p>See <a href=\"https://example.com/a?b=1&amp;c=2\">the doc</a> now</p>"
@@ -95,6 +100,16 @@
       "name": "link mailto",
       "md": "[write me](mailto:sam@example.org)",
       "html": "<p><a href=\"mailto:sam@example.org\">write me</a></p>"
+    },
+    {
+      "name": "link destination keeps balanced parentheses and stops at its closing bracket",
+      "md": "([the page](https://example.org/Team_(2026)/a(b(c))?lang=en&v=2)).",
+      "html": "<p>(<a href=\"https://example.org/Team_(2026)/a(b(c))?lang=en&amp;v=2\">the page</a>).</p>"
+    },
+    {
+      "name": "unclosed link with a parenthesized URL remains plain text with a bare URL",
+      "md": "[page](https://example.org/Team_(2026)",
+      "html": "<p>[page](<a href=\"https://example.org/Team_(2026)\">https://example.org/Team_(2026)</a></p>"
     },
     {
       "name": "link uppercase scheme",
@@ -150,6 +165,11 @@
       "name": "bare url before lt",
       "md": "https://a.example<b>",
       "html": "<p><a href=\"https://a.example\">https://a.example</a>&lt;b&gt;</p>"
+    },
+    {
+      "name": "angle brackets around a bare URL stay outside the link",
+      "md": "<https://a.example/path>.",
+      "html": "<p>&lt;<a href=\"https://a.example/path\">https://a.example/path</a>&gt;.</p>"
     },
     {
       "name": "heading",

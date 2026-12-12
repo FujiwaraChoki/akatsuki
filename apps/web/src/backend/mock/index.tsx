@@ -1,6 +1,7 @@
 // The mock backend: the same `Backend` contract as `../convex.tsx`, over `MockStore`. Used by Vitest, by the
 // Playwright smoke tests (`vite build --mode mock`) and for offline demos. Never part of a production build
 // (`__AKATSUKI_MOCK__` is false there, so the import in main.tsx is tree-shaken away).
+import { waitForSendOutcome } from "@akatsuki/mail-model";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { wipeLocalData } from "../../lib/kv.ts";
 import type {
@@ -221,10 +222,6 @@ export function createMockBackend(
         x.sessions = x.sessions.filter((s) => s.token !== token);
         store.emit();
       },
-      deleteUser: async () => {
-        store.signOut();
-        await wipeLocalData();
-      },
     },
     worker: {
       async *threadBodies(threadId) {
@@ -338,6 +335,12 @@ export function createMockBackend(
     },
     async fetchDraft(clientDraftId) {
       return x.drafts.get(clientDraftId)?.meta ?? null;
+    },
+    sendOutcome(clientSendId) {
+      return waitForSendOutcome({
+        localQueryResult: () => x.sends.find((s) => s.clientSendId === clientSendId)?.state,
+        onUpdate: store.subscribe,
+      });
     },
     useAuthState() {
       useVersion();

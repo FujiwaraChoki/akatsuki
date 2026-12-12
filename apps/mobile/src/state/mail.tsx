@@ -14,6 +14,7 @@ import {
 import { useQuery } from "convex/react";
 import { getCalendars } from "expo-localization";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { AvatarCache, avatarGrants } from "../vm/avatars";
 import { safeZone } from "../vm/zoned";
 
 type MeResult = NonNullable<(typeof api.me.get)["_returnType"]>;
@@ -31,6 +32,7 @@ export interface MailState {
   accounts: AccountView[];
   labels: LabelView[];
   identities: IdentityView[];
+  avatarCache: AvatarCache;
   selfEmails: ReadonlySet<string>;
   accountById: Map<string, AccountView>;
   contextFor(accountId: string): ApplyContext;
@@ -58,6 +60,10 @@ export function MailProvider({ children }: { children: ReactNode }) {
   const accounts = useQuery(api.accounts.list, {}) ?? NO_ACCOUNTS;
   const labels = useQuery(api.labels.list, entitled ? {} : "skip") ?? NO_LABELS;
   const identities = useQuery(api.identities.list, entitled ? {} : "skip") ?? NO_IDENTITIES;
+  const photos = me?.profile.prefs.contactPhotos === true;
+  const grants = photos ? avatarGrants(accounts) : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replace all cached and pending answers on user changes
+  const avatarCache = useMemo(() => new AvatarCache(photos && !!grants), [me?.userId, photos, grants]);
 
   const value = useMemo<MailState>(() => {
     const accountById = new Map(accounts.map((a) => [a._id as string, a]));
@@ -84,6 +90,7 @@ export function MailProvider({ children }: { children: ReactNode }) {
       accounts,
       labels,
       identities,
+      avatarCache,
       selfEmails,
       accountById,
       defaultIdentity,
@@ -111,7 +118,7 @@ export function MailProvider({ children }: { children: ReactNode }) {
         return actionsFor({ provider: account.provider, caps: account.caps }, ls);
       },
     };
-  }, [me, entitled, accounts, labels, identities]);
+  }, [me, entitled, accounts, labels, identities, avatarCache]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,7 +1,6 @@
 // One conversation in the list, with swipe actions: right = archive (or restore), left = snooze, long left =
 // trash. A long press starts multi-select; while selecting, taps toggle the row and swipes are off. The drag runs on the UI thread (Reanimated worklets); the action and haptics run on the JS thread once a
 // threshold is crossed or the finger lifts. The thresholds and the action choice come from vm/swipe.ts.
-
 import type { Avatar } from "@akatsuki/wire";
 import { memo, useCallback, useEffect, useState } from "react";
 import { type LayoutChangeEvent, Pressable, StyleSheet, View } from "react-native";
@@ -39,19 +38,11 @@ const SWIPE_ICON: Record<SwipeActionId, IconName> = {
   trash: "trash",
 };
 
-/** Height of a row (spec §2.2 `layout.rowHeightTouch`). */
-export const ROW_HEIGHT = 72;
-/** The avatar leading each row, and the room between it and the text. */
-const AVATAR = 40;
-const AVATAR_GAP = 12;
-
 export interface ThreadRowProps {
   model: ThreadRowModel;
-  /** The row person's photo or logo (`useAvatars`); initials when null or not known yet. */
-  photo?: Avatar | null;
+  avatar?: Avatar | null;
   sides: SwipeSides;
   selected: boolean;
-  /** Open in the reading pane beside the list (wide windows). */
   active?: boolean;
   onOpen: (id: string) => void;
   onSwipe: (id: string, action: SwipeAction) => void;
@@ -65,7 +56,7 @@ export interface ThreadRowProps {
 
 function ThreadRowImpl({
   model,
-  photo,
+  avatar,
   sides,
   selected,
   active = false,
@@ -164,7 +155,12 @@ function ThreadRowImpl({
   }));
 
   return (
-    <View onLayout={onLayout} style={{ backgroundColor: t.colors.background }}>
+    <View
+      onLayout={onLayout}
+      style={{
+        backgroundColor: t.colors.background,
+      }}
+    >
       <View
         style={[StyleSheet.absoluteFill, { flexDirection: "row" }]}
         accessibilityElementsHidden
@@ -255,11 +251,10 @@ function ThreadRowImpl({
               if (a) onSwipe(model.id, a);
             }}
             style={({ pressed }) => ({
-              height: ROW_HEIGHT,
               flexDirection: "row",
-              alignItems: "center",
-              paddingRight: 20,
-              paddingLeft: 6,
+              alignItems: "flex-start",
+              gap: 12,
+              paddingHorizontal: 20,
               backgroundColor:
                 checked || pressed || selected
                   ? t.colors.surfaceStrong
@@ -268,107 +263,88 @@ function ThreadRowImpl({
                     : t.colors.background,
             })}
           >
-            {selecting ? (
-              <View style={{ width: 30, alignItems: "flex-start" }} accessibilityElementsHidden>
+            <View style={{ width: 42, alignItems: "center", marginTop: selecting ? 30 : 15 }}>
+              {selecting ? (
                 <View
                   style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: 10,
+                    width: 25,
+                    height: 25,
+                    borderRadius: 13,
                     borderWidth: 1.5,
-                    borderColor: checked ? t.colors.foreground : t.colors.border,
-                    backgroundColor: checked ? t.colors.foreground : "transparent",
+                    borderColor: checked ? t.colors.accent : t.colors.border,
+                    backgroundColor: checked ? t.colors.accent : "transparent",
                     alignItems: "center",
                     justifyContent: "center",
                   }}
                 >
                   {checked ? (
-                    <Icon name="check" size={14} color={t.colors.background} strokeWidth={2.25} />
+                    <Icon name="check" size={15} color={t.colors.onAccent} strokeWidth={2.25} />
                   ) : null}
                 </View>
-              </View>
-            ) : (
-              <View style={{ width: 14, alignItems: "center", alignSelf: "flex-start", paddingTop: 23 }}>
-                {model.unread ? (
-                  <View
-                    style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.colors.foreground }}
-                  />
-                ) : null}
-              </View>
-            )}
-            <View style={{ marginRight: AVATAR_GAP, opacity: model.pending ? 0.8 : 1 }}>
-              <SenderAvatar
-                name={model.avatar.name ?? ""}
-                email={model.avatar.email}
-                colorKey={model.avatar.key}
-                avatar={photo}
-                size={AVATAR}
-              />
+              ) : (
+                <SenderAvatar
+                  name={model.avatar.name ?? ""}
+                  colorKey={model.avatar.key}
+                  email={model.avatar.email}
+                  avatar={avatar}
+                  unread={model.unread}
+                  ringColor={
+                    selected ? t.colors.surfaceStrong : active ? t.colors.surface : t.colors.background
+                  }
+                />
+              )}
             </View>
-            <View style={{ flex: 1, gap: 3, opacity: model.pending ? 0.8 : 1 }}>
+            <View
+              style={{
+                flex: 1,
+                gap: 1,
+                paddingVertical: 13,
+                opacity: model.pending ? 0.75 : 1,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: t.colors.borderSubtle,
+              }}
+            >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Txt
-                  variant={model.unread ? "unread" : "body"}
-                  tone={model.unread ? "text" : "secondary"}
+                  variant={model.unread ? "unread" : "bodyStrong"}
                   numberOfLines={1}
-                  style={{ flexShrink: 1 }}
+                  style={{ flex: 1, fontSize: 17, lineHeight: 22 }}
                 >
                   {model.sender}
                 </Txt>
-                {model.hasDraft ? <RowChip text="Draft" /> : null}
-                {model.needsReply ? <RowChip text="Needs reply" /> : null}
-                <View style={{ flex: 1 }} />
-                {model.hasAttachments ? <Icon name="paperclip" size={13} color={t.colors.muted} /> : null}
-                <Txt variant="code" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+                {model.hasAttachments ? <Icon name="paperclip" size={14} color={t.colors.muted} /> : null}
+                {model.starred ? <Icon name="star" size={14} color={t.colors.accentText} filled /> : null}
+                <Txt variant="meta" tone="muted" style={{ fontSize: 13, fontVariant: ["tabular-nums"] }}>
                   {model.date}
                 </Txt>
-                {model.starred ? <Icon name="star" size={12} color={t.colors.foreground} filled /> : null}
               </View>
-              <Txt variant="body" tone={model.unread ? "text" : "secondary"} numberOfLines={1}>
-                {model.badge ? `${model.badge} · ` : ""}
-                {model.subject}
-                {model.snippet ? (
-                  <Txt variant="body" tone="muted">
-                    {`  ${model.snippet}`}
+              <Txt
+                variant={model.unread ? "bodyStrong" : "body"}
+                tone={model.unread ? "text" : "secondary"}
+                style={{ fontSize: 15, lineHeight: 20 }}
+                numberOfLines={1}
+              >
+                {model.hasDraft ? (
+                  <Txt variant="meta" tone="accent">
+                    Draft ·{" "}
                   </Txt>
                 ) : null}
+                {model.needsReply ? (
+                  <Txt variant="meta" tone="accent">
+                    Needs reply ·{" "}
+                  </Txt>
+                ) : null}
+                {model.subject}
               </Txt>
+              {model.badge || model.snippet ? (
+                <Txt variant="body" tone="muted" numberOfLines={1} style={{ fontSize: 15, lineHeight: 20 }}>
+                  {model.badge ?? model.snippet}
+                </Txt>
+              ) : null}
             </View>
-            {/* A hairline under the text column only, so the list reads as type, not a grid. */}
-            <View
-              style={{
-                position: "absolute",
-                left: (selecting ? 36 : 20) + AVATAR + AVATAR_GAP,
-                right: 0,
-                bottom: 0,
-                height: StyleSheet.hairlineWidth,
-                backgroundColor: t.colors.borderSubtle,
-              }}
-            />
           </Pressable>
         </Animated.View>
       </GestureDetector>
-    </View>
-  );
-}
-
-/** Draft, Needs reply: mono sentence-case chips on line 1 (spec §4.2). */
-function RowChip({ text }: { text: string }) {
-  const t = useTheme();
-  return (
-    <View
-      style={{
-        height: 16,
-        paddingHorizontal: 4,
-        borderRadius: t.radius.sm,
-        borderWidth: 1,
-        borderColor: t.colors.borderSubtle,
-        justifyContent: "center",
-      }}
-    >
-      <Txt variant="crumb" tone="tertiary" style={{ fontSize: 9, lineHeight: 12 }}>
-        {text}
-      </Txt>
     </View>
   );
 }

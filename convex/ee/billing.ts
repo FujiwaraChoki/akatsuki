@@ -1,9 +1,10 @@
 // ee.billing.entitlement (ARCHITECTURE §4.2, §13). Pro-only code; same licence, separate directory.
 import { v } from "convex/values";
 import { loadEntitlement, userQuery } from "../lib/auth";
-import { NO_BILLING_VIEW, project, vBillingView } from "../lib/rows";
+import { vBillingView } from "../lib/rows";
 import { vEntitlement } from "../lib/validators";
 import { aiBudgetMicros } from "./entitlement";
+import { billingView } from "./service";
 
 export const entitlement = userQuery({
   args: {},
@@ -27,7 +28,7 @@ export const entitlement = userQuery({
       .first();
     return {
       entitlement: ent,
-      billing: billing ? project(vBillingView, billing) : NO_BILLING_VIEW,
+      billing: await billingView(ctx, billing),
       aiUsage: {
         period: usage?.period ?? "",
         usedMicros: usage?.costMicros ?? 0,

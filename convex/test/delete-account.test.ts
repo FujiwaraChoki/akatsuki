@@ -49,6 +49,16 @@ async function authRows(t: T, userId: string) {
   });
 }
 
+async function confirmCancellation(t: T, userId: string) {
+  const service = asApi(t);
+  const lease = { userId, token: "cancel" };
+  expect(await service.mutation(api.ee.service.beginBillingChange, lease)).toBe(true);
+  await service.mutation(api.ee.service.endBillingChange, {
+    ...lease,
+    canceledCustomerId: `cus_${userId}`,
+  });
+}
+
 describe("me.deleteAccount", () => {
   beforeEach(() => {
     setEnv();
@@ -56,12 +66,95 @@ describe("me.deleteAccount", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("keeps login and billing intact until the API confirms all subscriptions have stopped", async () => {
+    const t = makeTest();
+    const userId = await authUser(t, "sam@example.com");
+    await entitledUser(t, userId);
+    const remove = () => asUser(t, userId).mutation(api.me.deleteAccount, { confirm: "DELETE" });
+    await expect(remove()).rejects.toThrow(/Confirm cancellation/);
+    await expect(t.mutation(internal.accounts.purgeUser, { userId })).rejects.toThrow(/Confirm cancellation/);
+    await expect(
+      t.mutation(internal.auth.onDelete, {
+        model: "user",
+        doc: { _id: userId, email: "sam@example.com" },
+      } as never),
+    ).rejects.toThrow(/Confirm cancellation/);
+    const service = asApi(t);
+    // A webhook for the most recent subscription isn't authorization to delete an account.
+    await service.mutation(api.ee.service.applyStripeSubscription, {
+      stripeCustomerId: `cus_${userId}`,
+      snapshot: null,
+      fetchedAt: Date.now(),
+    });
+    await expect(remove()).rejects.toThrow(/Confirm cancellation/);
+    expect((await authRows(t, userId)).session).not.toBeNull();
+    expect((await service.query(api.ee.service.billingIdentity, { userId })).stripeCustomerId).toBe(
+      `cus_${userId}`,
+    );
+    await confirmCancellation(t, userId);
+    // Starting a new checkout invalidates any earlier clearance, even if the new checkout fails.
+    const checkout = { userId, token: "checkout" };
+    expect(await service.mutation(api.ee.service.beginBillingChange, checkout)).toBe(true);
+    expect(await service.mutation(api.ee.service.beginBillingChange, { userId, token: "other" })).toBe(false);
+    await expect(remove()).rejects.toThrow(/Confirm cancellation/);
+    await service.mutation(api.ee.service.endBillingChange, checkout);
+    await expect(remove()).rejects.toThrow(/Confirm cancellation/);
+    await confirmCancellation(t, userId);
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    await expect(remove()).rejects.toThrow(/Confirm cancellation/);
+    await confirmCancellation(t, userId);
+    await remove();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await authRows(t, userId)).user).toBeNull();
+  });
+
+  it("preserves use of a trial canceled before its first webhook and ignores late terminal snapshots", async () => {
+    const t = makeTest();
+    const email = "trial@example.com";
+    const userId = await authUser(t, email);
+    const user = asUser(t, userId, email);
+    const service = asApi(t);
+    const stripeCustomerId = "cus_pending";
+    await user.mutation(api.me.bootstrap, { timezone: "UTC" });
+    const lease = { userId, token: "cancel" };
+    await service.mutation(api.ee.service.linkStripeCustomer, { userId, stripeCustomerId });
+    await service.mutation(api.ee.service.beginBillingChange, lease);
+    await service.mutation(api.ee.service.endBillingChange, {
+      ...lease,
+      canceledCustomerId: stripeCustomerId,
+      trialUsed: true,
+    });
+    await user.mutation(api.me.deleteAccount, { confirm: "DELETE" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await service.mutation(api.ee.service.applyStripeSubscription, {
+      stripeCustomerId,
+      userId,
+      fetchedAt: Date.now(),
+      snapshot: { id: "sub_late", status: "canceled", priceId: "p", cancelAtPeriodEnd: false },
+    });
+    expect(await t.run((ctx) => ctx.db.query("billing").collect())).toHaveLength(0);
+    expect(await t.run((ctx) => ctx.db.query("trialLedger").collect())).toHaveLength(1);
+    // A previously issued JWT can still be presented until it expires.
+    await user.mutation(api.me.bootstrap, { timezone: "UTC" });
+    await expect(service.mutation(api.ee.service.beginBillingChange, lease)).rejects.toThrow();
+  });
+
+  it("allows deletion without Stripe when no customer has ever been linked", async () => {
+    const t = makeTest();
+    const userId = await authUser(t, "lee@example.com");
+    await asUser(t, userId).mutation(api.me.bootstrap, { timezone: "UTC" });
+    await asUser(t, userId).mutation(api.me.deleteAccount, { confirm: "DELETE" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await authRows(t, userId)).user).toBeNull();
+  });
+
   it("removes the Better Auth user, its sessions and linked logins with the app rows", async () => {
     const t = makeTest();
     const userId = await authUser(t, "ada@example.com");
     await entitledUser(t, userId);
     expect((await authRows(t, userId)).user).not.toBeNull();
 
+    await confirmCancellation(t, userId);
     await asUser(t, userId, "ada@example.com").mutation(api.me.deleteAccount, { confirm: "DELETE" });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
@@ -87,6 +180,7 @@ describe("me.deleteAccount", () => {
     const before = await asApi(t).query(api.ee.service.billingIdentity, { userId: first });
     expect(before.trialUsedAt).toBeTypeOf("number");
 
+    await confirmCancellation(t, first);
     await asUser(t, first, "ada@example.com").mutation(api.me.deleteAccount, { confirm: "DELETE" });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
 
@@ -95,6 +189,10 @@ describe("me.deleteAccount", () => {
     await asUser(t, second, "ada@example.com").mutation(api.me.bootstrap, { timezone: "UTC" });
     const again = await asApi(t).query(api.ee.service.billingIdentity, { userId: second });
     expect(again.trialUsedAt).toBe(before.trialUsedAt);
+    expect((await asUser(t, second).query(api.me.get, {}))?.billing.trialUsedAt).toBe(before.trialUsedAt);
+    expect((await asUser(t, second).query(api.ee.billing.entitlement, {})).billing.trialUsedAt).toBe(
+      before.trialUsedAt,
+    );
     // The ledger holds a hash, never the address.
     const ledger = await t.run(async (ctx) => await ctx.db.query("trialLedger").collect());
     expect(ledger).toHaveLength(1);
@@ -109,10 +207,11 @@ describe("me.deleteAccount", () => {
     ).toBeUndefined();
   });
 
-  it("Better Auth's own deleteUser purges the app rows through the onDelete trigger", async () => {
+  it("the component onDelete trigger purges app rows after confirmed cancellation", async () => {
     const t = makeTest();
     const userId = await authUser(t, "lin@example.com");
     await entitledUser(t, userId);
+    await confirmCancellation(t, userId);
     await t.mutation(internal.auth.onDelete, {
       model: "user",
       doc: { _id: userId, email: "lin@example.com" },

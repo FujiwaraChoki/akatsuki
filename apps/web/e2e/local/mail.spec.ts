@@ -2,7 +2,7 @@
 // `node scripts/e2e-local.mjs --web` (make e2e-web), which passes AKATSUKI_E2E_FAKE_MAIL_STATE and
 // AKATSUKI_E2E_SYNC_URL. Skipped otherwise. Flow: email-code sign-in → connect the fake IMAP mailbox through the
 // onboarding form → the synced inbox → a hostile HTML message renders sanitized in the sandboxed frame → archive
-// with `e` reaches the IMAP server → undo with `z` brings it back on the server and in the list.
+// with `e` reaches the IMAP server → undo with `z` brings it back → compose and confirm delivery to the fake SMTP server.
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { walkIntro } from "../onboarding";
@@ -17,7 +17,10 @@ type FakeMail = {
   username: string;
   password: string;
 };
-type FakeState = { mailboxes: Record<string, { subject: string }[]> };
+type FakeState = {
+  mailboxes: Record<string, { subject: string }[]>;
+  delivered: { subject: string; rcpts: string[] }[];
+};
 
 const stateFile = process.env.AKATSUKI_E2E_FAKE_MAIL_STATE;
 
@@ -36,7 +39,10 @@ async function fillEndpoint(page: Page, legend: string, host: string, port: numb
 
 test.skip(!stateFile, "needs scripts/e2e-local.mjs --web (fake mailbox and worker)");
 
-test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z", async ({ page }) => {
+test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z and send", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
   const fake = JSON.parse(readFileSync(stateFile as string, "utf8")) as FakeMail;
   const email = `web-mail-e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const errors: string[] = [];
@@ -50,7 +56,7 @@ test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z"
   await page.getByLabel("Code").fill(await code);
   await page.getByRole("button", { name: "Sign in" }).click();
   await walkIntro(page, { timeout: 20_000 });
-  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connect your mailbox." })).toBeVisible();
 
   // Connect the fake mailbox through the IMAP form (the worker tests IMAP LOGIN and SMTP AUTH live).
   await page.getByRole("button", { name: /IMAP and SMTP/ }).click();
@@ -122,6 +128,25 @@ test("sign in, connect IMAP, read a sanitized body, archive with e, undo with z"
   await page.keyboard.press("z");
   await expect(list.getByRole("option", { name: new RegExp(welcome) })).toHaveCount(1, { timeout: 30_000 });
   await expect.poll(() => mailboxOf(fake, welcome), { timeout: 30_000 }).toBe("INBOX");
+
+  // Exercise the real sends.status subscription with the default undo window. When the UI
+  // claims success, SMTP must already have accepted exactly one copy of this message.
+  const subject = `Browser send ${Date.now()}`;
+  await list.focus();
+  await page.keyboard.press("c");
+  const composer = page.getByRole("dialog", { name: /New message/ });
+  await composer.getByLabel("To", { exact: true }).fill("carol@example.com");
+  await page.keyboard.press("Enter");
+  await composer.getByLabel("Subject").fill(subject);
+  await composer.getByLabel("Message").fill("An isolated browser delivery check.");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByText("Sending…", { exact: true })).toBeVisible();
+  await expect(page.getByText("Sent.", { exact: true })).toBeVisible({ timeout: 50_000 });
+  const received = (await (await fetch(`${fake.controlUrl}/state`)).json()) as FakeState;
+  const deliveries = received.delivered.filter((m) => m.subject === subject);
+  expect(deliveries).toHaveLength(1);
+  expect(deliveries[0]?.rcpts).toContain("carol@example.com");
+  expect(received.mailboxes.Sent?.some((m) => m.subject === subject)).toBe(true);
 
   // Clean up through the UI: remove the mailbox (the worker purges it), so runs do not pile up dead accounts.
   await page.goto("/settings/accounts");

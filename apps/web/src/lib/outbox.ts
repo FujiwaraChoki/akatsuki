@@ -1,6 +1,7 @@
 // Durable outbox (ARCHITECTURE §16.1): before a thread mutation is sent, `{clientOpId, fn, args}` is written
 // to IndexedDB and removed once the mutation resolves (or fails permanently). On start the entries are
 // replayed in order; `clientOpId` dedupe on the server makes a replay of an already-applied gesture a no-op.
+import { isRetryableMutationError } from "@akatsuki/wire/errors";
 import type { Mutations, OutboxFn } from "../backend/types.ts";
 import { defaultStore, type KvStore } from "./kv.ts";
 
@@ -10,16 +11,6 @@ export interface OutboxEntry {
   args: unknown;
   at: number;
 }
-
-/** Errors that will never succeed on replay; everything else stays queued. */
-const PERMANENT = new Set([
-  "not_found",
-  "invalid_argument",
-  "invalid_action",
-  "unsupported",
-  "not_entitled",
-  "unauthenticated",
-]);
 
 export function errorCodeOf(err: unknown): string | undefined {
   const data = (err as { data?: unknown })?.data;
@@ -54,8 +45,7 @@ export class Outbox {
       await this.store.delete(key).catch(() => undefined);
       return r;
     } catch (err) {
-      const code = errorCodeOf(err);
-      if (code === undefined || PERMANENT.has(code)) {
+      if (!isRetryableMutationError(err)) {
         await written;
         await this.store.delete(key).catch(() => undefined);
       }
@@ -80,9 +70,8 @@ export class Outbox {
           await this.store.delete(key);
           sent++;
         } catch (err) {
-          const code = errorCodeOf(err);
-          if (code === undefined || PERMANENT.has(code)) await this.store.delete(key).catch(() => undefined);
-          else break; // offline again: keep order, try next start
+          if (isRetryableMutationError(err)) break; // keep order, try next start
+          await this.store.delete(key).catch(() => undefined);
         }
       }
     } finally {

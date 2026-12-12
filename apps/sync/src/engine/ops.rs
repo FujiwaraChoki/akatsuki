@@ -585,7 +585,23 @@ impl AccountActor {
         };
         let rfc = send.draft.rfc_message_id.trim_matches(|c| c == '<' || c == '>').to_owned();
         let found = match self.provider.find_sent(&rfc).await {
-            Ok(f) => f.map(|s| s.provider_message_id),
+            Ok(None) => None,
+            Ok(Some(s)) if !s.provider_message_id.trim().is_empty() => Some(s.provider_message_id),
+            // Only a successful, empty lookup authorizes a send. A missing Sent folder or
+            // unusable result cannot take the generic NotFound → moot path for thread ops.
+            Ok(Some(_)) | Err(ProviderError::NotFound) => {
+                let step = if op.op.verify_only {
+                    verify_due(None, op.op.send_elapsed_ms)
+                } else {
+                    after_send_error(
+                        SendErrorClass::NotSent,
+                        op.op.attempt,
+                        max_attempts("send"),
+                        backoff_ms(op.op.attempt, jitter()),
+                    )
+                };
+                return send_step_result(op, step);
+            }
             Err(e) => {
                 let mut scratch = BatchOutcome::default();
                 return self.provider_error(op, &e, &mut scratch);
@@ -613,6 +629,8 @@ impl AccountActor {
             provider_message_id: send.draft.provider_message_id.clone(),
         };
         match self.provider.send_draft(&draft, &rfc).await {
+            // A provider may already have accepted the message. Leave it for verification.
+            Ok(sent) if sent.provider_message_id.trim().is_empty() => None,
             Ok(sent) => {
                 Metrics::inc(&self.metrics.sends_sent);
                 send_step_result(op, SendStep::Sent { provider_message_id: sent.provider_message_id })

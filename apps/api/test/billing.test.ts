@@ -51,6 +51,11 @@ describe("Stripe client requests (stubbed fetch)", () => {
       object: "checkout.session",
       url: "https://checkout.stripe.com/c/cs_1",
     },
+    "GET /v1/checkout/sessions": list([
+      { id: "cs_open", object: "checkout.session", mode: "subscription", status: "open" },
+      { id: "cs_other", object: "checkout.session", mode: "payment", status: "open" },
+    ]),
+    "POST /v1/checkout/sessions/cs_open/expire": { id: "cs_open", status: "expired" },
     "POST /v1/customers": { id: "cus_new", object: "customer" },
     "POST /v1/billing_portal/sessions": {
       id: "bps_1",
@@ -164,13 +169,53 @@ describe("Stripe client requests (stubbed fetch)", () => {
     const atPeriodEnd = seen.at(-1)!;
     expect(atPeriodEnd).toMatchObject({ method: "POST", path: "/v1/subscriptions/sub_live" });
     expect(atPeriodEnd.form.get("cancel_at_period_end")).toBe("true");
-    await billing.cancel("cus_1", true);
+    expect(await billing.cancel("cus_1", true)).toBe(true);
+    expect(seen.map((s) => s.path)).toContain("/v1/checkout/sessions/cs_open/expire");
+    expect(seen.map((s) => s.path)).not.toContain("/v1/checkout/sessions/cs_other/expire");
     expect(seen.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/subscriptions/sub_live" });
     // Already-canceled subscriptions are left alone.
     expect(seen.some((s) => s.path === "/v1/subscriptions/sub_old")).toBe(false);
     const listCall = seen.find((s) => s.path === "/v1/subscriptions")!;
     expect(listCall.query.get("customer")).toBe("cus_1");
     expect(listCall.query.get("status")).toBe("all");
+  });
+
+  it("finds and cancels active subscriptions beyond the first page", async () => {
+    const route = "GET /v1/subscriptions";
+    const first = stubStripe({
+      ...routes,
+      [route]: { ...list([{ id: "sub_recent", status: "canceled" }]), has_more: true },
+    });
+    const rest = stubStripe(routes);
+    const billing = createStripeBilling({
+      secretKey: "sk_test_dummy",
+      webhookSecret: "whsec_dummy",
+      priceLookupKey: DEFAULT_PRICE_LOOKUP_KEY,
+      siteUrl: "https://app.akatsuki.vc",
+      fetch: (input, init) =>
+        new URL(String(input)).searchParams.has("starting_after")
+          ? rest.fetch(input, init)
+          : first.fetch(input, init),
+    });
+    expect((await billing.latestSubscription("cus_1"))?.id).toBe("sub_live");
+    await billing.cancel("cus_1", true);
+    expect(rest.seen.map((s) => s.query.get("starting_after"))).toEqual(["sub_recent", "sub_recent"]);
+    expect(first.seen.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/subscriptions/sub_live" });
+  });
+
+  it("will not authorize deletion when Stripe returns a nonterminal subscription", async () => {
+    const { fetch } = stubStripe({
+      ...routes,
+      "DELETE /v1/subscriptions/sub_live": { id: "sub_live", status: "active" },
+    });
+    const billing = createStripeBilling({
+      secretKey: "sk_test_dummy",
+      webhookSecret: "whsec_dummy",
+      priceLookupKey: DEFAULT_PRICE_LOOKUP_KEY,
+      siteUrl: "https://app.akatsuki.vc",
+      fetch,
+    });
+    await expect(billing.cancel("cus_1", true)).rejects.toThrow(/did not confirm cancellation/);
   });
 });
 

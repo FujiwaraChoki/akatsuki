@@ -31,8 +31,8 @@ export function MailSection({ me }: { me: MeView }) {
   const [ack, setAck] = useState(false);
   return (
     <>
-      <Section title="Sending" description="Every message waits a moment before it leaves, so Undo works.">
-        <Row label="Undo send" hint="How long Undo stays available after you press Send.">
+      <Section title="Sending">
+        <Row label="Undo send" hint="Delay sending so you can undo it.">
           <Segmented
             label="Undo send window"
             value={prefs.undoSendSeconds}
@@ -44,8 +44,8 @@ export function MailSection({ me }: { me: MeView }) {
           label="Read receipts"
           hint={
             prefs.readReceipts.enabled
-              ? "On. The composer offers a receipt per message; it is never added on its own."
-              : "Off. Nothing in your messages reports when they are opened."
+              ? "Request a receipt for individual messages when composing."
+              : "Messages don’t report when they’re opened."
           }
         >
           <Switch
@@ -90,7 +90,7 @@ export function MailSection({ me }: { me: MeView }) {
       <Section title="Reading">
         <Row
           label="Remote images"
-          hint="Blocked by default so senders cannot tell when you read. Allowed images load through Akatsuki's proxy, never from your browser."
+          hint="Ask first to limit tracking. Allowed images load through Akatsuki’s proxy."
         >
           <Segmented
             label="Remote images"
@@ -104,7 +104,7 @@ export function MailSection({ me }: { me: MeView }) {
         </Row>
         <Row
           label="Keep messages on this device"
-          hint="Opened messages are cached in this browser (up to 250 MB) so they open instantly. Off: memory only."
+          hint="Cache opened messages in this browser (up to 250 MB). When off, messages stay in memory only."
         >
           <Switch
             label="Keep messages on this device"
@@ -127,10 +127,7 @@ export function MailSection({ me }: { me: MeView }) {
 export function AppearanceSection({ me }: { me: MeView }) {
   const { prefs, setLook } = usePrefs(me);
   return (
-    <Section
-      title="Appearance"
-      description="Crimson dawn, light or dark. Motion follows your system setting."
-    >
+    <Section title="Appearance">
       <Row label="Theme">
         <Segmented
           label="Theme"
@@ -143,7 +140,7 @@ export function AppearanceSection({ me }: { me: MeView }) {
           onChange={(v) => setLook({ theme: v })}
         />
       </Row>
-      <Row label="Density" hint="Row height in conversation lists.">
+      <Row label="List density">
         <Segmented
           label="Density"
           value={prefs.density}
@@ -161,14 +158,8 @@ export function AppearanceSection({ me }: { me: MeView }) {
 export function ShortcutsSection({ me }: { me: MeView }) {
   const { prefs, set } = usePrefs(me);
   return (
-    <Section
-      title="Shortcuts"
-      description="Every action has a key and a command palette entry (Ctrl or ⌘ K). Pick the keymap your fingers know."
-    >
-      <Row
-        label="Keymap"
-        hint="Gmail keys change a few bindings, for example b to snooze and Shift I to mark read."
-      >
+    <Section title="Shortcuts">
+      <Row label="Keymap" hint="Gmail uses B to snooze and Shift I to mark as read.">
         <Segmented
           label="Keymap"
           value={prefs.keymap}

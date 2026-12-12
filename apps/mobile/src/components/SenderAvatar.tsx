@@ -1,42 +1,37 @@
-// A sender's picture (D-140, Home mockup "B · Briefing v3"): the contact's photo (round), the company's logo (a
-// rounded square tile on white, so dark logos stay visible in the dark theme), else initials on the person's hue
-// (D-147: `avatarColors` from @akatsuki/tokens, keyed by the lowercased address, the same on every client). Unread
-// is a small ink dot on the corner, ringed in the colour behind the avatar so it reads as cut out.
-import { avatarColors } from "@akatsuki/tokens";
+// Preserve contact photos and logos. Initials use a stable pair of accessible colours.
 import type { Avatar } from "@akatsuki/wire";
 import { memo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider";
-import { fontFamily } from "../theme/theme";
 import { initialsOf } from "../vm/avatar";
+import { avatarTone } from "../vm/avatars";
 
 export const SenderAvatar = memo(function SenderAvatar({
   name,
   email,
   avatar,
-  size = 36,
+  size = 42,
   unread = false,
   ringColor,
   colorKey,
 }: {
   name: string;
   email: string | null;
-  /** The hue's key (a lowercased email) when it differs from `email` (the account for your own threads). */
-  colorKey?: string;
   /** From `useAvatars`; null or undefined draws initials. */
   avatar?: Avatar | null;
   size?: number;
   unread?: boolean;
   /** The colour behind the avatar (the unread dot's cut-out ring). */
   ringColor?: string;
+  colorKey?: string;
 }) {
   const t = useTheme();
   const [failed, setFailed] = useState<string | null>(null);
   const url = avatar && avatar.url !== failed ? avatar.url : null;
   const logo = avatar?.kind === "logo";
   const radius = logo ? Math.round(size * 0.28) : size / 2;
-  const dot = Math.max(7, Math.round(size * 0.3));
-  const hue = avatarColors(t.mode, (colorKey ?? email ?? name).toLowerCase());
+  const dot = Math.max(6, Math.round(size * 0.2));
+  const tone = avatarTone(colorKey ?? (email || name), t.mode);
   return (
     <View
       style={{ width: size, height: size }}
@@ -70,20 +65,22 @@ export const SenderAvatar = memo(function SenderAvatar({
             width: size,
             height: size,
             borderRadius: size / 2,
-            backgroundColor: hue.bg,
+            backgroundColor: tone.background,
             alignItems: "center",
             justifyContent: "center",
           }}
         >
           <Text
-            allowFontScaling={false}
-            numberOfLines={1}
-            style={{
-              fontFamily: fontFamily("sans", 600),
-              color: hue.fg,
-              fontSize: Math.round(size * 0.38),
-              lineHeight: Math.round(size * 0.46),
-            }}
+            maxFontSizeMultiplier={1.2}
+            style={[
+              t.text.bodyStrong,
+              {
+                color: tone.foreground,
+                fontSize: Math.round(size * 0.35),
+                lineHeight: Math.round(size * 0.44),
+                letterSpacing: 0.3,
+              },
+            ]}
           >
             {initialsOf(name, email)}
           </Text>
@@ -104,7 +101,7 @@ export const SenderAvatar = memo(function SenderAvatar({
           }}
         >
           <View
-            style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: t.colors.foreground }}
+            style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: t.colors.accentText }}
           />
         </View>
       ) : null}

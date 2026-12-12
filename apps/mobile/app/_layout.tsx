@@ -8,6 +8,7 @@ import { type ComponentProps, useEffect } from "react";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { GlassProvider } from "../src/components/Glass";
 import { StorageFailureScreen } from "../src/components/StorageFailure";
 import { ToastHost } from "../src/components/Toasts";
 import { Txt } from "../src/components/ui";
@@ -87,22 +88,24 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <ThemeProvider>
-          {ENV.env && convex && authClient ? (
-            <ConvexBetterAuthProvider
-              client={convex}
-              authClient={authClient as unknown as BetterAuthClientProp}
-            >
-              {/* Window coordinates of the iPhone Duo's fold, for toasts and sheets (src/lib/fold.tsx). */}
-              <FoldProvider style={{ flex: 1 }}>
-                <AppStack />
-                <ToastHost />
-              </FoldProvider>
-            </ConvexBetterAuthProvider>
-          ) : (
-            <NotConfigured missing={ENV.missing} />
-          )}
-        </ThemeProvider>
+        <GlassProvider>
+          <ThemeProvider>
+            {ENV.env && convex && authClient ? (
+              <ConvexBetterAuthProvider
+                client={convex}
+                authClient={authClient as unknown as BetterAuthClientProp}
+              >
+                {/* Window coordinates of the iPhone Duo's fold, for toasts and sheets (src/lib/fold.tsx). */}
+                <FoldProvider style={{ flex: 1 }}>
+                  <AppStack />
+                  <ToastHost />
+                </FoldProvider>
+              </ConvexBetterAuthProvider>
+            ) : (
+              <NotConfigured missing={ENV.missing} />
+            )}
+          </ThemeProvider>
+        </GlassProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

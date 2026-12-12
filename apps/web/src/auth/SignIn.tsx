@@ -47,7 +47,7 @@ const PROVIDER_GLYPH: Record<SocialProvider, ReactNode> = {
   ),
 };
 
-export function SignIn() {
+export function SignIn({ returnToBilling = false }: { returnToBilling?: boolean }) {
   const backend = useBackend();
   const [step, setStep] = useState<Step>({ kind: "email" });
   const [email, setEmail] = useState("");
@@ -58,7 +58,7 @@ export function SignIn() {
   const codeId = useId();
   const errId = useId();
   const codeRef = useRef<HTMLInputElement>(null);
-  const callbackURL = `${window.location.origin}/`;
+  const callbackURL = `${window.location.origin}/${returnToBilling ? "billing" : ""}`;
 
   const run = async (what: typeof busy, fn: () => Promise<void>, invalid?: string) => {
     setBusy(what);
@@ -140,11 +140,8 @@ export function SignIn() {
         {step.kind === "email" && (
           <form onSubmit={sendCode} noValidate aria-describedby={error ? errId : undefined}>
             <h1 className="ak-auth__headline">
-              Mail at the speed of thought
-              {/* The period is real text (so the heading reads "…thought."), drawn as the dawn dot. */}
-              <span className="ak-auth__period">.</span>
+              Sign in to Akatsuki<span className="ak-auth__period">.</span>
             </h1>
-            <p className="ak-auth__lead">One inbox for Gmail, Outlook and IMAP, driven from the keyboard.</p>
             <label htmlFor={emailId} className="ak-field__label">
               Email
             </label>

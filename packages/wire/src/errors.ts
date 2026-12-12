@@ -211,6 +211,20 @@ export function parseErrorPayload(value: unknown): ErrorPayload | null {
   return payload;
 }
 
+/** Web and mobile outboxes keep retryable mutations, including transport failures without a server code. */
+export function isRetryableMutationError(err: unknown): boolean {
+  if (!isRecord(err)) return false;
+  const data = isRecord(err.data) ? err.data : err;
+  if (typeof data.retryable === "boolean") return data.retryable;
+  if (typeof err.retryable === "boolean") return err.retryable;
+  const code = data.code ?? err.code;
+  if (isErrorCode(code)) return ERROR_CODES[code].retryable;
+  return (
+    typeof err.message === "string" &&
+    /network|connection|timed? ?out|offline|fetch failed|failed to fetch/i.test(err.message)
+  );
+}
+
 /** An error from the worker, apps/api, Convex or a client-side check, with a §15 code. */
 export class WireError extends Error {
   override name = "WireError";
@@ -256,4 +270,13 @@ export function toErrorPayload(err: unknown): ErrorPayload {
     if (direct) return direct;
   }
   return errorBody("internal").error;
+}
+
+/** A missing or malformed response to POST /v1/send can follow a successful submission.
+ * An explicit client error means the worker rejected the request before scheduling it. */
+export function isSendUnconfirmed(err: unknown): boolean {
+  const { code } = toErrorPayload(err);
+  if (code === "send_unconfirmed") return true;
+  if (err instanceof WireError && err.status !== undefined) return err.status >= 500 || err.status === 408;
+  return code === "internal" || code === "unreachable" || !isErrorCode(code);
 }

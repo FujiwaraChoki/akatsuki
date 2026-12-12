@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { API_ENV_NAMES, DEFAULT_PRICE_LOOKUP_KEY, loadConfig } from "../src/config.ts";
+import { API_ENV_NAMES, DEFAULT_PRICE_LOOKUP_KEY, describeConfig, loadConfig } from "../src/config.ts";
 
 const repo = join(import.meta.dirname, "../../..");
 const read = (rel: string) => readFileSync(join(repo, rel), "utf8");
@@ -47,6 +47,24 @@ describe("environment names (ARCHITECTURE §18)", () => {
     expect(JSON.stringify(c)).not.toContain("ignored");
     expect(c.stripeSecretKey).toBeUndefined();
     expect(c.stripeWebhookSecret).toBeUndefined();
+    expect(describeConfig(c)).toMatchObject({
+      stripe: false,
+      stripeKeyMode: "unset",
+      stripeRestricted: false,
+    });
+    for (const [prefix, mode, restricted] of [
+      ["rk_test_", "test", true],
+      ["sk_live_", "live", false],
+      ["other", "unknown", false],
+    ] as const) {
+      const summary = describeConfig({
+        ...c,
+        stripeSecretKey: `${prefix}dummy`,
+        stripeWebhookSecret: "whsec_dummy",
+      });
+      expect(summary).toMatchObject({ stripe: true, stripeKeyMode: mode, stripeRestricted: restricted });
+      expect(JSON.stringify(summary)).not.toContain("dummy");
+    }
     expect(c.stripePriceLookupKey).toBe(DEFAULT_PRICE_LOOKUP_KEY);
     expect(DEFAULT_PRICE_LOOKUP_KEY).toBe("akatsuki_pro_monthly");
   });

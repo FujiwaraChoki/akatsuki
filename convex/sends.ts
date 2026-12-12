@@ -2,7 +2,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx } from "./_generated/server";
+import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { entitledMutation, entitledQuery } from "./lib/auth";
 import { appError, appErrorValue } from "./lib/errors";
 import { insertOp } from "./lib/ops";
@@ -17,7 +17,7 @@ const vListState = v.union(
   v.literal("unknown"),
 );
 
-async function byClientSendId(ctx: Pick<MutationCtx, "db">, userId: string, clientSendId: string) {
+async function byClientSendId(ctx: Pick<QueryCtx, "db">, userId: string, clientSendId: string) {
   return await ctx.db
     .query("scheduledSends")
     .withIndex("by_user_client", (q) => q.eq("userId", userId).eq("clientSendId", clientSendId))
@@ -43,6 +43,14 @@ export const list = entitledQuery({
 
 /** The worker's rule for client send ids (`apps/sync` send route): 8–64 of `[A-Za-z0-9-]`. */
 export const CLIENT_SEND_ID = /^[A-Za-z0-9-]{8,64}$/;
+
+/** One send, including terminal states that deliberately disappear from sends.list. */
+export const status = entitledQuery({
+  args: { clientSendId: v.string() },
+  returns: v.union(vListState, v.literal("sent"), v.literal("cancelled"), v.null()),
+  handler: async (ctx, { clientSendId }) =>
+    (await byClientSendId(ctx, ctx.userId, clientSendId))?.state ?? null,
+});
 
 export const cancel = entitledMutation({
   args: { clientSendId: v.string() },

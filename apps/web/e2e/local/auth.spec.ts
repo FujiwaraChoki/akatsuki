@@ -23,7 +23,7 @@ test("email code sign-in, onboarding without a skip, worker errors, sign-out", a
 
   // A new user (billing off on the harness) walks Welcome and Keys, then lands on "connect a mailbox" (D-142).
   await walkIntro(page, { timeout: 20_000 });
-  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connect your mailbox." })).toBeVisible();
   await expect(page).toHaveURL(/\/onboarding$/);
 
   // Without a sync worker (or with one that has no Google client, as under `make e2e-web`): the error copy of
@@ -35,10 +35,10 @@ test("email code sign-in, onboarding without a skip, worker errors, sign-out", a
   await expect(page.getByRole("button", { name: /later|skip/i })).toHaveCount(0);
   await page.goto("/inbox");
   await expect(page).toHaveURL(/\/onboarding$/);
-  await expect(page.getByRole("heading", { name: "Bring your inbox." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connect your mailbox." })).toBeVisible();
 
   // Sign out is the one way off a step.
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/signin$/);
-  await expect(page.getByRole("heading", { name: "Mail at the speed of thought." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in to Akatsuki." })).toBeVisible();
 });

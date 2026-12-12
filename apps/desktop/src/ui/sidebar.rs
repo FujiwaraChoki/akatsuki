@@ -1,13 +1,11 @@
-//! The sidebar (§3.1.1: account switcher, mailboxes with their keys and counts, labels,
-//! accounts, footer hints) and the 44 px top bar (§3.1.2: split tabs or the mailbox name, the
-//! bulk-selection bar, search and compose hints; `/` turns it into the search field).
+//! The sidebar holds folders and labels. Split tabs and selection actions share the top bar.
 
 use gpui::{AnyElement, Context, Focusable, FontWeight, Window, div, prelude::*, px};
 
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{count_el, crumb, ghost, icon, key_text, keys, label};
-use super::workspace::Workspace;
+use super::widgets::{Kind, action, avatar, count_el, crumb, ghost, icon, key_text, label, pill};
+use super::workspace::{Overlay, PickerKind, Workspace};
 use crate::backend::SessionState;
 use crate::commands::ids as cmd;
 use crate::keys::caps;
@@ -39,25 +37,46 @@ impl Workspace {
             let store = self.store();
             (store.labels(None).unwrap_or_default(), store.accounts().unwrap_or_default())
         };
-        let mut folders = div().flex().flex_col().gap(px(1.)).mt(px(4.));
+        let mut folders = div().flex().flex_col().gap(px(2.)).mt(px(4.));
+        let mut more = div().flex().flex_col().gap(px(2.));
         for (i, f) in Folder::SYSTEM.iter().enumerate() {
             let active = self.vm.folder == *f;
-            // Home counts the conversations on it; the others their unread threads.
+            let secondary = matches!(f, Folder::Reminders | Folder::All | Folder::Spam | Folder::Trash);
+            // A keyboard jump to a secondary folder must still show where we are.
+            if secondary && !self.more_folders && !active {
+                continue;
+            }
             let n = match f {
                 Folder::Home => self.home.view.items.len(),
-                f => f.label_key().and_then(|k| self.unread.get(k)).copied().unwrap_or(0),
+                Folder::Inbox | Folder::Drafts | Folder::Spam => {
+                    f.label_key().and_then(|k| self.unread.get(k)).copied().unwrap_or(0)
+                }
+                _ => 0,
             };
-            let show = matches!(f, Folder::Home | Folder::Inbox | Folder::Drafts | Folder::Spam);
             let id = folder_command(f);
-            folders = folders.child(
-                ghost(&t, ("folder", i), active)
-                    .child(div().flex_1().child(f.title()))
-                    .child(key_text(&t, &caps(id, km)))
-                    .child(count_el(&t, if show { n } else { 0 }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx))),
-            );
+            let row = ghost(&t, ("folder", i), active)
+                .child(div().flex_1().child(f.title()))
+                .when(n > 0, |d| d.child(count_el(&t, n)))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx)));
+            if secondary && self.more_folders {
+                more = more.child(row);
+            } else {
+                folders = folders.child(row);
+            }
         }
-        let user_labels: Vec<_> = labels.iter().filter(|l| !l.hidden && l.role.is_none()).collect();
+        folders = folders
+            .child(
+                ghost(&t, "more-folders", false)
+                    .child(if self.more_folders { "Less" } else { "More" })
+                    .child(icon(if self.more_folders { "chevron-up" } else { "chevron-down" }, 12., t.muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more_folders = !this.more_folders;
+                        cx.notify();
+                    })),
+            )
+            .when(self.more_folders, |d| d.child(more));
+        let user_labels: Vec<_> =
+            labels.iter().filter(|l| !l.hidden && !l.pending_delete && l.role.is_none()).collect();
         let mut label_list = div().flex().flex_col().gap(px(1.));
         for (i, l) in user_labels.iter().enumerate() {
             let key = l.label_key.clone();
@@ -66,7 +85,6 @@ impl Workspace {
             label_list = label_list.child(
                 ghost(&t, ("label", i), active)
                     .h(px(26.))
-                    .child(div().ml(px(4.)).size(px(8.)).rounded(px(2.)).border_1().border_color(t.muted))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(l.name.clone()))
                     .child(count_el(&t, n))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -75,68 +93,22 @@ impl Workspace {
                     })),
             );
         }
-        let mut account_list = div().flex().flex_col().gap(px(1.));
-        for (i, a) in accounts.iter().enumerate() {
-            let id = a.id.as_str().to_owned();
-            let active = self.vm.account.as_deref() == Some(id.as_str());
-            // The tile names the mailbox (its display name, else its domain) in the account's avatar
-            // tint, the same hue its own messages wear in the reader.
-            let letter = a
-                .display_name
-                .as_deref()
-                .filter(|n| !n.trim().is_empty())
-                .or_else(|| a.email.split('@').nth(1))
-                .and_then(|n| n.chars().next())
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
-            let kind = a.display_name.clone().unwrap_or_default();
-            let (tile_bg, tile_fg) = t.avatar(&a.email);
-            account_list = account_list.child(
-                ghost(&t, ("acct", i), active)
-                    .h(px(26.))
-                    .text_size(px(styles::META.size))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(16.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(akatsuki_tokens::radius::SM))
-                            .bg(tile_bg)
-                            .font_family(fonts::MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(styles::CAPTION.size))
-                            .text_color(tile_fg)
-                            .child(letter),
-                    )
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(a.email.clone()))
-                    .child(div().text_size(px(styles::CAPTION.size)).text_color(t.muted).child(kind))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // Clicking the account in use shows every account again.
-                        let c = if this.vm.account.as_deref() == Some(id.as_str()) {
-                            cmd::GO_ACCOUNT_PREFIX.to_owned()
-                        } else {
-                            format!("{}{id}", cmd::GO_ACCOUNT_PREFIX)
-                        };
-                        this.run(&c, window, cx);
-                    })),
-            );
-        }
-        let switcher = match self.vm.account.as_ref().and_then(|a| accounts.iter().find(|x| x.id.as_str() == a)) {
-            Some(a) => a.email.clone(),
-            None if accounts.len() > 1 => "All inboxes".to_owned(),
-            None => accounts.first().map(|a| a.email.clone()).unwrap_or_else(|| "Inbox".into()),
+        // Keep the account hue on the switcher and its picker, without a second account list.
+        let active_account = match accounts.as_slice() {
+            [only] => Some(only),
+            _ => self.vm.account.as_ref().and_then(|id| accounts.iter().find(|a| a.id.as_str() == id)),
         };
-        let hint_row = |text: &str, id: &str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
+        let switcher = match active_account {
+            Some(a) => a.email.clone(),
+            None if accounts.len() > 1 => "All accounts".to_owned(),
+            None => "Inbox".to_owned(),
+        };
+        let footer = |text: &'static str, id: &'static str| {
+            ghost(&t, id, false)
                 .text_size(px(styles::META.size))
-                .text_color(t.tertiary)
-                .child(keys(&t, &caps(id, km)))
-                .child(text.to_owned())
+                .child(div().flex_1().child(text))
+                .child(key_text(&t, &caps(id, km)))
+                .on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx)))
         };
         div()
             .id("sidebar")
@@ -150,7 +122,6 @@ impl Workspace {
             .bg(t.surface)
             .border_r_1()
             .border_color(t.line)
-            .overflow_y_scroll()
             .child(
                 div()
                     .id("switcher")
@@ -159,73 +130,38 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .px(px(8.))
+                    .px(px(12.))
                     // Clear of the macOS traffic lights (the title bar is transparent there).
                     .when(cfg!(target_os = "macos"), |d| d.pl(px(76.)))
                     .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
+                    .when_some(active_account, |d, a| d.child(avatar(&t, None, &a.email, 20.)))
                     .child(div().min_w(px(0.)).truncate().child(switcher))
-                    .child(icon("chevron-down", 12., t.muted))
-                    .when(demo, |d| d.child(div().flex_1()).child(crumb(&t, "Demo")))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        // The palette lists every account switch.
-                        this.run(sc::PALETTE_OPEN, window, cx);
-                    })),
+                    .when(accounts.len() > 1, |d| {
+                        d.cursor_pointer().child(icon("chevron-down", 12., t.muted)).on_click(cx.listener(
+                            |this, _, window, cx| this.open_palette(Overlay::Picker(PickerKind::Account), window, cx),
+                        ))
+                    })
+                    .when(demo, |d| d.child(div().flex_1()).child(crumb(&t, "Demo"))),
             )
-            .child(folders)
-            .when(!self.vm.tabs.is_empty(), |d| {
-                let mut splits = div().flex().flex_col().gap(px(1.));
-                for (i, tab) in self.vm.tabs.iter().enumerate() {
-                    let key = tab.key.clone();
-                    let active = self.vm.folder == Folder::Inbox && self.vm.tab.as_ref() == Some(&key);
-                    let n = self.unread.get(&key).copied().unwrap_or(0);
-                    splits = splits.child(
-                        ghost(&t, ("split", i), active)
-                            .h(px(26.))
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(tab.name.clone()))
-                            .child(count_el(&t, if tab.show_count { n } else { 0 }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.run(&format!("{}{key}", cmd::GO_SPLIT_PREFIX), window, cx)
-                            })),
-                    );
-                }
-                d.child(div().mt(px(20.)).mb(px(4.)).px(px(12.)).child(label(&t, "Splits"))).child(splits)
-            })
-            .when(!user_labels.is_empty(), |d| {
-                d.child(div().mt(px(20.)).mb(px(4.)).px(px(12.)).child(label(&t, "Labels"))).child(label_list)
-            })
-            .when(accounts.len() > 1, |d| {
-                d.child(div().mt(px(20.)).mb(px(4.)).px(px(12.)).child(label(&t, "Accounts"))).child(account_list)
-            })
-            .child(div().flex_1().min_h(px(20.)))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .child(hint_row("Commands", sc::PALETTE_OPEN))
-                    .child(hint_row("Shortcuts", sc::HELP_SHORTCUTS))
-                    .child(
-                        div()
-                            .id("open-settings")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .cursor_pointer()
-                            .text_size(px(styles::META.size))
-                            .text_color(t.tertiary)
-                            .child(keys(&t, &caps(sc::SETTINGS_OPEN, km)))
-                            .child("Settings")
-                            .on_click(cx.listener(|this, _, window, cx| this.run(sc::SETTINGS_OPEN, window, cx))),
-                    ),
+                    .id("folder-list")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(folders)
+                    .when(!user_labels.is_empty(), |d| {
+                        d.child(div().mt(px(20.)).mb(px(4.)).px(px(12.)).child(label(&t, "Labels"))).child(label_list)
+                    }),
             )
+            .children(self.render_sync_status(cx))
+            .child(footer("Commands", sc::PALETTE_OPEN))
+            .child(footer("Settings", sc::SETTINGS_OPEN))
     }
 
     /// The 44 px top bar over the list and reader.
     pub(crate) fn render_header(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let t = self.theme;
-        let km = self.settings.keymap.keymap();
         let searching = self.search.focus_handle(cx).is_focused(window)
             || matches!(self.vm.folder, Folder::Search { .. })
             || self.search_error.is_some();
@@ -250,34 +186,45 @@ impl Workspace {
                     d.child(div().flex_none().text_size(px(styles::META.size)).text_color(t.accent_text).child(e))
                 })
                 .children(self.render_search_status(cx))
-                .child(keys(&t, &caps(sc::SEARCH_CLOSE, km)))
+                .child(
+                    action(&t, "search-close", "Close")
+                        .on_click(cx.listener(|this, _, window, cx| this.run(sc::SEARCH_CLOSE, window, cx))),
+                )
                 .into_any_element();
         }
         // Bulk selection replaces the tabs in place.
         let selected = self.vm.selected.len();
-        let left: AnyElement = if selected > 0 {
-            let mut row =
-                div().flex().items_center().gap(px(10.)).text_size(px(styles::META.size)).text_color(t.tertiary).child(
-                    div().text_color(t.fg).font_weight(FontWeight::MEDIUM).child(format!("{selected} selected")),
-                );
+        if selected > 0 {
+            let mut row = bar
+                .gap(px(2.))
+                .text_size(px(styles::META.size))
+                .child(div().font_weight(FontWeight::MEDIUM).mr(px(8.)).child(format!("{selected} selected")));
+            let snooze = if self.vm.folder == Folder::Home { "Snooze until tomorrow" } else { "Snooze" };
             for (id, what) in [
                 (sc::THREAD_ARCHIVE, "Archive"),
-                (sc::THREAD_SNOOZE, "Snooze"),
+                (sc::THREAD_SNOOZE, snooze),
                 (sc::THREAD_LABEL, "Label"),
                 (sc::THREAD_TRASH, "Trash"),
             ] {
-                row = row.child(div().flex().items_center().gap(px(5.)).child(keys(&t, &caps(id, km))).child(what));
+                row = row.child(
+                    action(&t, id, what).on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx))),
+                );
             }
-            row.child(
-                div().flex().items_center().gap(px(5.)).child(keys(&t, &caps(sc::NAV_BACK, km))).child("to clear"),
-            )
-            .into_any_element()
-        } else {
-            let tabs = if self.vm.folder == Folder::Inbox { self.vm.tabs.clone() } else { Vec::new() };
-            let mut row = div().h_full().flex().items_center().gap(px(20.));
+            return row
+                .child(div().flex_1())
+                .child(action(&t, "clear-selection", "Clear").on_click(cx.listener(|this, _, _, cx| {
+                    this.vm.clear_selection();
+                    cx.notify();
+                })))
+                .into_any_element();
+        }
+        let mut row = div().id("mailbox-tabs").h_full().flex_1().min_w(px(0.)).flex().items_center().gap(px(20.));
+        if self.vm.folder == Folder::Inbox && !self.vm.tabs.is_empty() {
+            row = row.overflow_x_scroll();
             let tab = |active: bool, name: String, n: Option<usize>| {
                 div()
                     .relative()
+                    .flex_none()
                     .h_full()
                     .flex()
                     .items_center()
@@ -296,43 +243,28 @@ impl Workspace {
                     })
                     .when(active, |d| d.child(div().absolute().left_0().bottom_0().w_full().h(px(2.)).bg(t.fg)))
             };
-            if tabs.is_empty() {
-                row = row.child(tab(true, self.vm.folder.title(), None));
-            } else {
-                for (i, s) in tabs.iter().enumerate() {
-                    let active = self.vm.tab.as_ref() == Some(&s.key);
-                    let n = s.show_count.then(|| self.unread.get(&s.key).copied().unwrap_or(0));
-                    let key = s.key.clone();
-                    row = row.child(tab(active, s.name.clone(), n).id(("tab", i)).on_click(cx.listener(
-                        move |this, _, window, cx| this.run(&format!("{}{key}", cmd::GO_SPLIT_PREFIX), window, cx),
-                    )));
-                }
-                row = row.child(keys(&t, &caps(sc::SPLIT_NEXT, km)));
+            for (i, s) in self.vm.tabs.iter().enumerate() {
+                let active = self.vm.tab.as_ref() == Some(&s.key);
+                let n = s.show_count.then(|| self.unread.get(&s.key).copied().unwrap_or(0));
+                let key = s.key.clone();
+                row = row.child(tab(active, s.name.clone(), n).id(("tab", i)).on_click(cx.listener(
+                    move |this, _, window, cx| this.run(&format!("{}{key}", cmd::GO_SPLIT_PREFIX), window, cx),
+                )));
             }
-            row.into_any_element()
-        };
-        let hint = |id: &'static str, glyph: &'static str, text: &'static str, command: &'static str| {
-            let surface = t.surface;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(akatsuki_tokens::radius::MD))
-                .cursor_pointer()
-                .text_size(px(styles::META.size))
-                .text_color(t.muted)
-                .hover(move |s| s.bg(surface))
-                .child(icon(glyph, 14., t.muted))
-                .child(text)
-                .child(keys(&t, &caps(command, km)))
-                .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
-        };
-        bar.child(div().h_full().flex_1().min_w(px(0.)).flex().items_center().child(left))
-            .child(hint("hint-search", "search", "Search", sc::SEARCH_OPEN))
-            .child(hint("hint-compose", "compose", "Compose", sc::COMPOSE_NEW))
+        } else {
+            row = row.child(div().truncate().font_weight(FontWeight::MEDIUM).child(self.vm.folder.title()));
+        }
+        bar.child(row)
+            .child(
+                action(&t, "search-open", "Search")
+                    .child(icon("search", 14., t.tertiary))
+                    .on_click(cx.listener(|this, _, window, cx| this.run(sc::SEARCH_OPEN, window, cx))),
+            )
+            .child(
+                pill(&t, "compose-open", "Compose", Kind::Ink)
+                    .h(px(30.))
+                    .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_NEW, window, cx))),
+            )
             .into_any_element()
     }
 

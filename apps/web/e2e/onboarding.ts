@@ -1,18 +1,30 @@
 // The two device-local onboarding steps (D-142), walked the way a person does: Welcome, then the five practice keys.
 import { expect, type Page } from "@playwright/test";
 
-// The suite runs with the Desktop Chrome user agent on every host, so the palette key is Ctrl K even on a Mac.
 export async function walkIntro(page: Page, opts: { timeout?: number } = {}) {
   await expect(page.getByRole("heading", { name: "Welcome to Akatsuki." })).toBeVisible(opts);
   await page.getByRole("button", { name: /Begin/ }).click();
-  await expect(page.getByRole("heading", { name: "Five keys, then you fly." })).toBeVisible();
-  for (const k of ["j", "k", "e", "r", "Control+k", "Escape"]) await page.keyboard.press(k);
+  await expect(page.getByRole("heading", { name: "Try five shortcuts." })).toBeVisible();
+  for (const k of ["j", "k", "e", "r", "ControlOrMeta+k", "Escape"]) await page.keyboard.press(k);
   await page.getByRole("button", { name: /Continue/ }).click();
 }
 
-/** After sign-in: the intro, Gmail, the Ready step, then the inbox (Home is the landing view, D-140). */
-export async function connectGmailToInbox(page: Page) {
+// Complete setup with the mock mailbox and open the inbox.
+const CODE = "123456";
+
+async function signIn(page: Page) {
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/signin$/);
+  await page.getByLabel("Email").fill("you@example.com");
+  await page.getByRole("button", { name: "Email me a code" }).click();
+  await page.getByLabel("Code").fill(CODE);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+export async function onboard(page: Page) {
+  await signIn(page);
   await walkIntro(page);
+  await expect(page.getByRole("heading", { name: "Connect your mailbox." })).toBeVisible();
   await page.getByRole("button", { name: /Gmail/ }).click();
   await expect(page).toHaveURL(/\/onboarding\/ready$/);
   await page.getByRole("button", { name: /Open Akatsuki/ }).click();

@@ -43,6 +43,38 @@ describe("ops enqueue (mail.apply)", () => {
     });
   });
 
+  it("keeps Home, All unread and thread counts in sync while read changes are queued", async () => {
+    const { t, alice, threadId, accountId } = await setup();
+    const readId = await seedThread(t, accountId, "t-2", [
+      message({ isUnread: false, labelKeys: ["sys:inbox"] }),
+    ]);
+    const allUnread = () =>
+      alice.query(api.mail.listThreads, {
+        view: { labelKey: "all", unreadOnly: true },
+        paginationOpts: page,
+      });
+    const home = () => alice.query(api.mail.home, { dayStart: 0 });
+    await alice.mutation(api.mail.apply, {
+      clientOpId: opId(1),
+      threadIds: [threadId],
+      action: { kind: "modify", add: [], remove: ["sys:unread"] },
+    });
+    await alice.mutation(api.mail.apply, {
+      clientOpId: opId(2),
+      threadIds: [readId],
+      action: { kind: "modify", add: ["sys:unread"], remove: [] },
+    });
+    expect((await home()).items.map((i) => i.thread._id)).toEqual([readId]);
+    expect((await allUnread()).page.map((r) => r._id)).toEqual([readId]);
+    expect((await alice.query(api.mail.getThread, { threadId })).thread.unreadCount).toBe(0);
+    expect((await alice.query(api.mail.getThread, { threadId: readId })).thread.unreadCount).toBe(1);
+
+    await alice.mutation(api.mail.undo, { clientOpId: opId(3), undoClientOpId: opId(2) });
+    await alice.mutation(api.mail.undo, { clientOpId: opId(4), undoClientOpId: opId(1) });
+    expect((await home()).items.map((i) => i.thread._id)).toEqual([threadId]);
+    expect((await allUnread()).page.map((r) => r._id)).toEqual([threadId]);
+  });
+
   it("archives optimistically: one queued op, thread leaves the inbox at once", async () => {
     const { t, alice, threadId, accountId } = await setup();
     const res = await alice.mutation(api.mail.apply, {
@@ -302,6 +334,34 @@ describe("ops enqueue (mail.apply)", () => {
     expect(current.resetRequired).toBe(false);
     const fresh = await alice.query(api.sync.changes, { accountId, sinceRev: 0, limit: 500 });
     expect(fresh.resetRequired).toBe(false);
+  });
+
+  it("sends.status includes terminal outcomes and isolates identical ids by sender", async () => {
+    const { t, alice } = await setup();
+    await entitledUser(t, "bob");
+    const bob = asUser(t, "bob");
+    const args = { clientSendId: "send-status" };
+    expect(await alice.query(api.sends.status, args)).toBeNull();
+    const id = await t.run((ctx) =>
+      ctx.db.insert("scheduledSends", {
+        ...args,
+        userId: "alice",
+        kind: "undo",
+        sendAt: Date.now(),
+        state: "due",
+        preview: { subject: "Hi", to: [] },
+        createdAt: Date.now(),
+      }),
+    );
+    expect(await bob.query(api.sends.status, args)).toBeNull();
+    await bob.mutation(api.sends.cancel, args);
+    expect(await alice.query(api.sends.status, args)).toBe("due");
+    for (const state of ["sending", "unknown", "failed", "sent"] as const) {
+      await t.run((ctx) => ctx.db.patch(id, { state }));
+      expect(await alice.query(api.sends.status, args)).toBe(state);
+      expect(await bob.query(api.sends.status, args)).toBe("cancelled");
+    }
+    expect(await alice.query(api.sends.list, {})).toEqual([]);
   });
 
   it("drafts.discard and sends.cancel enqueue and tombstone correctly", async () => {

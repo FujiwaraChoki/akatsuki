@@ -16,6 +16,7 @@ import { emailOTP, magicLink } from "better-auth/plugins";
 import { components, internal } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
 import authConfig from "./auth.config";
+import { removeBillingForDeletion } from "./lib/billing";
 import type { EmailTemplate } from "./lib/email";
 import { createUserRows } from "./lib/userRows";
 
@@ -29,8 +30,9 @@ export const authComponent = createClient<DataModel>(components.betterAuth, {
         // user._id === JWT sub === userId everywhere in the app tables.
         await createUserRows(ctx, { userId: user._id, email: user.email, name: user.name });
       },
-      // Better Auth's own deleteUser (enabled below): the app rows go with the login (D-393).
+      // Keep component-level removals subject to the same check as me.deleteAccount.
       onDelete: async (ctx, user) => {
+        await removeBillingForDeletion(ctx, user._id);
         await ctx.scheduler.runAfter(0, internal.accounts.purgeUser, { userId: user._id });
       },
     },
@@ -84,9 +86,8 @@ export const createAuth = (ctx: GenericCtx<DataModel>) => {
         .filter(Boolean) ?? []),
     ],
     socialProviders: socialProviders(),
-    // Settings → Delete account ends with deleteUser; `me.deleteAccount` already removed the user server-side,
-    // so this only matters for clients that call it alone (fresh session required, D-292, D-393).
-    user: { deleteUser: { enabled: true } },
+    // me.deleteAccount checks billing and deletes the login in one transaction.
+    user: { deleteUser: { enabled: false } },
     // Per-IP limits in the app's `authRateLimits` table (convex/authLimits.ts): in-memory state does not
     // survive across Convex isolates, the default only runs when NODE_ENV is production (D-394), and the
     // component's own table cannot be swept without a full scan (D-401). The sign-in emails also have

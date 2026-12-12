@@ -1,6 +1,7 @@
 // Home (D-140): the pure helpers, and the view against the mock backend (keys, Handled with undo, the inline
 // reply and "Open in composer", markdown in the HTML part).
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { SendOutcome } from "@akatsuki/mail-model";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../src/app/App.tsx";
 import { createMockBackend } from "../src/backend/mock/index.tsx";
@@ -100,6 +101,7 @@ function setup(path = "/home") {
       syncOrigin="http://localhost:3000"
       bodyCache={new BodyCache({ store: memoryStore() })}
     />,
+    { reactStrictMode: true },
   );
   return { backend };
 }
@@ -110,6 +112,16 @@ const key = (k: string, init: KeyboardEventInit = {}) =>
 const homeItems = () => document.querySelectorAll(".ak-home__item");
 const cursorName = () => document.querySelector(".ak-home__item[data-cursor] .ak-home__name")?.textContent;
 
+async function replyInline() {
+  await waitFor(() => expect(homeItems().length).toBeGreaterThan(0));
+  key("r");
+  const dialog = await screen.findByRole("dialog", { name: "Reply" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Message" }), {
+    target: { value: "Thanks" },
+  });
+  return dialog;
+}
+
 beforeEach(() => {
   composer.reset();
   resetSendFlow();
@@ -117,6 +129,57 @@ beforeEach(() => {
 });
 
 describe("home view", () => {
+  it.each(["sent", "failed", "unknown", "pending", "cancelled"] as const)(
+    "keeps a pending reply visible and only folds it after sent (outcome %s)",
+    async (outcome) => {
+      const { backend } = setup();
+      act(() => backend.store.updatePrefs({ undoSendSeconds: 0 }));
+      backend.worker.send = async () => ({ sendId: "s1" as never, state: "due", sendAt: Date.now() });
+      let finish: ((state: SendOutcome) => void) | undefined;
+      backend.sendOutcome = () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        });
+      const dialog = await replyInline();
+      const before = homeItems().length;
+      fireEvent.click(within(dialog).getByRole("button", { name: /^Send(?! later)/ }));
+      await waitFor(() => expect(finish).toBeDefined());
+      expect(homeItems()).toHaveLength(before);
+      expect(document.querySelector(".ak-home__handled")).toBeNull();
+      await act(async () => finish!(outcome));
+      await waitFor(() => expect(composer.get().sends).toHaveLength(0));
+      if (outcome === "sent") {
+        expect(document.querySelector(".ak-home__handled")?.textContent).toContain("Replied");
+        expect(document.querySelector(".ak-home__handled button")).toBeNull();
+        expect(homeItems()).toHaveLength(before - 1);
+      } else {
+        expect(homeItems()).toHaveLength(before);
+        expect(document.querySelector(".ak-home__handled")).toBeNull();
+      }
+    },
+  );
+
+  it("restores a scheduled reply cancelled elsewhere without opening a draft", async () => {
+    const { backend } = setup();
+    const dialog = await replyInline();
+    const before = homeItems().length;
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Send later/ }));
+    const picker = await screen.findByRole("dialog", { name: "Send later" });
+    fireEvent.keyDown(within(picker).getByRole("textbox"), { key: "1" });
+    await waitFor(() =>
+      expect(document.querySelector(".ak-home__handled")?.textContent).toContain("Scheduled"),
+    );
+    expect(homeItems()).toHaveLength(before - 1);
+    expect(document.querySelector(".ak-home__handled button")?.textContent).toContain("Undo");
+    const id = backend.store.extras.sends[0]!.clientSendId;
+    act(() => {
+      backend.store.extras.cancelSend(id);
+    });
+    await waitFor(() => expect(homeItems()).toHaveLength(before));
+    expect(document.querySelector(".ak-home__handled")).toBeNull();
+    expect(composer.get().draft).toBeNull();
+  });
+
   it("is the first screen, with sections, a count sentence and Home in the sidebar", async () => {
     setup("/");
     const home = await screen.findByRole("region", { name: "Home conversations" });
@@ -148,8 +211,22 @@ describe("home view", () => {
     await waitFor(() => expect(window.location.pathname).toBe("/home"));
   });
 
-  it("r writes the reply inside the item; Open in composer moves it out with the text", async () => {
+  it("Undo in the notification restores the conversation on Home too", async () => {
     setup();
+    await waitFor(() => expect(homeItems().length).toBeGreaterThan(1));
+    const before = homeItems().length;
+    const first = cursorName();
+    key("e");
+    await waitFor(() => expect(homeItems().length).toBe(before - 1));
+    const notifications = screen.getByRole("region", { name: "Notifications" });
+    fireEvent.click(within(notifications).getByRole("button", { name: /Undo/ }));
+    await waitFor(() => expect(homeItems().length).toBe(before));
+    expect(document.querySelector(".ak-home__handled")).toBeNull();
+    expect(cursorName()).toBe(first);
+  });
+
+  it("r writes an inline reply that can be expanded and saved without losing the text", async () => {
+    const { backend } = setup();
     await waitFor(() => expect(homeItems().length).toBeGreaterThan(0));
     key("r");
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
@@ -157,16 +234,16 @@ describe("home view", () => {
     expect(dialog.closest(".ak-home__item")).not.toBeNull();
     const body = within(dialog).getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(document.activeElement).toBe(body));
-    act(() => {
-      body.value = "Thanks **Mia**";
-      body.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    within(dialog)
-      .getByRole("button", { name: /Open in composer/ })
-      .click();
+    fireEvent.change(body, { target: { value: "Thanks **Mia**" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Open in composer/ }));
     await waitFor(() => expect(dialog.getAttribute("data-docked")).not.toBe("inline"));
     expect(dialog.closest(".ak-home__item")).toBeNull();
     // Same editor, same text: nothing was remounted.
     expect(within(dialog).getByRole("textbox", { name: "Message" })).toBe(body);
+    expect(body.value).toBe("Thanks **Mia**");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(backend.store.extras.drafts.size).toBe(1));
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Home conversations" }));
+    expect([...backend.store.extras.drafts.values()][0]?.content.text).toMatch(/^Thanks \*\*Mia\*\*/);
   });
 });

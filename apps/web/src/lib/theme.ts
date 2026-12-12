@@ -54,11 +54,6 @@ export function storedDensity(): Density {
   return read(DENSITY_KEY, ["compact", "comfortable"] as const, "comfortable");
 }
 
-/** The next theme in the toggle cycle: system → light → dark → system. */
-export function nextTheme(t: ThemePref): ThemePref {
-  return t === "system" ? "light" : t === "light" ? "dark" : "system";
-}
-
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 /** The mode actually shown. */

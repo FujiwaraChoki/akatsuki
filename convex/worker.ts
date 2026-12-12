@@ -877,9 +877,19 @@ export const markSendStarted = workerMutation({
   returns: v.null(),
   handler: async (ctx, { opId, workerId }) => {
     const op = await ctx.db.get(opId);
-    if (op?.state !== "inflight" || op.leaseOwner !== workerId) throw appError("lease_lost");
+    const now = Date.now();
+    if (
+      op?.state !== "inflight" ||
+      op.leaseOwner !== workerId ||
+      (op.leaseExpiresAt ?? 0) <= now ||
+      op.verifyOnly ||
+      op.sendStartedAt !== undefined
+    )
+      throw appError("lease_lost");
     if (op.payload.kind !== "send") throw appError("invalid_argument", "Not a send op.");
-    await ctx.db.patch(opId, { sendStartedAt: Date.now() });
+    const { state } = await requireLease(ctx, op.accountId, workerId);
+    if ((state.leaseExpiresAt ?? 0) <= now) throw appError("lease_lost");
+    await ctx.db.patch(opId, { sendStartedAt: now });
     await ctx.db.patch(op.payload.scheduledSendId, { state: "sending" });
     return null;
   },
@@ -931,6 +941,14 @@ export const completeOps = workerMutation({
       if (op.threadId) touched.add(op.threadId);
       const clearLease = { leaseOwner: undefined, leaseExpiresAt: undefined };
       if (r.ok) {
+        // An older worker could report a missing Sent folder as a successful no-op.
+        // Without a provider reference, preserve the draft and never automatically resend.
+        if (op.payload.kind === "send" && (r.outcome !== "applied" || !r.sentProviderMessageId?.trim())) {
+          const error = appErrorValue("send_unconfirmed");
+          await ctx.db.patch(op._id, { state: "unknown", completedAt: now, lastError: error, ...clearLease });
+          await finishSend(ctx, op, "unknown", { error });
+          continue;
+        }
         await ctx.db.patch(op._id, {
           state: "done",
           outcome: r.outcome,
@@ -959,6 +977,15 @@ export const completeOps = workerMutation({
         continue;
       }
       // Failure (§5.5)
+      // A panic anywhere in a claimed batch can produce an internal error for a send
+      // the provider already accepted. Let the reaper switch it to verification only.
+      if (
+        op.payload.kind === "send" &&
+        op.sendStartedAt !== undefined &&
+        !op.verifyOnly &&
+        (r.error.code === "internal" || r.error.code === "send_unconfirmed")
+      )
+        continue;
       const attempt = r.countAttempt ? op.attempt : Math.max(0, op.attempt - 1);
       if (r.error.code === "reauth_required" && account.status !== "reauth_required") {
         await ctx.db.patch(accountId, { status: "reauth_required", statusDetail: "reauth_required" });
@@ -966,22 +993,17 @@ export const completeOps = workerMutation({
         account.status = "reauth_required";
       }
       const exhausted = r.countAttempt && attempt >= op.maxAttempts;
-      if (r.error.retryable && !exhausted) {
+      if ((r.error.retryable || !r.countAttempt) && !exhausted) {
+        // A send requeued by the worker was rejected before acceptance. Only verification
+        // needs the old start time. Ambiguous sends stay inflight until the lease reaper.
+        const delay = r.countAttempt
+          ? Math.max(r.retryAfterMs ?? 0, backoffMs(attempt))
+          : (r.retryAfterMs ?? (r.error.retryable ? 0 : backoffMs(1)));
         await ctx.db.patch(op._id, {
           state: "queued",
           attempt,
-          availableAt: now + Math.max(r.retryAfterMs ?? 0, r.countAttempt ? backoffMs(attempt) : 0),
-          lastError: r.error,
-          ...clearLease,
-        });
-        continue;
-      }
-      if (!r.countAttempt && !exhausted) {
-        // Auth and rate-limit errors never consume attempts; the op waits.
-        await ctx.db.patch(op._id, {
-          state: "queued",
-          attempt,
-          availableAt: now + (r.retryAfterMs ?? backoffMs(1)),
+          availableAt: now + Math.max(0, delay),
+          sendStartedAt: op.verifyOnly ? op.sendStartedAt : undefined,
           lastError: r.error,
           ...clearLease,
         });

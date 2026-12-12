@@ -1,8 +1,7 @@
 //! Where the app talks to, where it keeps files, and the per-device settings.
 //!
-//! Endpoints come from `desktop.json` in the config directory, overridden by `AKATSUKI_CONVEX_URL`,
-//! `AKATSUKI_CONVEX_SITE_URL`, `AKATSUKI_SYNC_URL` and `AKATSUKI_API_URL` (D-314). Only these
-//! variables are read, by name; nothing here reads a `.env` file or logs a value.
+//! The packager can embed public endpoints. A local deployment in `desktop.json` or the
+//! environment replaces them (D-314). No `.env` files are read and no values are logged.
 
 use std::path::{Path, PathBuf};
 
@@ -10,8 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::theme::ThemePref;
 
-/// Production sync worker (BRIEF "Hostnames").
-pub const DEFAULT_SYNC_URL: &str = "https://sync.akatsuki.vc";
 /// Keychain service of the Better Auth session (§6.3 step 5).
 pub const SESSION_SERVICE: &str = "vc.akatsuki.desktop";
 /// Keychain account of the session.
@@ -36,30 +33,42 @@ pub struct Endpoints {
 }
 
 impl Endpoints {
-    /// File values, overridden by the environment.
+    /// Developer builds have no deployment unless explicitly configured.
     pub fn resolve(file: &Endpoints, env: impl Fn(&str) -> Option<String>) -> Self {
+        Self::resolve_with_bundle(file, env, option_env!("AKATSUKI_DESKTOP_ENDPOINTS"))
+    }
+
+    fn resolve_with_bundle(file: &Endpoints, env: impl Fn(&str) -> Option<String>, bundle: Option<&str>) -> Self {
         let pick = |name: &str, from_file: &Option<String>| {
             env(name)
                 .filter(|v| !v.trim().is_empty())
                 .or_else(|| from_file.clone())
-                .map(|v| v.trim_end_matches('/').to_owned())
+                .map(|v| v.trim().trim_end_matches('/').to_owned())
+                .filter(|v| !v.is_empty())
         };
-        Self {
+        let local = Self {
             convex_url: pick("AKATSUKI_CONVEX_URL", &file.convex_url),
             convex_site_url: pick("AKATSUKI_CONVEX_SITE_URL", &file.convex_site_url),
             sync_url: pick("AKATSUKI_SYNC_URL", &file.sync_url),
             api_url: pick("AKATSUKI_API_URL", &file.api_url),
+        };
+        // Never complete a partial self-hosted deployment with a packaged server. Its
+        // authentication tokens and mailbox requests belong to that installation alone.
+        if local == Self::default() {
+            bundle.and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default()
+        } else {
+            local
         }
     }
 
-    /// Both Convex URLs are known, so sign-in can start.
+    /// Sign-in needs both Convex URLs and a worker for the resulting session.
     pub fn is_configured(&self) -> bool {
-        self.convex_url.is_some() && self.convex_site_url.is_some()
+        self.convex_url.is_some() && self.convex_site_url.is_some() && self.sync_url.is_some()
     }
 
     /// The sync worker base URL.
     pub fn sync(&self) -> &str {
-        self.sync_url.as_deref().unwrap_or(DEFAULT_SYNC_URL)
+        self.sync_url.as_deref().unwrap_or_default()
     }
 }
 
@@ -266,6 +275,24 @@ mod tests {
         assert_eq!(e.api_url, None, "blank variables are ignored");
         assert!(e.is_configured());
         assert!(!Endpoints::default().is_configured());
+    }
+
+    #[test]
+    fn packaged_defaults_are_used_only_without_an_explicit_deployment() {
+        let bundle = Some(
+            r#"{"convexUrl":"https://db.example","convexSiteUrl":"https://site.example","syncUrl":"https://sync.example","apiUrl":"https://api.example"}"#,
+        );
+        let empty = Endpoints::default();
+        let packaged = Endpoints::resolve_with_bundle(&empty, |_| None, bundle);
+        assert!(packaged.is_configured());
+        assert_eq!(packaged.sync(), "https://sync.example");
+        assert_eq!(packaged.api_url.as_deref(), Some("https://api.example"));
+        let local = Endpoints { convex_url: Some("http://localhost:3410".into()), ..Endpoints::default() };
+        let partial = Endpoints::resolve_with_bundle(&local, |_| None, bundle);
+        assert!(!partial.is_configured());
+        assert_eq!(partial, local);
+        assert_eq!(Endpoints::resolve_with_bundle(&empty, |_| None, None), empty);
+        assert_eq!(Endpoints::resolve_with_bundle(&empty, |_| None, Some("invalid")), empty);
     }
 
     #[test]

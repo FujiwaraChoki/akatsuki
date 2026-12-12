@@ -51,6 +51,7 @@ export class AvatarCache {
   private pending = new Set<string>();
   private queue = new Map<string, Set<string>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private controller = new AbortController();
   private listeners = new Set<() => void>();
   private pruned = false;
   private readonly store: KvStore<AvatarEntry>;
@@ -122,6 +123,7 @@ export class AvatarCache {
   async flush(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    const { signal } = this.controller;
     const work = [...this.queue.entries()];
     this.queue.clear();
     if (!this.pruned) {
@@ -135,6 +137,7 @@ export class AvatarCache {
         const stored = await Promise.all(
           emails.map((e) => this.store.get(keyOf(scope, e)).catch(() => undefined)),
         );
+        if (signal.aborted) return;
         const missing: string[] = [];
         emails.forEach((e, i) => {
           const s = stored[i];
@@ -143,15 +146,18 @@ export class AvatarCache {
         });
         if (missing.length < emails.length) this.emit();
         for (let i = 0; i < missing.length; i += AVATAR_BATCH) {
+          if (signal.aborted) return;
           const batch = missing.slice(i, i + AVATAR_BATCH);
           try {
-            const got = await this.fetchAvatars(batch);
+            const got = await this.fetchAvatars(batch, signal);
+            if (signal.aborted) return;
             const at = this.now();
             for (const e of batch) {
               const v = got[e] ?? null;
               this.set(scope, e, { v, until: at + (v ? FOUND_TTL_MS : NONE_TTL_MS) }, true);
             }
           } catch {
+            if (signal.aborted) return;
             // Offline, rate limited, worker down: initials for now, ask again in a few minutes.
             const at = this.now();
             for (const e of batch) this.set(scope, e, { v: null, until: at + ERROR_TTL_MS }, false);
@@ -160,6 +166,16 @@ export class AvatarCache {
         }
       }),
     );
+  }
+
+  /** A settings change invalidates requests from the previous grant, including pending IndexedDB reads. */
+  private cancelPending(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.queue.clear();
+    this.pending.clear();
+    this.controller.abort();
+    this.controller = new AbortController();
   }
 
   /** Drops expired entries from IndexedDB (once per session). */
@@ -174,6 +190,7 @@ export class AvatarCache {
 
   /** Forgets every cached photo (contact photos turned off). Logos stay. */
   async forgetPhotos(): Promise<void> {
+    this.cancelPending();
     for (const [k, e] of this.mem) if (e.v?.kind === "photo") this.mem.delete(k);
     try {
       for (const [k, e] of await this.store.entries()) if (e.v?.kind === "photo") await this.store.delete(k);
@@ -185,6 +202,7 @@ export class AvatarCache {
 
   /** Forgets everything (a new grant: addresses without a photo may have one now). */
   async clear(): Promise<void> {
+    this.cancelPending();
     this.mem.clear();
     await this.store.clear().catch(() => undefined);
     this.emit();

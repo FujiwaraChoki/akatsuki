@@ -61,12 +61,13 @@ export interface ThreadListProps {
   viewLabelKey: string;
   onEndReached?: () => void;
   header?: ReactElement | null;
+  bottomInset?: number;
   empty?: ReactElement | null;
   refreshing?: boolean;
   onRefresh?: () => void;
   /** Extra list-scope shortcuts (split.next / split.prev on the inbox). */
   extraShortcuts?: Partial<Record<string, () => void>>;
-  /** Told when selection mode starts or ends (the inbox hides its Compose button meanwhile). */
+  /** Selection replaces the mail navigation with the bulk toolbar. */
   onSelectingChange?: (selecting: boolean) => void;
 }
 
@@ -110,6 +111,7 @@ export function ThreadList({
   viewLabelKey,
   onEndReached,
   header,
+  bottomInset,
   empty,
   refreshing,
   onRefresh,
@@ -332,7 +334,8 @@ export function ThreadList({
     [rows, now, mail.timeZone, mail.selfEmails, mail.accountById, describe],
   );
   // Contact photos and logos when the worker has them; coloured initials otherwise (D-140, D-147).
-  const photos = useAvatars(models.map((m) => m.avatar.email));
+  const avatarAddresses = useMemo(() => models.map((m) => m.avatar.email), [models]);
+  const photos = useAvatars(avatarAddresses);
   const sides = useMemo(() => rows.map((r) => swipeSides(viewLabelKey, r.labelKeys)), [rows, viewLabelKey]);
   const hint = (id: string) => {
     if (!showKeyHints()) return null;
@@ -385,7 +388,7 @@ export function ThreadList({
         renderItem={({ item, index }) => (
           <ThreadRow
             model={item}
-            photo={photos.get(item.avatar.email.toLowerCase())}
+            avatar={photos.get(item.avatar.email.trim().toLowerCase())}
             sides={sides[index]!}
             selected={index === cursor}
             active={item.id === activeId}
@@ -402,7 +405,7 @@ export function ThreadList({
         ListHeaderComponent={selecting ? null : header}
         ListEmptyComponent={empty}
         keyboardDismissMode="on-drag"
-        contentContainerStyle={{ paddingBottom: t.space[12] }}
+        contentContainerStyle={{ paddingBottom: selecting ? 8 : (bottomInset ?? t.space[12]) }}
         refreshControl={
           onRefresh && !selecting ? (
             <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={t.colors.muted} />

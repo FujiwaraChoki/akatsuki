@@ -284,10 +284,10 @@ async fn fetch_one_thread_converts_metadata_headers() {
         .expect(1)
         .mount(&server)
         .await;
-    let before = p.quota().available(Lane::Sync).await;
+    let before = p.quota().charged(Lane::Sync).await;
     let t = p.fetch_threads(&ids(&["18c2a7f3e9b0d001"]), FetchDepth::Metadata).await.unwrap();
-    let spent = before - p.quota().available(Lane::Sync).await;
-    assert!((39.0..41.0).contains(&spent), "threads.get metadata costs 40 units, spent {spent}");
+    let spent = p.quota().charged(Lane::Sync).await - before;
+    assert_eq!(spent, 40.0, "threads.get metadata costs 40 units");
     assert_eq!(t.len(), 1);
     let t = &t[0];
     assert_eq!((t.provider_thread_id.as_str(), t.provider_version), ("18c2a7f3e9b0d001", Some(4_821_907)));
@@ -442,10 +442,10 @@ async fn fetch_raw_decodes_base64url() {
         .respond_with(json(&format!(r#"{{"id":"m1","threadId":"t1","raw":"{}"}}"#, encode_b64(raw.as_bytes()))))
         .mount(&server)
         .await;
-    let before = p.quota().available(Lane::Interactive).await;
+    let before = p.quota().charged(Lane::Interactive).await;
     let s = p.fetch_raw(&RemoteMessageRef { provider_message_id: "m1".into(), imap: vec![] }).await.unwrap();
     assert_eq!(drain(s).await, raw.as_bytes());
-    assert!(before - p.quota().available(Lane::Interactive).await >= 59.0, "raw costs 60 interactive units");
+    assert_eq!(p.quota().charged(Lane::Interactive).await - before, 60.0, "raw costs 60 interactive units");
 }
 
 #[tokio::test]

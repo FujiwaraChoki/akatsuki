@@ -182,6 +182,11 @@ export class DraftSaver {
     return this.save();
   }
 
+  /** React can run setup again after cleanup while keeping the same editor and saver. */
+  activate(): void {
+    this.disposed = false;
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);

@@ -1,6 +1,3 @@
-// Primitives styled only from tokens (via the theme), per the First Light spec (§2, §4): ink on paper, hairlines
-// for structure, red only where it means something. Buttons are flat pills: `primary` is ink, `brand` is the
-// accent fill (sign-in only), `secondary` a hairline pill, `ghost` quiet text, `destructive` accent-text.
 import { Children, Fragment, isValidElement, type ReactNode, useState } from "react";
 import {
   ActivityIndicator,
@@ -148,7 +145,7 @@ export function Button({
           opacity: disabled && !filled ? 0.45 : 1,
           // A disabled filled button is a quiet grey pill, not a dimmed colour that reads as broken.
           backgroundColor: filled ? (disabled ? t.colors.border : fill) : "transparent",
-          borderWidth: variant === "secondary" ? 1 : 0,
+          borderWidth: variant === "secondary" ? StyleSheet.hairlineWidth : 0,
           borderColor: t.colors.border,
         },
         pressed ? { opacity: 0.7 } : null,
@@ -207,10 +204,10 @@ export function Field({
             minHeight: 48,
             paddingHorizontal: t.space["1_5"],
             paddingVertical: t.space[1],
-            borderRadius: t.radius.md,
+            borderRadius: 15,
             borderWidth: 1,
-            borderColor: error ? t.colors.accentText : focused ? t.colors.foreground : t.colors.border,
-            backgroundColor: t.colors.background,
+            borderColor: error ? t.colors.accentText : focused ? t.colors.borderHover : "transparent",
+            backgroundColor: t.colors.surface,
           },
           style,
         ]}
@@ -280,17 +277,22 @@ export function Row({
   right,
   onPress,
   selected,
+  expanded,
   icon,
   ...rest
-}: { title: string; detail?: string | null; right?: ReactNode; selected?: boolean; icon?: ReactNode } & Pick<
-  PressableProps,
-  "onPress" | "accessibilityHint"
->) {
+}: {
+  title: string;
+  detail?: string | null;
+  right?: ReactNode;
+  selected?: boolean;
+  expanded?: boolean;
+  icon?: ReactNode;
+} & Pick<PressableProps, "onPress" | "accessibilityHint">) {
   const t = useTheme();
   return (
     <Pressable
       accessibilityRole={onPress ? "button" : undefined}
-      accessibilityState={{ selected: !!selected }}
+      accessibilityState={{ selected: !!selected, expanded }}
       onPress={onPress}
       disabled={!onPress}
       {...rest}
@@ -338,17 +340,26 @@ export function Section({
   children,
   footer,
 }: {
-  title: string;
+  title?: string;
   children: ReactNode;
   footer?: string | null;
 }) {
   const t = useTheme();
   const items = Children.toArray(children).filter((c) => isValidElement(c));
   return (
-    <View style={{ marginTop: t.space[3], marginHorizontal: t.space[2] }}>
-      <Label style={{ marginBottom: t.space[1], marginLeft: t.space["0_5"] }}>{title}</Label>
+    <View style={{ marginTop: t.space[3], marginHorizontal: 20 }}>
+      {title ? (
+        <Label style={{ marginBottom: 9, marginLeft: 8, fontSize: 14, lineHeight: 18 }}>{title}</Label>
+      ) : null}
       {items.length > 0 ? (
-        <View style={{ backgroundColor: t.colors.surface, borderRadius: t.radius.lg, overflow: "hidden" }}>
+        <View
+          style={{
+            backgroundColor: t.colors.surface,
+            borderRadius: 20,
+            borderCurve: "continuous",
+            overflow: "hidden",
+          }}
+        >
           {items.map((c, i) => (
             <Fragment key={(isValidElement(c) && c.key) || i}>
               {i > 0 ? <Divider inset={t.space[2]} /> : null}

@@ -8,12 +8,24 @@ import { useMutation, useQuery } from "convex/react";
 import * as Linking from "expo-linking";
 import { router } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
-import { Header, HeaderButton } from "../../../src/components/Header";
+import { Header } from "../../../src/components/Header";
+import { Icon, type IconName } from "../../../src/components/Icon";
+import { SenderAvatar } from "../../../src/components/SenderAvatar";
 import { SheetModal } from "../../../src/components/SheetModal";
-import { Button, Chip, Choice, Field, Row, Screen, Section, Toggle, Txt } from "../../../src/components/ui";
-import { authClient } from "../../../src/lib/auth";
+import {
+  Button,
+  Chip,
+  Choice,
+  Divider,
+  Field,
+  Row,
+  Screen,
+  Section,
+  Toggle,
+  Txt,
+} from "../../../src/components/ui";
 import { api as apiClient, worker } from "../../../src/lib/clients";
 import { appVersion, deviceName, getDeviceId } from "../../../src/lib/device";
 import { errorText } from "../../../src/lib/errors";
@@ -21,6 +33,7 @@ import { easProjectId, obtainPushToken, type PushPermission, pushPermission } fr
 import { signOutEverywhereOnDevice } from "../../../src/lib/session";
 import { useShortcuts } from "../../../src/state/keyboard";
 import { useMail } from "../../../src/state/mail";
+import { leaveMailTab, useMailDock } from "../../../src/state/tabBar";
 import { showToast } from "../../../src/state/toasts";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import { defaultProfile, egressView, settingsOrEmpty } from "../../../src/vm/aiSettings";
@@ -202,6 +215,65 @@ function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void 
   );
 }
 
+const THEMES = { system: "System", light: "Light", dark: "Dark" } as const;
+
+function undoLabel(seconds: number) {
+  return seconds === 0 ? "Off" : `${seconds} seconds`;
+}
+
+/** Show the current value in the row. Open short pickers inline and push longer lists. */
+function Setting({
+  title,
+  icon,
+  value,
+  detail,
+  children,
+  onPress,
+}: {
+  title: string;
+  icon: IconName;
+  value?: string;
+  detail?: string;
+} & ({ children: ReactNode; onPress?: never } | { onPress: () => void; children?: never })) {
+  const t = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <Row
+        title={title}
+        detail={detail}
+        icon={
+          <View style={{ width: 24, alignItems: "center" }}>
+            <Icon name={icon} color={icon === "plus" ? t.colors.accentText : t.colors.secondary} />
+          </View>
+        }
+        expanded={onPress ? undefined : open}
+        onPress={onPress ?? (() => setOpen((v) => !v))}
+        right={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "48%" }}>
+            {value ? (
+              <Txt tone="muted" style={{ flexShrink: 1 }} numberOfLines={1}>
+                {value}
+              </Txt>
+            ) : null}
+            <Icon
+              name={onPress ? "chevron-right" : open ? "chevron-up" : "chevron-down"}
+              size={14}
+              color={t.colors.muted}
+            />
+          </View>
+        }
+      />
+      {open ? (
+        <>
+          <Divider inset={52} />
+          <View style={{ paddingLeft: t.space[4], paddingVertical: t.space["0_5"] }}>{children}</View>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 export default function Settings() {
   const t = useTheme();
   const mail = useMail();
@@ -225,7 +297,8 @@ export default function Settings() {
       .catch(() => setPermission("unavailable"));
   }, []);
 
-  useShortcuts("list", { "nav.back": () => router.navigate("/inbox") });
+  const dock = useMailDock();
+  useShortcuts("list", { "nav.back": leaveMailTab });
 
   const patch = (p: Parameters<typeof updatePrefs>[0]["patch"]) =>
     updatePrefs({ patch: p }).catch((err) => showToast({ id: "prefs", text: errorText(err), tone: "error" }));
@@ -334,12 +407,21 @@ export default function Settings() {
           text: "Delete account",
           style: "destructive",
           onPress: async () => {
+            if (mail.me?.entitlement.state !== "selfhost") {
+              try {
+                if (!apiClient) throw new Error("Billing unavailable");
+                await apiClient.cancel({ immediately: true });
+              } catch {
+                showToast({
+                  id: "delete",
+                  text: "Couldn't confirm cancellation. Your account is still open. Please try again.",
+                  tone: "error",
+                });
+                return;
+              }
+            }
             try {
               await deleteAccount({ confirm: "DELETE" });
-              await apiClient?.cancel({ immediately: true }).catch(() => {});
-              await (authClient as unknown as { deleteUser?: () => Promise<unknown> } | null)
-                ?.deleteUser?.()
-                .catch(() => {});
               await signOutEverywhereOnDevice();
               router.replace("/sign-in");
             } catch (err) {
@@ -355,126 +437,158 @@ export default function Settings() {
   const notifMode = prefs?.notifications ?? "private";
   const permText = permissionText(permission, easProjectId() !== null);
 
+  const name = mail.me?.name || mail.me?.email || "Signed in";
+  const theme = prefs?.theme ?? "system";
+  const keymap = prefs?.keymap ?? "superhuman";
+  const undo = prefs?.undoSendSeconds ?? 10;
+
   return (
     <Screen>
-      <Header variant="large" title="Settings" />
-      <ScrollView contentContainerStyle={{ paddingBottom: t.space[8] }}>
-        <Section title="Account">
-          <Row
-            title={mail.me?.name || mail.me?.email || "Signed in"}
-            detail={mail.me?.name ? mail.me.email : null}
-          />
-          <Row title="Sign out" onPress={signOut} />
-        </Section>
-
-        <Section title="Plan">
-          <Row title={plan.title} detail={plan.detail} />
-        </Section>
+      <Header title="Settings" onBack={dock ? leaveMailTab : undefined} variant={dock ? "page" : "large"} />
+      <ScrollView
+        contentContainerStyle={{
+          paddingBottom: t.space[8],
+          width: "100%",
+          maxWidth: 700,
+          alignSelf: "center",
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 22,
+            paddingTop: 20,
+            gap: 16,
+          }}
+        >
+          <SenderAvatar name={name} email={mail.me?.email ?? null} size={60} />
+          <View style={{ flex: 1, gap: 3 }}>
+            <Txt variant="title" style={{ fontSize: 21, lineHeight: 26 }}>
+              {name}
+            </Txt>
+            {mail.me?.name ? <Txt tone="tertiary">{mail.me.email}</Txt> : null}
+            <Txt variant="meta" tone="muted">
+              {plan.title}
+            </Txt>
+          </View>
+        </View>
 
         <Section title="Mailboxes">
-          {mail.accounts.map((a) => (
-            <Row
-              key={a._id}
-              title={a.email}
-              detail={[
-                a.provider === "gmail" ? "Gmail" : a.provider === "graph" ? "Outlook" : "IMAP",
-                a.status.replace("_", " "),
-              ].join(" · ")}
-              right={
-                <View style={{ flexDirection: "row" }}>
-                  {a.status === "reauth_required" && a.provider !== "imap" ? (
-                    <HeaderButton
-                      label="Reconnect"
-                      accent
-                      onPress={() => connect(a.provider === "gmail" ? "google" : "microsoft", a._id)}
-                    />
-                  ) : null}
-                  <HeaderButton label="Remove" onPress={() => confirmRemoveAccount(a._id, a.email)} />
-                </View>
-              }
-            />
-          ))}
+          {mail.accounts.map((a) => {
+            const provider = a.provider === "gmail" ? "Gmail" : a.provider === "graph" ? "Outlook" : "IMAP";
+            const status =
+              a.status === "live"
+                ? "Connected"
+                : a.status === "reauth_required"
+                  ? "Sign in again"
+                  : a.status.replaceAll("_", " ");
+            return (
+              <Setting key={a._id} icon="mail" title={a.email} detail={`${provider} · ${status}`}>
+                {a.status === "reauth_required" && a.provider !== "imap" ? (
+                  <Button
+                    title="Reconnect"
+                    variant="ghost"
+                    busy={!!connecting}
+                    onPress={() => connect(a.provider === "gmail" ? "google" : "microsoft", a._id)}
+                  />
+                ) : null}
+                <Button
+                  title="Remove mailbox"
+                  variant="destructive"
+                  onPress={() => confirmRemoveAccount(a._id, a.email)}
+                />
+              </Setting>
+            );
+          })}
           {mail.entitled ? (
-            <View style={{ padding: t.space[2], gap: t.space[1] }}>
-              <Button
-                title="Connect Gmail"
-                busy={connecting === "google"}
-                onPress={() => connect("google")}
+            <Setting title="Add mailbox" icon="plus">
+              <Row
+                title={connecting === "google" ? "Connecting Gmail…" : "Gmail"}
+                onPress={connecting ? undefined : () => connect("google")}
               />
-              <Button
-                title="Connect Outlook"
-                busy={connecting === "microsoft"}
-                onPress={() => connect("microsoft")}
+              <Row
+                title={connecting === "microsoft" ? "Connecting Outlook…" : "Outlook"}
+                onPress={connecting ? undefined : () => connect("microsoft")}
               />
-              <Button title="Connect IMAP" onPress={() => setImap(true)} />
-            </View>
+              <Row title="Other (IMAP)" onPress={connecting ? undefined : () => setImap(true)} />
+            </Setting>
           ) : (
             <Row title="Connecting mailboxes needs an active plan" />
           )}
         </Section>
 
-        <Section title="Notifications" footer={permText}>
-          {NOTIFICATION_MODES.map((m) => (
-            <Choice
-              key={m.mode}
-              title={m.title}
-              detail={m.detail}
-              selected={notifMode === m.mode}
-              onPress={() => void setNotifications(m.mode)}
-            />
-          ))}
-        </Section>
-
-        <Section title="Appearance">
-          {(["system", "light", "dark"] as const).map((th) => (
-            <Choice
-              key={th}
-              title={th === "system" ? "Match the system" : th === "light" ? "Light" : "Dark"}
-              selected={(prefs?.theme ?? "system") === th}
-              onPress={() => patch({ theme: th })}
-            />
-          ))}
-        </Section>
-
-        <Section title="Keyboard" footer="For iPad and tablets with a hardware keyboard.">
-          <Choice
-            title="Superhuman keys"
-            selected={(prefs?.keymap ?? "superhuman") === "superhuman"}
-            onPress={() => patch({ keymap: "superhuman" })}
-          />
-          <Choice
-            title="Gmail keys"
-            selected={prefs?.keymap === "gmail"}
-            onPress={() => patch({ keymap: "gmail" })}
-          />
-          <Row title="Keyboard shortcuts" onPress={() => router.push("/settings/shortcuts")} />
-        </Section>
-
-        <Section title="Mail">
-          <Row
-            title="Labels"
-            detail="Rename or delete your labels"
-            onPress={() => router.push("/settings/labels")}
-          />
-          <Row
-            title="Snippets"
-            detail="Reusable text for the composer"
-            onPress={() => router.push("/settings/snippets")}
-          />
-          <Row title="Scheduled messages" onPress={() => router.push("/scheduled")} />
-        </Section>
-
-        <Section title="Undo send" footer="How long Undo stays available after you press Send.">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: t.space[1], padding: t.space[2] }}>
+        <Section title="Preferences">
+          <Setting title="Appearance" icon="appearance" value={THEMES[theme]}>
+            {(["system", "light", "dark"] as const).map((th) => (
+              <Choice
+                key={th}
+                title={THEMES[th]}
+                selected={theme === th}
+                onPress={() => patch({ theme: th })}
+              />
+            ))}
+          </Setting>
+          <Setting
+            title="Notifications"
+            icon="bell"
+            value={NOTIFICATION_MODES.find((m) => m.mode === notifMode)?.title}
+          >
+            {NOTIFICATION_MODES.map((m) => (
+              <Choice
+                key={m.mode}
+                title={m.title}
+                detail={m.detail}
+                selected={notifMode === m.mode}
+                onPress={() => void setNotifications(m.mode)}
+              />
+            ))}
+            {permText ? (
+              <Txt variant="meta" tone="muted" style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+                {permText}
+              </Txt>
+            ) : null}
+          </Setting>
+          <Setting title="Undo send" icon="undo" value={undoLabel(undo)}>
             {UNDO_CHOICES.map((s) => (
-              <Chip
+              <Choice
                 key={s}
-                label={s === 0 ? "Off" : `${s} s`}
-                selected={(prefs?.undoSendSeconds ?? 10) === s}
+                title={undoLabel(s)}
+                selected={undo === s}
                 onPress={() => patch({ undoSendSeconds: s })}
               />
             ))}
-          </View>
+          </Setting>
+          <Setting
+            title="AI"
+            icon="sparkle"
+            value={aiDefault?.label ?? "Off"}
+            detail={aiDefault ? egressView(aiDefault).text : undefined}
+            onPress={() => router.push("/settings/ai")}
+          />
+          <Setting title="Keyboard" icon="keyboard" value={keymap === "gmail" ? "Gmail" : "Superhuman"}>
+            <Choice
+              title="Superhuman keys"
+              selected={keymap === "superhuman"}
+              onPress={() => patch({ keymap: "superhuman" })}
+            />
+            <Choice
+              title="Gmail keys"
+              selected={keymap === "gmail"}
+              onPress={() => patch({ keymap: "gmail" })}
+            />
+            <Row
+              title="Keyboard shortcuts"
+              detail="For an external keyboard"
+              onPress={() => router.push("/settings/shortcuts")}
+            />
+          </Setting>
+        </Section>
+
+        <Section title="Mail">
+          <Setting title="Labels" icon="tag" onPress={() => router.push("/settings/labels")} />
+          <Setting title="Snippets" icon="file" onPress={() => router.push("/settings/snippets")} />
+          <Setting title="Scheduled messages" icon="clock" onPress={() => router.push("/scheduled")} />
         </Section>
 
         <Section title="Privacy">
@@ -506,18 +620,6 @@ export default function Settings() {
           />
         </Section>
 
-        <Section title="AI">
-          <Row
-            title={aiDefault ? aiDefault.label : "AI is off"}
-            detail={
-              aiDefault
-                ? egressView(aiDefault).text
-                : "Choose Akatsuki AI, your own key or a model on your network."
-            }
-            onPress={() => router.push("/settings/ai")}
-          />
-        </Section>
-
         <Section title="Devices">
           {(devices ?? []).map((d) => (
             <Row
@@ -526,8 +628,9 @@ export default function Settings() {
               detail={d.deviceId === deviceId ? "This device" : `${d.kind} · ${d.appVersion}`}
               right={
                 d.deviceId === deviceId ? null : (
-                  <HeaderButton
-                    label="Remove"
+                  <Button
+                    title="Remove"
+                    variant="destructive"
                     onPress={() =>
                       removeDevice({ deviceId: d.deviceId }).catch((err) =>
                         showToast({ id: "dev", text: errorText(err), tone: "error" }),
@@ -546,8 +649,10 @@ export default function Settings() {
           <Row title="Privacy" onPress={() => Linking.openURL("https://akatsuki.vc/privacy")} />
         </Section>
 
-        <Section title="Danger zone">
-          <Row title="Delete account" onPress={confirmDelete} />
+        <Section title="Account">
+          <Row title={plan.title} detail={plan.detail} />
+          <Button title="Sign out" variant="ghost" onPress={signOut} />
+          <Button title="Delete account" variant="destructive" onPress={confirmDelete} />
         </Section>
       </ScrollView>
       <ImapForm visible={imap} onClose={() => setImap(false)} />

@@ -14,12 +14,12 @@ import { Row, Section, Switch } from "../ui.tsx";
 /** What each provider is asked for, in words, with the permission names a careful reader can look up. */
 export const CONTACT_PHOTO_COPY: Record<MailAccountView["provider"], string> = {
   gmail:
-    "Google: read-only access to your contacts and “Other contacts” (people you have emailed): their email " +
-    "addresses and photos are matched against senders. Permissions contacts.readonly and contacts.other.readonly.",
+    "Google grants read-only access to email addresses and photos in Contacts and Other contacts, including people you’ve emailed " +
+    "(contacts.readonly and contacts.other.readonly).",
   graph:
-    "Microsoft: read-only access to your Outlook contacts’ email addresses and photos (Contacts.Read), and for " +
-    "work or school accounts the basic profiles and photos of people in your organisation (User.ReadBasic.All).",
-  imap: "IMAP mailboxes have no contacts to read; senders get a company logo or initials.",
+    "Microsoft grants read-only access to Outlook contacts’ email addresses and photos (Contacts.Read). " +
+    "Work and school accounts also share basic profiles and photos in your organisation (User.ReadBasic.All).",
+  imap: "IMAP mailboxes have no contacts to read.",
 };
 
 const PROVIDER_NAME: Record<MailAccountView["provider"], string> = {
@@ -103,11 +103,11 @@ export function ContactPhotosSection() {
   return (
     <Section
       title="Contact photos"
-      description="Company logos come from the sender's domain (its BIMI logo or website icon), never for personal addresses such as Gmail or iCloud, and need no permission. Everyone else gets initials."
+      description="Without a photo, you’ll see initials or a logo from the sender’s company domain."
     >
       <Row
         label="Show contact photos"
-        hint="Off by default. When on, Akatsuki's sync server looks up senders in the contacts of the mailboxes you allow below and shows their photo. Photos are fetched by the sync server, shrunk, kept in its memory for up to 6 hours, and never stored in Akatsuki's database."
+        hint="Akatsuki looks up senders only in contacts you allow. The sync server keeps photos in memory for up to 6 hours and never saves them to a database."
       >
         <Switch checked={on} onChange={toggle} label="Show contact photos" />
       </Row>

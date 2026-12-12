@@ -9,7 +9,7 @@
 //   # / ## / ###   heading (1 to 3 `#`, then a space)
 //   - * +          bullet list item (marker, then a space); consecutive items make one list
 //   1. or 1)       numbered list item (1 to 9 digits); `start` when the first number is not 1
-//   >              blockquote (one optional space after `>` is dropped); the inside is rendered again
+//   >              blockquote (one optional space after `>` is dropped); up to 32 levels
 //   blank line     ends the block; any other line is paragraph text (a numbered item interrupts a
 //                  paragraph only when its number is 1)
 // List items take continuation lines that start with two spaces or a tab (joined with `<br>`).
@@ -18,7 +18,7 @@
 //   \x             a backslash before ASCII punctuation is that character, literally
 //   `code`         code span, nothing inside is formatted
 //   [text](url)    link, only http:, https: and mailto: URLs (no spaces); anything else stays literal
-//   http(s)://…    bare URL at a word start, up to whitespace or `<`; trailing . , ; : ! ? ' " and an
+//   http(s)://…    bare URL at a word start, up to whitespace or an angle bracket; trailing . , ; : ! ? ' " and an
 //                  unbalanced ) are left out
 //   **x** __x__    strong          ~~x~~  strikethrough
 //   *x* _x_        emphasis
@@ -62,8 +62,18 @@ function closing(s: Chars, i: number, m: string): number {
   const under = m[0] === "_";
   if (isSpace(s[i + n]) || s[i + n] === undefined) return -1;
   if (under && isWord(s[i - 1])) return -1;
-  for (let j = i + n + 1; j + n <= s.length; j++) {
-    if (!startsAt(s, j, m) || isSpace(s[j - 1])) continue;
+  for (let j = i + n; j + n <= s.length; j++) {
+    // A literal delimiter inside an escape or a code span cannot close the surrounding emphasis.
+    if (s[j] === "\\" && ASCII_PUNCT.has(s[j + 1]!)) {
+      j++;
+      continue;
+    }
+    if (s[j] === "`") {
+      const end = s.indexOf("`", j + 1);
+      if (end > j + 1) j = end;
+      continue;
+    }
+    if (j === i + n || !startsAt(s, j, m) || isSpace(s[j - 1])) continue;
     // A single `*` or `_` never closes on half of a double one.
     if (n === 1 && (s[j + 1] === m || s[j - 1] === m)) continue;
     if (under && isWord(s[j + n])) continue;
@@ -77,19 +87,18 @@ const URL_TAIL = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
 /** End (exclusive) of a bare URL starting at `i`. */
 function urlEnd(s: Chars, i: number): number {
   let j = i;
-  while (j < s.length && !isSpace(s[j]) && s[j] !== "<") j++;
+  let balance = 0;
+  while (j < s.length && !isSpace(s[j]) && s[j] !== "<" && s[j] !== ">") {
+    if (s[j] === "(") balance++;
+    if (s[j] === ")") balance--;
+    j++;
+  }
   for (;;) {
     const last = s[j - 1]!;
     if (URL_TAIL.has(last)) j--;
-    else if (last === ")") {
-      let open = 0;
-      let close = 0;
-      for (let k = i; k < j; k++) {
-        if (s[k] === "(") open++;
-        else if (s[k] === ")") close++;
-      }
-      if (close > open) j--;
-      else break;
+    else if (last === ")" && balance < 0) {
+      j--;
+      balance++;
     } else break;
   }
   return j;
@@ -120,7 +129,15 @@ function inlineChars(s: Chars, links: boolean): string {
       const k = s.indexOf("]", i + 1);
       if (k > i + 1 && s[k + 1] === "(") {
         let m = k + 2;
-        while (m < s.length && s[m] !== ")" && !isSpace(s[m])) m++;
+        let depth = 0;
+        while (m < s.length && !isSpace(s[m])) {
+          if (s[m] === "(") depth++;
+          if (s[m] === ")") {
+            if (depth === 0) break;
+            depth--;
+          }
+          m++;
+        }
         const url = s.slice(k + 2, m).join("");
         if (s[m] === ")" && LINK_SCHEMES.some((p) => startsAtLower(s, k + 2, p) && url.length > p.length)) {
           out += `<a href="${esc(url)}">${inlineChars(s.slice(i + 1, k), false)}</a>`;
@@ -185,7 +202,10 @@ const heading = (l: string) => {
 const startsBlock = (l: string) =>
   isFence(l) || l.startsWith(">") || heading(l) !== null || BULLET.test(l) || NUMBERED.exec(l)?.[1] === "1";
 
-function blocks(lines: readonly string[]): string[] {
+// Leave extra quote markers as text so pasted mail cannot exhaust the call stack.
+const MAX_QUOTE_DEPTH = 32;
+
+function blocks(lines: readonly string[], depth = 0): string[] {
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -202,10 +222,10 @@ function blocks(lines: readonly string[]): string[] {
       out.push(`<pre><code>${esc(body.join("\n"))}</code></pre>`);
       continue;
     }
-    if (line.startsWith(">")) {
+    if (depth < MAX_QUOTE_DEPTH && line.startsWith(">")) {
       const inner: string[] = [];
       while (i < lines.length && lines[i]!.startsWith(">")) inner.push(lines[i++]!.replace(/^> ?/, ""));
-      out.push(`<blockquote>${blocks(inner).join("\n")}</blockquote>`);
+      out.push(`<blockquote>${blocks(inner, depth + 1).join("\n")}</blockquote>`);
       continue;
     }
     const h = heading(line);

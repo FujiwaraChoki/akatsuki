@@ -33,6 +33,7 @@ export interface DocMessage {
   avatarKey: string;
   to: string;
   date: string;
+  time?: string;
   snippet: string;
   expanded: boolean;
   state: "loading" | "ready" | "error";
@@ -231,7 +232,7 @@ export function messageBodyHtml(
   return content;
 }
 
-const SANS = `"Geist",-apple-system,Roboto,"Segoe UI",system-ui,sans-serif`;
+const SANS = `-apple-system,Roboto,"Segoe UI",system-ui,sans-serif`;
 
 /**
  * Reading over density: air between messages (hairline-separated, no cards), the sender in full ink and semibold,
@@ -245,21 +246,22 @@ function styles(t: DocTheme): string {
   return `
 :root{color-scheme:${t.dark ? "dark" : "light"}}
 html,body{margin:0;padding:0;background:${t.background};color:${t.foreground};}
-body{font:16px/1.65 ${SANS};-webkit-text-size-adjust:100%;word-wrap:break-word;overflow-wrap:anywhere;padding:0 16px 48px}
+body{font:16px/1.65 ${SANS};-webkit-text-size-adjust:100%;word-wrap:break-word;overflow-wrap:anywhere;padding:0 20px 48px}
 a{color:${t.foreground};text-decoration:underline}
-details.msg{border-bottom:1px solid ${t.border};padding:12px 0}
-details.msg[open]{padding:22px 0}
+details.msg{padding:12px 0}
+details.msg+details.msg{border-top:.5px solid ${t.border}}
+details.msg[open]{padding:18px 0}
 details.msg>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;min-height:48px}
 details.msg>summary::-webkit-details-marker{display:none}
 .av{flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font:600 11px/1 ${SANS};letter-spacing:0}
-details.msg[open] .av{width:36px;height:36px;font-size:14px}
+details.msg[open] .av{width:42px;height:42px;font-size:15px}
 ${avatars}
 .hd{flex:1;min-width:0}
 .line{display:flex;align-items:baseline;gap:12px}
-.who{flex:1;min-width:0;font-weight:600;font-size:15px;line-height:1.4;color:${t.foreground};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.when{flex:none;font:12px/1.4 "Geist Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;color:${t.muted}}
-.to{font-size:13px;line-height:1.45;color:${t.muted};margin-top:2px}
-.snip{font-size:13px;line-height:1.45;color:${t.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.who{flex:1;min-width:0;font-weight:600;font-size:16px;line-height:1.4;color:${t.foreground};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.when{flex:none;font:13px/1.4 ${SANS};font-variant-numeric:tabular-nums;color:${t.muted}}
+.to{font-size:14px;line-height:1.45;color:${t.muted};margin-top:2px}
+.snip{font-size:14px;line-height:1.45;color:${t.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 details.msg[open] .snip{display:none}
 details.msg:not([open]) .to{display:none}
 .body{margin-top:16px}
@@ -268,7 +270,7 @@ details.msg:not([open]) .to{display:none}
 .paper table{max-width:100%}
 .paper p{margin:0 0 .85em}
 .paper blockquote{margin:0 0 .85em;padding:0 0 0 12px;border-left:2px solid ${t.paperBorder ?? t.border};color:${t.paperMuted ?? t.muted}}
-.text{font-size:16px;line-height:1.7}
+.text{font-size:17px;line-height:1.5}
 .text p{margin:0 0 .8em;white-space:pre-wrap}
 .text>:last-child,details.quoted>:last-child{margin-bottom:0}
 details.quoted>summary{display:inline-block;list-style:none;cursor:pointer;color:${t.muted};border:1px solid ${t.border};border-radius:4px;padding:0 8px;margin:4px 0 0;font-size:12px;line-height:1.6;letter-spacing:2px}
@@ -291,7 +293,10 @@ export function threadDocument(messages: readonly DocMessage[], opts: DocOptions
     else if (m.state === "error") inner = `<p class="state">This message could not be loaded.</p>`;
     else inner = `<p class="state">Loading…</p>`;
     const av = `<span class="av av${avatarIndex(m.avatarKey)}" aria-hidden="true">${escapeHtml(m.initials)}</span>`;
-    const head = `<div class="hd"><div class="line"><span class="who">${escapeHtml(m.from)}</span><span class="when">${escapeHtml(m.date)}</span></div><div class="to">${escapeHtml(m.to)}</div><div class="snip">${escapeHtml(m.snippet)}</div></div>`;
+    const when = m.time
+      ? `<time class="when" aria-label="${escapeHtml(m.date)}">${escapeHtml(m.time)}</time>`
+      : `<span class="when">${escapeHtml(m.date)}</span>`;
+    const head = `<div class="hd"><div class="line"><span class="who">${escapeHtml(m.from)}</span>${when}</div><div class="to">${escapeHtml(m.to)}</div><div class="snip">${escapeHtml(m.snippet)}</div></div>`;
     return `<details class="msg"${m.expanded ? " open" : ""}><summary>${av}${head}</summary><div class="body">${inner}</div></details>`;
   });
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escapeHtml(contentSecurityPolicy(opts.imageOrigin))}"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><style>${styles(opts.theme)}</style></head><body>${parts.join("")}</body></html>`;

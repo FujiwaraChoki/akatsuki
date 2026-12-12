@@ -42,6 +42,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   android: {
     package: ANDROID_PACKAGE,
+    // Firebase Android client config supplied by EAS as a file. Server keys stay with Expo.
+    googleServicesFile: process.env.GOOGLE_SERVICES_JSON || undefined,
     versionCode: 1,
     // The logo is a red dot (D-430): the dot is the foreground, so the ground is the light background.
     adaptiveIcon: {

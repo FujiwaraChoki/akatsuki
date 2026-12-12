@@ -63,8 +63,12 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 async fn started() -> (Arc<Backend>, UnboundedReceiver<Event>) {
     let (b, rx) = backend();
     b.start_demo();
-    let b2 = b.clone();
-    until("the mirror", move || !inbox(&b2).is_empty()).await;
+    // Either feed can arrive first. Acting on a missing thread produces an empty plan.
+    until("both demo mailboxes", || {
+        let store = b.store.lock().unwrap();
+        [crate::demo::GMAIL, crate::demo::OUTLOOK].iter().all(|id| store.account_rev(id).unwrap() > 0)
+    })
+    .await;
     (b, rx)
 }
 
@@ -215,7 +219,7 @@ async fn later_sends_are_listed_rescheduled_and_cancelled() {
     let at = now_ms() + 3_600_000;
     let p = b.send(d.clone(), 10, Some(at)).unwrap();
     assert!(p.later && p.send_at == at);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    next(&mut rx, |e| matches!(e, Event::SendScheduled {send_at, undo: true} if *send_at == at)).await;
     b.list_scheduled();
     let Event::Scheduled(list) = next(&mut rx, |e| matches!(e, Event::Scheduled(l) if !l.is_empty())).await else {
         unreachable!()
@@ -242,7 +246,7 @@ async fn drafts_stay_on_the_device_until_sent_or_discarded() {
     assert_eq!(kept[0].subject, "Notes");
     assert!(kept[0].updated_at > 0);
     b.send(kept[0].clone(), 0, None).unwrap();
-    next(&mut rx, |e| matches!(e, Event::SendDone { error: None, reopen: None, .. })).await;
+    next(&mut rx, |e| matches!(e, Event::SendDone { outcome: super::SendOutcome::Sent(None), .. })).await;
     assert!(b.local_drafts().is_empty(), "sent drafts leave the compose store");
     d.client_draft_id = "d-gone".into();
     d.base_version = 2;
@@ -410,7 +414,7 @@ async fn the_home_brief_sends_headers_and_reasons_and_is_cached_per_inputs() {
         let store = b.store.lock().unwrap();
         let now = akatsuki_core::time::now_ms();
         let ctx = crate::vm::home::context(crate::vm::home::day_start(now, &jiff::tz::TimeZone::UTC), []);
-        crate::vm::home::load(&store, ctx, &crate::demo::splits(), None).unwrap()
+        crate::vm::home::load(&store, ctx, &crate::demo::splits(), None, None).unwrap()
     };
     let board = view.items.iter().find(|i| i.thread_id == "t-board").unwrap();
     let items = vec![board.brief_item(&b.newest_recipients("t-board"))];
@@ -450,11 +454,46 @@ async fn a_snooze_is_undone_with_z_and_identities_arrive() {
     })
     .await;
     assert!(b.undo_last());
-    let b2 = b.clone();
-    until("back in the inbox", move || {
-        let store = b2.store.lock().unwrap();
-        store.thread("t-review").unwrap().is_some_and(|t| t.returned_at.is_some() && t.snoozed_until.is_none())
-            && inbox(&b2).contains(&"t-review".to_owned())
+    until("back in the inbox", || {
+        let thread = b.store.lock().unwrap().thread("t-review").unwrap();
+        thread.is_some_and(|t| t.returned_at.is_some() && t.snoozed_until.is_none())
+            && inbox(&b).contains(&"t-review".to_owned())
     })
     .await;
+}
+
+#[tokio::test]
+async fn immediate_undo_waits_for_the_archive_to_reach_the_server() {
+    use crate::vm::mail::{ActionKind, Folder, plan};
+
+    let (b, _rx) = started().await;
+    let id = "t-board".to_owned();
+    until("the board thread", || inbox(&b).contains(&id)).await;
+    let plans = plan(ActionKind::Archive, std::slice::from_ref(&id), &Folder::Inbox, &b.store.lock().unwrap()).unwrap();
+    b.apply(plans, Some("Archived"));
+    assert!(!inbox(&b).contains(&id));
+    assert!(b.undo_last());
+    assert!(inbox(&b).contains(&id), "optimistic undo");
+    until("the server and mirror", || {
+        let store = b.store.lock().unwrap();
+        store.outbox().unwrap().is_empty() && store.overlay().unwrap().is_empty()
+    })
+    .await;
+    assert!(inbox(&b).contains(&id), "Undo must stick once both operations have settled");
+}
+
+#[tokio::test]
+async fn immediate_undo_waits_for_the_snooze_timer_to_exist() {
+    let (b, _rx) = started().await;
+    let id = "t-review".to_owned();
+    until("the review thread", || inbox(&b).contains(&id)).await;
+    b.snooze(vec![id.clone()], now_ms() + 86_400_000);
+    assert!(b.undo_last());
+    assert!(inbox(&b).contains(&id), "optimistic undo");
+    until("the early timer fire", || {
+        let thread = b.store.lock().unwrap().thread(&id).unwrap();
+        thread.is_some_and(|t| t.returned_at.is_some() && t.snoozed_until.is_none())
+    })
+    .await;
+    assert!(inbox(&b).contains(&id));
 }

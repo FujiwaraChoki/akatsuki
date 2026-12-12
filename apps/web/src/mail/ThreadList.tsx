@@ -1,14 +1,11 @@
 // The virtualized thread list (ARCHITECTURE §16.2). Fixed row heights from the density tokens, so only the
 // visible window is rendered and nothing shifts as pages stream in. Focus stays on the list
 // (`aria-activedescendant`); the keyboard cursor (j/k) and the selection (x) are owned by the caller.
-// First Light (SPEC §3.1.4): the landing row, fixed tracks (dot 16 | avatar 20 | sender 168 | subject and snippet |
-// meta | time 72) so every time and key hint shares one right edge; the avatar is the one colour in the row; the cursor row shows its keys instead of the time, a
-// hovered row shows Archive, Snooze and Label buttons in the time's place.
+// Each sender has a 20px avatar track. Hover actions replace the timestamp while the pointer is over the row.
 import { SYS } from "@akatsuki/mail-model";
 import { layout } from "@akatsuki/tokens";
 import {
   Badge,
-  Kbd,
   List,
   ListRow,
   ListRowLeading,
@@ -313,13 +310,6 @@ const Row = memo(function Row({
         <time className="ak-threadrow__time" dateTime={new Date(when).toISOString()}>
           {listDate(when, now, timezone)}
         </time>
-        {active && (
-          <span className="ak-threadrow__hints" aria-hidden="true">
-            <Kbd shortcut="thread.archive" />
-            <Kbd shortcut="thread.snooze" />
-            <Kbd shortcut="thread.reply" />
-          </span>
-        )}
       </ListRowTrailing>
       {onRowAction && (
         // Pointer-only shortcuts for what the keys already do (E, H, L): hidden from assistive tech and out of the

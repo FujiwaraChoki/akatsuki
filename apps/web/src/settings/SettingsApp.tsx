@@ -27,7 +27,7 @@ import { ErrorBoundary, ErrorState } from "../components/ErrorState.tsx";
 import { IconBack } from "../components/Icons.tsx";
 import { isTextInput, useShortcuts } from "../keyboard/useShortcuts.ts";
 import { type AppearancePatch, useSyncServerTheme } from "../lib/theme.ts";
-import { SETTINGS_PAGES, type SettingsPageId } from "./pages.ts";
+import { SETTINGS_GROUPS, SETTINGS_PAGES, type SettingsPageId } from "./pages.ts";
 import { AccountsSection, IdentitiesSection } from "./sections/Accounts.tsx";
 import { AiSection } from "./sections/Ai.tsx";
 import { BillingSection, CheckoutStep } from "./sections/Billing.tsx";
@@ -82,6 +82,7 @@ export default function SettingsApp({ section }: { section?: string }) {
   const ui = useUiConfig();
   const [palette, setPalette] = useState(false);
   const page = SETTINGS_PAGES.find((p) => p.id === section) ?? SETTINGS_PAGES[0]!;
+  const setupBilling = me?.profile.onboarding !== "done" && section === "billing";
   const narrow = useNarrow();
   // On a phone `/settings` is the list of pages on its own screen; a page replaces it (D-409).
   const view = narrow && !SETTINGS_PAGES.some((p) => p.id === section) ? "list" : "page";
@@ -130,7 +131,7 @@ export default function SettingsApp({ section }: { section?: string }) {
     platform: ui.platform,
     keymap: ui.keymap,
     scopes: typing ? ["search"] : ["mail"],
-    handlers,
+    handlers: setupBilling ? { "nav.back": () => navigate("/onboarding") } : handlers,
     enabled: !palette,
   });
 
@@ -162,6 +163,24 @@ export default function SettingsApp({ section }: { section?: string }) {
   };
 
   if (!me) return null;
+  if (setupBilling) {
+    return (
+      <main className="ak-settings" data-view="setup" aria-label="Billing">
+        <div className="ak-settings__main">
+          <Link href="/onboarding" className="ak-settings__back">
+            <IconBack />
+            Back to setup
+          </Link>
+          <Heading level={1} variant="heading" className="ak-settings__title">
+            Billing
+          </Heading>
+          <SettingsPageTitle.Provider value="Billing">
+            <BillingSection me={me} />
+          </SettingsPageTitle.Provider>
+        </div>
+      </main>
+    );
+  }
   return (
     <div className="ak-settings" data-view={view}>
       <nav ref={nav} className="ak-settings__nav" aria-label="Settings" onKeyDown={onNavKey}>
@@ -170,20 +189,22 @@ export default function SettingsApp({ section }: { section?: string }) {
           <span>Back to mail</span>
           <Kbd shortcut="nav.back" />
         </Link>
-        <ul>
-          {SETTINGS_PAGES.map((p) => (
-            <li key={p.id}>
-              <Link
-                href={`/settings/${p.id}`}
-                data-section={p.id}
-                className="ak-settings__link"
-                aria-current={view === "page" && p.id === page.id ? "page" : undefined}
-              >
-                {p.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        {SETTINGS_GROUPS.map(({ label, pages }) => (
+          <ul aria-label={label} key={label}>
+            {pages.map((p) => (
+              <li key={p.id}>
+                <Link
+                  href={`/settings/${p.id}`}
+                  data-section={p.id}
+                  className="ak-settings__link"
+                  aria-current={view === "page" && p.id === page.id ? "page" : undefined}
+                >
+                  {p.label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ))}
       </nav>
       <main className="ak-settings__main" aria-label={page.label}>
         {narrow && (

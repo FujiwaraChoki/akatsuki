@@ -275,8 +275,7 @@ impl MailVm {
             if tab != self.tab && self.folder == Folder::Inbox {
                 // A different list: start at its top.
                 self.cursor = 0;
-                self.selected.clear();
-                self.anchor = None;
+                self.clear_selection();
             }
             self.tab = tab;
         }
@@ -307,6 +306,8 @@ impl MailVm {
             }
         };
         let cursor_id = self.ids.get(self.cursor).cloned();
+        // A shrinking list can leave the range anchor beyond its end. Track its thread like the cursor.
+        self.anchor = self.anchor.and_then(|i| self.ids.get(i)).and_then(|id| ids.iter().position(|i| i == id));
         let open_row = self.open.as_ref().and_then(|o| self.ids.iter().position(|i| i == o));
         self.ids = ids;
         self.cursor = match cursor_id.and_then(|c| self.ids.iter().position(|i| *i == c)) {
@@ -334,9 +335,14 @@ impl MailVm {
     fn reset_position(&mut self) {
         self.ids.clear();
         self.cursor = 0;
+        self.clear_selection();
+        self.open = None;
+    }
+
+    /// Leave bulk mode without changing the open thread or cursor.
+    pub fn clear_selection(&mut self) {
         self.selected.clear();
         self.anchor = None;
-        self.open = None;
     }
 
     /// The thread under the cursor.
@@ -434,8 +440,7 @@ impl MailVm {
             sc::NAV_BACK => {
                 if self.open.take().is_none() {
                     if !self.selected.is_empty() {
-                        self.selected.clear();
-                        self.anchor = None;
+                        self.clear_selection();
                     } else if !matches!(self.folder, Folder::Inbox | Folder::Home) {
                         self.go(Folder::Inbox, store)?;
                     }
@@ -672,6 +677,20 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_bulk_selection_keeps_the_open_thread_and_resets_the_anchor() {
+        let (store, mut vm) = seeded();
+        vm.handle(sc::NAV_OPEN, &store).unwrap();
+        vm.handle(sc::SELECT_EXTEND_DOWN, &store).unwrap();
+        let open = vm.open.clone();
+        let cursor = vm.cursor;
+        assert!(open.is_some() && vm.anchor.is_some());
+        vm.clear_selection();
+        assert!(vm.selected.is_empty() && vm.anchor.is_none());
+        assert_eq!(vm.open, open);
+        assert_eq!(vm.cursor, cursor);
+    }
+
+    #[test]
     fn selection_extends_and_actions_cover_it() {
         let (mut store, mut vm) = seeded();
         vm.handle(sc::SELECT_EXTEND_DOWN, &store).unwrap();
@@ -690,6 +709,18 @@ mod tests {
         assert_eq!(vm.selected.len(), vm.ids.len());
         vm.handle(sc::NAV_BACK, &store).unwrap();
         assert!(vm.selected.is_empty(), "escape clears the selection");
+    }
+
+    #[test]
+    fn extending_after_archiving_the_last_row_starts_from_the_new_cursor() {
+        let (mut store, mut vm) = seeded();
+        vm.cursor = vm.ids.len() - 1;
+        vm.handle(sc::SELECT_TOGGLE, &store).unwrap();
+        let intent = vm.handle(sc::THREAD_ARCHIVE, &store).unwrap();
+        apply(&mut store, &mut vm, intent, "archive-last");
+        assert!(vm.ids.len() >= 2);
+        vm.handle(sc::SELECT_EXTEND_UP, &store).unwrap();
+        assert_eq!(vm.targets(), vm.ids[vm.ids.len() - 2..]);
     }
 
     #[test]

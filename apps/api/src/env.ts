@@ -6,6 +6,8 @@ export type AppEnv = {
     userId?: string;
     userEmail?: string;
     userToken?: string;
+    /** Set only after Stripe confirms immediate cancellation of every subscription. */
+    cancellation?: { canceledCustomerId: string; trialUsed: boolean };
     workerSub?: string;
     logMeta?: LogMeta;
     errorCode?: string;

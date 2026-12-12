@@ -1,11 +1,10 @@
-//! The status pill (D-148; replaces the 28 px status bar of §3.1.3): one small pill at the bottom centre of the
-//! window, drawn only while something is going on — accounts still syncing (with their progress), changes
-//! waiting offline, or actions that failed. Actions themselves are confirmed by the toasts (overlays.rs). When
-//! everything is synced and quiet, nothing is drawn.
+//! Initial sync progress appears above the bottom edge. Waiting changes and failures stay
+//! visible in the sidebar, where failed actions can be retried after the toast expires.
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use akatsuki_core::convex::schema::{AccountStatus, SyncProgress};
+use akatsuki_shortcuts::ids as sc;
 
 use super::workspace::Workspace;
 use crate::theme::styles;
@@ -44,15 +43,45 @@ fn group(n: u64) -> String {
 }
 
 impl Workspace {
-    /// What the pill says right now, and whether it is a problem (an "!" instead of the dot).
-    pub(crate) fn status_line(&self) -> Option<(String, bool)> {
+    pub(crate) fn render_sync_status(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let t = self.theme;
         let waiting = self.store().outbox().map(|o| o.len()).unwrap_or(0);
-        if waiting > 0 {
-            return Some((format!("Offline · {waiting} change{} waiting", if waiting == 1 { "" } else { "s" }), false));
+        let failed = self.failures.len();
+        if waiting == 0 && failed == 0 {
+            return None;
         }
-        if !self.failures.is_empty() {
-            return Some((format!("{} failed · Retry from the palette", self.failures.len()), true));
-        }
+        Some(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .text_size(px(styles::META.size))
+                .text_color(t.tertiary)
+                .when(waiting > 0, |d| {
+                    d.child(format!("{waiting} change{} waiting to sync", if waiting == 1 { "" } else { "s" }))
+                })
+                .when(failed > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_color(t.accent_text)
+                            .child(format!("{failed} failed"))
+                            .child(
+                                div()
+                                    .id("sync-retry")
+                                    .cursor_pointer()
+                                    .underline()
+                                    .child(if failed == 1 { "Retry" } else { "Retry first" })
+                                    .on_click(cx.listener(|this, _, window, cx| this.run(sc::OPS_RETRY, window, cx))),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn render_status_pill(&self) -> Option<AnyElement> {
         let syncing: Vec<(String, SyncProgress)> = self
             .store()
             .accounts()
@@ -61,12 +90,8 @@ impl Workspace {
             .filter(|a| matches!(a.status, AccountStatus::InitialSync | AccountStatus::Connecting))
             .map(|a| (a.email, a.progress))
             .collect();
-        syncing_text(&syncing).map(|s| (s, false))
-    }
-
-    pub(crate) fn render_status_pill(&mut self, _cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let text = syncing_text(&syncing)?;
         let t = self.theme;
-        let (text, problem) = self.status_line()?;
         Some(
             div()
                 .absolute()
@@ -90,11 +115,7 @@ impl Workspace {
                         .shadow(t.popover())
                         .text_size(px(styles::META.size))
                         .text_color(t.secondary)
-                        .child(if problem {
-                            div().text_color(t.accent_text).child("!")
-                        } else {
-                            div().size(px(5.)).flex_none().rounded_full().bg(t.muted)
-                        })
+                        .child(div().size(px(5.)).flex_none().rounded_full().bg(t.muted))
                         .child(div().min_w(px(0.)).truncate().child(text)),
                 )
                 .into_any_element(),

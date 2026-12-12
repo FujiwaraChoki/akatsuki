@@ -132,11 +132,9 @@ Label-key, apply-ops, rules, wire and AASP fixtures get runners once `packages/m
   updates.
 - On Wayland GPUI ignores `TitlebarOptions::title`; the desktop sets the title with
   `window.set_window_title`. The Wayland app id is `vc.akatsuki.desktop`.
-- Accepted advisories are listed in `deny.toml` `[advisories] ignore`, each with its reason (D-396):
-  unmaintained crates deep in the GPUI tree, and RUSTSEC-2023-0071 (RSA timing, `rsa` via
-  `jsonwebtoken`'s `rust_crypto` backend; Akatsuki only verifies RS256 signatures with public keys,
-  which that advisory does not affect). `cargo deny check` passes, so any new advisory fails it.
-  Review the list whenever GPUI or jsonwebtoken is bumped.
+- `deny.toml` lists the accepted maintenance notices for transitive dependencies of GPUI and
+  `async-imap`, each with its reason (D-396). Review the list when either dependency changes.
+  `cargo deny check` still fails on any new advisory for these crates.
 - `gpui 0.2.2` → `stacksafe 0.1.4` → `stacksafe-macro` → `proc-macro-error2 2.0.1` makes every cargo
   run print "the following packages contain code that will be rejected by a future version of
   Rust" (D-357). It does not fail the build today. Lift it when GPUI moves off stacksafe /
@@ -202,12 +200,14 @@ worker and the fake mailbox running for manual use. Details in `docs/DEV.md`.
 The SQLite mirror is `akatsuki-core`'s `store` feature (D-310); its tests run in `cargo t` (the desktop
 enables the feature) or with `cargo test -p akatsuki-core --features store`.
 
-Run it:
+Run the demo offline or point the app at the local harness started by `make e2e-serve` in a second
+terminal. Use the worker port printed by the harness if it had to select another free port.
 
 ```sh
 cargo desktop -- --demo                                   # no server needed
 AKATSUKI_CONVEX_URL=http://127.0.0.1:3410 \
-AKATSUKI_CONVEX_SITE_URL=http://127.0.0.1:3411 cargo desktop  # against the local harness (make convex-up)
+AKATSUKI_CONVEX_SITE_URL=http://127.0.0.1:3411 \
+AKATSUKI_SYNC_URL=http://127.0.0.1:18787 cargo desktop
 ```
 
 With the local harness (`EMAIL_TRANSPORT=console`) the sign-in code and magic link are printed in the
@@ -239,3 +239,77 @@ renderer; pixman cannot host GPUI's Vulkan surface), then run the app and `grim`
 Dictation records with the first recorder on `PATH` (`pw-record`, `parecord`, `arecord`, then `ffmpeg`; macOS: `ffmpeg`
 with AVFoundation) into `<data dir>/dictation/` and deletes the file after transcription (D-445). No audio library is
 linked, so the desktop build needs no ALSA or CoreAudio headers.
+
+## Desktop packaging
+
+Use Python 3.11+ on each target OS with the [system packages](#system-packages) above. Run either
+build from the repository root. Each runs Cargo with `--release --locked`, embeds only public
+deployment URLs and writes the archive and a SHA-256 checksum to `dist/desktop` (or `--output DIR`).
+The script neither reads env files nor publishes anything.
+
+```sh
+# Build for the public Akatsuki deployment.
+python3 scripts/package-desktop.py --hosted
+
+# Build for a separate installation. Supply HTTPS origins without credentials or paths.
+AKATSUKI_CONVEX_URL=https://db.example.org \
+AKATSUKI_CONVEX_SITE_URL=https://auth.example.org \
+AKATSUKI_SYNC_URL=https://sync.example.org \
+AKATSUKI_API_URL=https://api.example.org \
+python3 scripts/package-desktop.py --self-hosted
+```
+
+Plain Cargo builds have no sign-in or sync defaults. The packager sets `AKATSUKI_DESKTOP_ENDPOINTS`
+for the build only. At startup `desktop.json` can replace the bundled configuration with an
+`endpoints` object containing `convexUrl`, `convexSiteUrl`, `syncUrl` and optionally `apiUrl`.
+The environment variables in the example override the corresponding file entries. Setting even one
+of these in the file or environment disables **all** packaged defaults. Sign-in requires both Convex
+origins and the worker. Sign out before switching deployments because they share the keychain.
+
+The API URL is optional for BYO-only installations. A user who enables a managed AI profile without
+an API override sends that profile's requests to `https://api.akatsuki.vc` (D-415). Set
+`AKATSUKI_API_URL` to your own managed API to direct those requests there.
+
+For a local packaging check without a rebuild, run
+`python3 scripts/package-desktop.py --binary target/debug/akatsuki-desktop`. This preserves the
+supplied binary's configuration and labels the archive `local`. Run `python3 scripts/test-package-desktop.py`
+to check the packaging logic without compiling Rust.
+
+### Linux
+
+The tarball supports x86-64 and ARM64. For a given executable and matching assets the packager
+normalizes archive ownership, permissions, paths and timestamps. Build on the oldest distribution
+you intend to support and check the result there. Users still need compatible glibc, X11 or
+Wayland, Vulkan and a Secret Service keyring. In a clean directory containing a single archive and
+its checksum, run the following smoke test.
+
+```sh
+sha256sum --check ./*.tar.gz.sha256
+tar -xzf ./*.tar.gz
+./akatsuki-*-linux-*/bin/akatsuki-desktop --demo
+```
+
+To install, copy the extracted `bin/` and `share/` trees into `~/.local/` and ensure
+`~/.local/bin` is on the desktop session's `PATH`. Launch `akatsuki-desktop` without `--demo`
+to test sign-in. Confirm the app icon, keyring, sync and sign-out on each supported platform.
+
+### macOS
+
+Build on a Mac with Xcode command line tools. The unsigned zip contains `Akatsuki.app`
+(`vc.akatsuki.desktop`) with the app icon, microphone usage description and licence notices.
+Check the checksum with `shasum -a 256 -c ./*-unsigned.zip.sha256`, extract with
+`ditto -x -k ./*-unsigned.zip .` and test locally with `open Akatsuki.app --args --demo`.
+
+Before public distribution, sign with a Developer ID Application identity using the hardened runtime,
+a secure timestamp and the audio input entitlement for dictation. Submit the signed build for
+notarization and staple the accepted ticket to the app. Validate the result on a Mac.
+
+```sh
+codesign --verify --deep --strict --verbose=2 Akatsuki.app
+xcrun stapler validate Akatsuki.app
+spctl --assess --type execute --verbose=2 Akatsuki.app
+```
+
+Recreate the final zip with `ditto -c -k --keepParent` and compute its own checksum.
+Test the downloaded build on a clean Mac, including sign-in, Keychain access, sync and dictation.
+Signing and notarization require the release owner's Apple credentials and happen outside this script.

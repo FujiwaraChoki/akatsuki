@@ -2,7 +2,7 @@
 // The body is typed as markdown (D-141): the plain-text part is exactly what the user typed, the HTML part is
 // packages/mail-model `markdownToHtml` of it. The worker builds the MIME message, adds the identity's signature and
 // re-sanitizes (crates/mime::compose is the only MIME builder). Draft text never goes to Convex.
-import { markdownToHtml } from "@akatsuki/mail-model";
+import { markdownToHtml, type SendOutcome } from "@akatsuki/mail-model";
 import { formatAddress } from "./format.ts";
 
 export interface Addr {
@@ -250,6 +250,11 @@ export function removeRecipient(
   return { ...state, [field]: state[field].filter((a) => a.email !== email) };
 }
 
+/** A restored draft can have recipients even when its extra fields were collapsed. */
+export function hasCcOrBcc(state: ComposeState): boolean {
+  return !!(state.cc.length || state.bcc.length || state.pending.cc || state.pending.bcc);
+}
+
 export interface ComposeProblems {
   /** Blocks sending. */
   errors: string[];
@@ -344,7 +349,7 @@ export type SendPhase =
   | { kind: "scheduled"; clientSendId: string; sendAt: number; later: boolean }
   | { kind: "cancelling"; clientSendId: string }
   | { kind: "cancelled"; clientSendId: string }
-  | { kind: "sent"; clientSendId: string }
+  | { kind: "queued" | "unknown" | "sent"; clientSendId: string }
   | { kind: "too_late"; clientSendId: string }
   | { kind: "failed"; clientSendId: string; message: string };
 
@@ -354,6 +359,7 @@ export type SendEvent =
   | { type: "undo" }
   | { type: "cancel_result"; result: "cancelled" | "too_late" }
   | { type: "elapsed" }
+  | { type: "outcome"; result: SendOutcome }
   | { type: "error"; message: string };
 
 /** The undo-send state machine. Undo is possible from the moment Send is pressed until `sendAt`. */
@@ -364,7 +370,7 @@ export function sendReducer(phase: SendPhase, event: SendEvent): SendPhase {
     case "accepted":
       if (phase.kind === "submitting") {
         if (event.state === "cancelled") return { kind: "cancelled", clientSendId: phase.clientSendId };
-        if (event.state === "due") return { kind: "sent", clientSendId: phase.clientSendId };
+        if (event.state === "due") return { kind: "queued", clientSendId: phase.clientSendId };
         return {
           kind: "scheduled",
           clientSendId: phase.clientSendId,
@@ -384,8 +390,15 @@ export function sendReducer(phase: SendPhase, event: SendEvent): SendPhase {
         : { kind: "too_late", clientSendId: phase.clientSendId };
     case "elapsed":
       return phase.kind === "scheduled" && !phase.later
-        ? { kind: "sent", clientSendId: phase.clientSendId }
+        ? { kind: "queued", clientSendId: phase.clientSendId }
         : phase;
+    case "outcome": {
+      if (phase.kind === "idle" || phase.kind === "cancelled" || phase.kind === "sent") return phase;
+      const { clientSendId } = phase;
+      if (event.result === "failed")
+        return { kind: "failed", clientSendId, message: "The message could not be sent." };
+      return { kind: event.result === "pending" ? "unknown" : event.result, clientSendId };
+    }
     case "error":
       if (phase.kind === "idle") return phase;
       return { kind: "failed", clientSendId: phase.clientSendId, message: event.message };
@@ -413,10 +426,14 @@ export function sendStatus(phase: SendPhase, now: number, describe: (at: number)
       return "Undoing…";
     case "cancelled":
       return "Not sent. The draft is back in the composer.";
+    case "queued":
+      return "Queued for sending";
+    case "unknown":
+      return "Delivery is unconfirmed. Check Sent before sending again.";
     case "sent":
       return "Sent";
     case "too_late":
-      return "Too late to undo: the message was already sent.";
+      return "Too late to undo. Check Sent for confirmation.";
     case "failed":
       return phase.message;
   }

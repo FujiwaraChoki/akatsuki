@@ -1593,10 +1593,45 @@ The owner set the brand mark: "Logo should be a red dot simply." The Akatsuki lo
 
 ### D-147 Sender avatars are the one colour in the mail views; the reader gets air (owner, 2026-12-03; **amends D-481/First Light "no tinted circles", the reader's "no avatars" and D-140's untinted initials**)
 - **Context**: the owner found the app too monotone and threads too dense to read.
-- **Decision**: `packages/tokens/tokens.json` gains `avatar.{light,dark}`, eight bg/fg pairs (no red, every pair ≥ 4.5:1, tested). `avatarIndex` (TS) and `avatar_index` (Rust) hash the lowercased address (FNV-1a) the same way and are pinned against each other, so a person has one hue on every client; your own messages use the account's address. Avatars (initials on a tinted circle) appear in list rows, message headers (large when open, small when collapsed), the "N earlier messages" line as a stack (web), and the account tiles (web, desktop). Contact photos and logos (D-140) still win; the tinted initials are what shows without one (web `SenderAvatar`, mobile `SenderAvatar`, desktop `widgets::avatar`, including Home). Nothing else gains colour.
+- **Decision**: `packages/tokens/tokens.json` gains `avatar.{light,dark}`, eight bg/fg pairs (no red, every pair ≥ 4.5:1, tested). `avatarIndex` (TS) and `avatar_index` (Rust) hash the lowercased address (FNV-1a) the same way and are pinned against each other, so a person has one hue on every client; your own messages use the account's address. Avatars (initials on a tinted circle) appear in list rows, message headers (large when open, small when collapsed), the "N earlier messages" line as a stack (web), and the account tiles (web, desktop). The desktop account switcher and picker use the same tint for each address. Contact photos and logos (D-140) still win; the tinted initials are what shows without one (web `SenderAvatar`, mobile `SenderAvatar`, desktop `widgets::avatar`, including Home). Nothing else gains colour.
 - **Reader**: open messages have a two-line header (avatar; name in 600 full ink and the time; then "to …"), more space between messages, bodies at 88% to full ink with line-height 1.65–1.7, a gap between paragraphs, quotes with a 2px hairline rule, and (web, panes ≥ 620px) the body indented to the name.
 
-### D-148 No status bar; a status pill while syncing; reply buttons under the thread (web) (owner, 2026-12-03; **amends SPEC §3.1.3 and §3.1.5**)
-- **Decision**: the 28px status bar is gone (the shell is two rows). A pill at the bottom centre (`StatusPill.tsx`) shows only the four-second echo of the last action, else the accounts still syncing with their progress; otherwise nothing. The syncing banner above the list is removed (the pill carries it); offline, reconnect and delayed sync stay banners. The view count and the key-press HUD went with the bar. Toasts sit 12px above the window's foot and rise above the pill while it is up.
-- **Desktop**: the same. `ui/status.rs` draws the bottom-centre pill only for accounts still syncing (with progress), changes waiting offline, or failed actions (it has no banners for those); actions are already confirmed by the toasts, so the pill does not echo them. The key HUD and the view count are gone; toasts and the pop-out composer sit against the window's foot.
-- **Reply**: the fake "Reply…" input pinned to the foot of the pane is replaced by three outlined buttons (Reply R, Reply all A, Forward F) right after the thread, aligned with the message bodies. `r` still opens the inline composer in their place.
+### D-148 Sync progress and reply buttons (owner, 2026-12-03, amends SPEC §3.1.3 and §3.1.5)
+
+- Web and desktop remove the permanent 28px status bar, view count and key-press display. A pill at the bottom centre shows progress while accounts connect or run their initial sync. Toasts confirm actions and offer Undo.
+- On the web, `StatusPill.tsx` also confirms a copied verification code for four seconds. Banners above the list report offline, reconnect and delayed sync states.
+- On desktop, `ui/status.rs` keeps queued and failed action counts visible in the sidebar. The Retry button acts on the first failure.
+- Reply (`R`), Reply all (`A`) and Forward (`F`) open the inline composer. On the web the three buttons stay at the bottom of the reading pane while the user scrolls. At heights of 420px or less they follow the last message to leave room for reading. On desktop the actions sit below the thread alongside AI replies.
+
+### D-490 Rust dependency refresh (2026-12-12, amends D-396)
+
+- Keep exact workspace pins. Move to `jsonwebtoken` 12 and its matching RustCrypto key types, update the sanitizer, SQLite, runtime and affected transitive crates, and replace the yanked Serde pin.
+- The resolved versions let us remove the RSA and webpki-roots exceptions. `async-imap` still requires `chrono` and `pin-utils`, and GPUI also brings in `pin-utils`. Accept only the two maintenance notices named in `deny.toml` for these crates and revisit when either parent changes. New advisories remain blocking.
+
+### D-491 Desktop release configuration (2026-12-12, amends D-314)
+
+- Packaged builds need a working sign-in screen on first launch. `scripts/package-desktop.py` embeds the selected deployment's public URLs at compile time. Plain development builds keep sign-in and sync unconfigured by default.
+- A runtime deployment supplied through the environment or settings file replaces the packaged endpoints as a group. Require both Convex URLs and the worker before enabling sign-in to avoid sending a self-hosted session to a bundled worker. The optional managed AI endpoint retains D-415's behavior.
+- Build a deterministic Linux tarball for identical inputs or an unsigned macOS app zip. Signing, notarization and publication stay separate from local packaging and CI.
+
+### D-492 Account deletion and billing during setup (2026-12-12, amends D-142, D-292 and D-393)
+
+- Billing stays reachable during web setup, including after signing in from a reminder email. The remaining setup steps still gate mail. Both checkout and the web app consult the same trial history after re-registration.
+- Web and mobile ask apps/api to cancel hosted billing before deleting the login. A failed cancellation leaves the account open. The API expires unused subscription checkout links, cancels all billable subscriptions and records Stripe's confirmation in Convex. Checkout and cancellation share a per-user lease to prevent a race.
+- Convex requires fresh confirmation for linked customers and removes the billing link in the login deletion transaction. Starting another checkout invalidates the confirmation. The standalone Better Auth deletion endpoint is disabled. Self-hosted users without a Stripe link can delete their account directly.
+
+### D-493 Confirming a send (2026-12-12, amends D-234 and D-391)
+
+- The worker must find a previous send or get a provider reference from the send call. A failed lookup stops the attempt. Convex requires an applied result with a nonempty provider message ID before it marks either the send or the draft as sent. An ambiguous result after submission enters verification without automatic resubmission.
+- Web, mobile and desktop use the sender-scoped `sends.status` query. Only `sent` confirms a reply. Keep the local draft and the conversation available when the query times out, the connection fails or the provider reports an uncertain result. A scheduled message becomes visible on acknowledgement. The send deadline only controls Undo.
+
+### D-494 Local release checks (2026-12-12)
+
+- CI exercises the real worker with the fake IMAP and SMTP servers, the web app with local Convex, and desktop sign-in using the harness's console email transport. Credentials for live providers stay outside CI.
+- The mobile EAS hook builds the generated workspace packages and checks production endpoints. Supply the Firebase Android client file through `GOOGLE_SERVICES_JSON` for Android push. The separate FCM service account belongs in Expo credentials.
+- The manual Native builds workflow compiles the Android debug and iOS Simulator apps and checks the macOS archive. Store signing and distribution are separate release steps.
+
+### D-495 Mobile navigation adapts to the available width (2026-12-13, amends D-469 and D-472)
+
+- Compact portrait layouts put Home, Inbox and Search in a bottom dock, with a separate Compose button. The Mailboxes menu opens Settings. The dock uses Liquid Glass on supported iOS versions and an opaque surface when Reduce Transparency is on or the effect is unavailable.
+- Landscape and larger layouts keep the system tabs. When space permits, the message list and reader appear side by side.
