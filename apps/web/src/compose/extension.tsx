@@ -2,19 +2,19 @@
 // scope keys while it has focus, `z` for undo-send inside the window, palette entries (continue a draft, the
 // scheduled messages), a `/compose?to=&subject=&body=` deep link, and the thread footer's "Continue draft".
 import { markdownToHtml } from "@akatsuki/mail-model";
-import { Button, Dialog, errorMessage, Kbd, type PaletteItem, useToast } from "@akatsuki/ui";
+import { Button, Dialog, errorMessage, type PaletteItem, useToast } from "@akatsuki/ui";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { notifyExtensions, registerExtension } from "../app/extensions.ts";
 import { navigate } from "../app/router.tsx";
 import { useBackend } from "../backend/context.tsx";
 import type { MeView, ScheduledSendView, ThreadDetail, ThreadId } from "../backend/types.ts";
-import { IconForward, IconReply, IconReplyAll } from "../components/Icons.tsx";
 import { fullDate } from "../lib/format.ts";
 import { deviceId, uuidv7 } from "../lib/ids.ts";
 import { TimePicker } from "../mail/TimePicker.tsx";
 import { Composer, composerCommands, draftStore } from "./Composer.tsx";
 import { draftFor, type LocalDraft, newDraft } from "./model.ts";
+import { QuickStart } from "./QuickBar.tsx";
 import { type SendDeps, undoSend } from "./sendFlow.ts";
 import { composer, useComposer } from "./store.ts";
 import { htmlToText, parseAddressList } from "./text.ts";
@@ -67,11 +67,8 @@ const useScheduledOpen = () =>
     () => scheduledOpen,
   );
 
-function ComposeOverlay({ me }: { me: MeView }) {
+function useBuildContext() {
   const backend = useBackend();
-  const m = backend.useMutations();
-  const { toast, dismiss } = useToast();
-  const state = useComposer();
   const accounts = backend.useAccounts();
   const identities = backend.useIdentities();
   const myEmails = useMemo(
@@ -82,6 +79,16 @@ function ComposeOverlay({ me }: { me: MeView }) {
       ]),
     [accounts, identities],
   );
+
+  return { accounts, identities, myEmails };
+}
+
+function ComposeOverlay({ me }: { me: MeView }) {
+  const backend = useBackend();
+  const m = backend.useMutations();
+  const { toast, dismiss } = useToast();
+  const state = useComposer();
+  const { accounts, identities, myEmails } = useBuildContext();
 
   sendDepsRef.current = {
     worker: backend.worker,
@@ -149,8 +156,8 @@ function ComposeOverlay({ me }: { me: MeView }) {
     return () => clearTimeout(t);
   }, [state.sends]);
 
-  // The composer renders into one host element that moves between its usual place and a Home item's slot
-  // (D-140), so "Open in composer" and selecting another item never remount the editor or its draft saver.
+  // Move the same editor between the thread, Home and its own window. The selection, ongoing
+  // uploads, dictation session and draft saver all belong to this one host.
   const [host] = useState(() => {
     if (typeof document === "undefined") return null;
     const el = document.createElement("div");
@@ -158,12 +165,31 @@ function ComposeOverlay({ me }: { me: MeView }) {
     return el;
   });
   const homeRef = useRef<HTMLDivElement>(null);
+  const [phone, setPhone] = useState(
+    () => typeof matchMedia === "function" && matchMedia("(max-width: 768px)").matches,
+  );
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const mq = matchMedia("(max-width: 768px)");
+    const resize = () => setPhone(mq.matches);
+    mq.addEventListener?.("change", resize);
+    return () => mq.removeEventListener?.("change", resize);
+  }, []);
+  const canDock = !phone && !state.expanded && !state.minimized;
   const inlineSlot =
-    state.inline && state.slot && state.draft?.threadId === state.inline && state.slot.isConnected
+    canDock && state.inline && state.slot && state.draft?.threadId === state.inline && state.slot.isConnected
       ? state.slot
       : null;
+  const replySlot =
+    canDock &&
+    !state.inline &&
+    state.replySlot &&
+    state.replySlot.threadId === state.draft?.threadId &&
+    state.draft?.mode !== "new"
+      ? state.replySlot.element
+      : null;
   useLayoutEffect(() => {
-    const parent = inlineSlot ?? homeRef.current;
+    const parent = inlineSlot ?? replySlot ?? homeRef.current;
     if (!host || !parent || host.parentElement === parent) return;
     const active = document.activeElement;
     const hadFocus = active instanceof HTMLElement && host.contains(active);
@@ -186,7 +212,8 @@ function ComposeOverlay({ me }: { me: MeView }) {
             me={me}
             accounts={accounts}
             identities={identities}
-            inline={inlineSlot !== null}
+            dock={inlineSlot ? "inline" : replySlot ? "bottom" : null}
+            myEmails={myEmails}
           />,
           host,
         )}
@@ -325,36 +352,28 @@ function DraftFooter({ thread }: { thread: ThreadDetail }) {
   const draft = [...thread.messages].reverse().find((x) => x.isDraft);
   const [busy, setBusy] = useState(false);
   const id = thread.thread._id;
-  // Pin all three reply actions to the foot of the reader, aligned with the body (D-148).
-  // r opens the inline composer in their place.
+  const { accounts, identities, myEmails } = useBuildContext();
+  const state = useComposer();
+  const active = state.draft?.threadId === id;
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = slot.current;
+    if (!element) return;
+    composer.setReplySlot({ threadId: id, element });
+    return () => {
+      if (composer.get().replySlot?.element === element) composer.setReplySlot(null);
+    };
+  }, [id]);
   const replyBar = (
     <fieldset className="ak-thread__reply">
       <legend className="ak-visually-hidden">Respond</legend>
-      <div className="ak-replybox">
-        <button
-          type="button"
-          className="ak-replybtn"
-          aria-keyshortcuts="r"
-          onClick={() => composer.requestReply(id, "reply")}
-        >
-          <IconReply />
-          Reply
-          <Kbd shortcut="thread.reply" />
-        </button>
-        <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "reply_all")}>
-          <IconReplyAll />
-          Reply all
-          <Kbd shortcut="thread.replyAll" />
-        </button>
-        <button type="button" className="ak-replybtn" onClick={() => composer.requestReply(id, "forward")}>
-          <IconForward />
-          Forward
-          <Kbd shortcut="thread.forward" />
-        </button>
-      </div>
+      <div ref={slot} />
+      {(!state.draft || (state.minimized && !active)) && accounts && identities && (
+        <QuickStart thread={thread} ctx={{ accounts, identities, myEmails }} />
+      )}
     </fieldset>
   );
-  if (!draft) return replyBar;
+  if (!draft || active) return replyBar;
   const open = async () => {
     setBusy(true);
     try {
@@ -373,6 +392,7 @@ function DraftFooter({ thread }: { thread: ThreadDetail }) {
         cc: r.draft.cc,
         bcc: r.draft.bcc,
         showCc: r.draft.cc.length > 0,
+        showBcc: r.draft.bcc.length > 0,
         subject: r.draft.subject,
         body: r.draft.html ? htmlToText(r.draft.html) : r.draft.text,
         quoted: null,
@@ -427,9 +447,7 @@ export function registerCompose(): void {
       const s = composer.get();
       const out: Record<string, () => void> = {
         "compose.new": () =>
-          s.draft
-            ? queueMicrotask(() => document.getElementById("ak-compose-body")?.focus())
-            : composer.requestNew(),
+          s.draft?.mode === "new" ? composerCommands.current?.["composer:focus"]?.() : composer.requestNew(),
       };
       const target = (ctx.openThread?.thread._id ?? ctx.targets[0]) as ThreadId | undefined;
       if (target && ctx.targets.length <= 1) {

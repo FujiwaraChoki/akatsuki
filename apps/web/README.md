@@ -51,7 +51,7 @@ repo root, whose `.env` holds the owner's keys).
 | `src/mail/` | `MailApp` (shell, keyboard, palette, actions), `Sidebar`, `ThreadList` (virtualized), `ThreadView`, `MessageFrame` + `bodyHtml.ts` (sandboxed rendering), `bodyCache.ts`, `useMailActions.ts` (optimistic apply, undo, outbox, failure toasts), `undoSnapshots.ts`, `SearchBar` + `searchSuggest.ts`, `TimePicker` + `snoozeTimes.ts`, `ListPicker`, `HelpDialog`, `Banners`, `EmptyStates`. |
 | `src/lib/` | ids (UUIDv7, deviceId), theme, outbox, IndexedDB key-value store, formatting. |
 | `src/features/index.ts` | Registers the part-2 extensions once at start-up. |
-| `src/compose/` | `Composer` (overlay), `RecipientField` (contacts autocomplete), `model.ts` (local draft, reply/forward builders, `DraftContent`), `saver.ts` (autosave, §10.1), `sendFlow.ts` (send, undo, send later, follow-ups), `store.ts` (open draft, pending sends), `text.ts` (text ↔ HTML, addresses, snippet variables), `extension.tsx` (keys, palette, scheduled messages, reply bar, `/compose`). |
+| `src/compose/` | `QuickBar` (recipient menu and writing controls), `Composer` (inline and floating editor), `RecipientField` (contacts autocomplete), `model.ts` (local draft, reply/forward builders, `DraftContent`), `saver.ts` (autosave, §10.1), `sendFlow.ts` (send, undo, send later, follow-ups), `store.ts` (open draft, pending sends), `text.ts` (text ↔ HTML, addresses, snippet variables), `extension.tsx` (keys, palette, scheduled messages, reply bar, `/compose`). |
 | `src/reminders/` | Reminder picker (Shift H, natural-language times, note, "only if nobody replies") and the open thread's active reminder. |
 | `src/senders/` | Unsubscribe (Ctrl/⌘ U), block sender (D-286), read receipts under your own messages. |
 | `src/ai/` | `useAi` (settings, status, egress, managed vs BYO `runAi`), `module.ts` (lazy AI chunk), `keyStore.ts` (BYO keys, D-285), `cache.ts`, `dictation.ts`, `thread.ts` (message text for AI and quotes), `extension.tsx` (thread AI panel, search with AI, BYO triage), `Egress.tsx`, `TriageChip.tsx`. |
@@ -83,7 +83,12 @@ repo root, whose `.env` holds the owner's keys).
 
 ## Part 2 in practice
 
-- **Compose** (`c`, `r`, `a`, `f`; reply from the list or an open thread). Recipients autocomplete from
+- **Quick bar** lets you type under a conversation or reply inline on Home. Select the recipient to switch
+  between Reply, Reply all and Forward or edit the addresses. More includes Send later and the option to
+  expand. Ctrl/⌘ Shift E changes the editor size without replacing the draft.
+- **Compose** opens a floating window with `c`. Minimize it to keep reading and select the subject to restore it.
+  On phones the editor fills the screen. The keys `r`, `a` and `f` work from a list or an open thread.
+  Recipients autocomplete from
   `contacts.search`; paste lists; `;shortcut` + Tab or Ctrl/⌘ ; inserts a snippet with `{{first_name}}`-style
   variables. Every edit is saved on the device at once and to the provider draft every 2 s; a conflict with
   another device offers to load that copy or keep this one. Attachments upload to the worker's encrypted spool
@@ -91,7 +96,9 @@ repo root, whose `.env` holds the owner's keys).
   sends later; "Show scheduled messages" in the palette changes or cancels them.
 - **AI** is off until consent. Settings → AI adds providers (Akatsuki AI on Pro, OpenRouter, Anthropic, OpenAI,
   Google, AI Gateway, Ollama, any OpenAI-compatible endpoint), keys stay in this browser (memory, or encrypted
-  with "Remember on this browser"), and each feature routes to a provider with the egress label under it.
+  with "Remember on this browser"), and Settings shows which provider handles each feature.
+  The microphone in Write with AI fills the editable prompt. Enter or the arrow starts drafting. The
+  separate Dictate command inserts text at the cursor in the message. Both use the Dictation provider.
   Managed requests go to apps/api (`VITE_API_URL`); BYO requests go from the browser to the provider.
 - **Billing**: Settings → Billing and the checkout onboarding step open Stripe through apps/api.
 

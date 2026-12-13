@@ -41,6 +41,8 @@ describe("app.css and features.css", () => {
   });
   it("uses only defined variables", () => {
     const known = new Set([...defined(tokensCss), ...defined(uiCss), ...defined(css)]);
+    // Radix measures the remaining viewport space and sets this inline on each MenuContent.
+    known.add("--radix-dropdown-menu-content-available-height");
     const used = [...css.matchAll(/var\((--[a-z0-9-]+)/g)].map((m) => m[1]!);
     expect(used.length).toBeGreaterThan(50);
     expect(used.filter((v) => !known.has(v))).toEqual([]);

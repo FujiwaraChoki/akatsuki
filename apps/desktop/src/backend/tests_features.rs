@@ -389,9 +389,45 @@ async fn dictation_checks_consent_and_transcribes_on_the_local_route() {
     assert_eq!(b.dictation_ready().unwrap(), "Stays on this device");
     let mut wav = crate::dictation::wav_header(16_000);
     wav.extend(std::iter::repeat_n(0u8, 32_000));
-    b.transcribe_wav(wav).await;
-    let Event::Dictation(state) = next(&mut rx, |e| matches!(e, Event::Dictation(_))).await else { unreachable!() };
+    {
+        let mut slot = b.dictation.lock().unwrap();
+        *slot = Some(b.transcribe_recording(42, move || Ok(wav)));
+    }
+    let dictation = |e: &Event| matches!(e, Event::Dictation { .. });
+    assert!(matches!(
+        next(&mut rx, dictation).await,
+        Event::Dictation { session: 42, state: DictationState::Transcribing { .. } }
+    ));
+    let Event::Dictation { session: 42, state } = next(&mut rx, dictation).await else { unreachable!() };
     assert_eq!(state, DictationState::Text("Thursday works for me.".into()));
+    assert!(b.dictation.lock().unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_draft_cancels_pending_dictation_before_the_next_prompt() {
+    let (b, mut rx) = backend();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    {
+        let mut slot = b.dictation.lock().unwrap();
+        *slot = Some(b.transcribe_recording(1, move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(crate::dictation::CaptureError::Failed)
+        }));
+    }
+    ready.await.unwrap();
+    b.cancel_dictation();
+    assert!(b.dictation.lock().unwrap().is_none());
+    {
+        let mut slot = b.dictation.lock().unwrap();
+        *slot = Some(b.transcribe_recording(2, || Err(crate::dictation::CaptureError::Empty)));
+    }
+    release.send(()).unwrap();
+    let result = next(&mut rx, |e| matches!(e, Event::Dictation { state: DictationState::Failed(_), .. })).await;
+    assert!(
+        matches!(result, Event::Dictation { session: 2, state: DictationState::Failed(e) } if e == "Nothing was recorded.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

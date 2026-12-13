@@ -171,7 +171,14 @@ test("a phone-width screen has a menu, compose, palette and a way back (375 px)"
   await onboard(page);
   const menu = page.getByRole("button", { name: "Menu" });
   await expect(menu).toBeVisible();
-  await expect(page.getByRole("button", { name: "Compose" })).toBeVisible();
+  await page.getByRole("button", { name: "Compose" }).click();
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose.getByLabel("To", { exact: true })).toBeFocused();
+  await expect.poll(() => compose.boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 800 });
+  await expect(compose.getByRole("button", { name: "Expand composer" })).toBeHidden();
+  await expect(compose.getByRole("button", { name: /^Send later/ })).toBeInViewport({ ratio: 1 });
+  await compose.getByRole("button", { name: "Close" }).click();
+  await expect(compose).toBeHidden();
   await expect(page.getByRole("button", { name: "Command palette" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   // Two-line rows: the subject gets the full width.
@@ -206,6 +213,25 @@ test("More reveals secondary folders and shortcuts reveal the active folder", as
   await expect(trash).toBeVisible();
 });
 
+test("Home keeps short replies on one line in the selected item until expanded", async ({ page }) => {
+  await onboard(page);
+  await page.goto("/home");
+  const home = page.getByRole("region", { name: "Home conversations" });
+  const selected = home.locator('[aria-current="true"]');
+  await selected.getByRole("button", { name: "Reply" }).click();
+  const inline = selected.getByRole("dialog", { name: "Reply" });
+  await expect(inline.getByLabel("Message", { exact: true })).toBeFocused();
+  await page.keyboard.type("See you Friday.");
+  expect((await inline.boundingBox())!.height).toBeLessThanOrEqual(64);
+  await inline.getByRole("button", { name: "More", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /^Send later/ })).toBeVisible();
+  await page.getByRole("menuitem", { name: /^Open in composer/ }).click();
+  await expect(inline).toBeHidden();
+  const expanded = page.getByRole("dialog", { name: "Reply" });
+  await expect(expanded.getByLabel("Message", { exact: true })).toHaveValue("See you Friday.");
+  await expect(expanded.getByLabel("Subject")).toHaveValue(/^Re: /);
+});
+
 test("a narrow Home keeps the sender and actions visible, with optional compose fields", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await onboard(page);
@@ -224,7 +250,8 @@ test("a narrow Home keeps the sender and actions visible, with optional compose 
   await expect(reply.getByLabel("Cc", { exact: true })).toBeFocused();
   await expect(reply.getByLabel("Bcc", { exact: true })).toBeVisible();
   await reply.getByLabel("Message", { exact: true }).fill("Thanks **again**");
-  await reply.getByRole("button", { name: "Preview" }).click();
+  await reply.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Preview" }).click();
   await expect(reply.locator("strong")).toHaveText("again");
 });
 
@@ -235,8 +262,12 @@ test("phone filters and secondary conversation actions are available by touch", 
   await page.getByRole("menuitem", { name: "VIP" }).click();
   await expect(page).toHaveURL(/\/inbox\/split\/splitvip$/);
   await page.getByRole("option").first().click();
-  await expect(page.getByRole("button", { name: "Reply all" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Forward" })).toBeVisible();
+  const options = page.getByRole("button", { name: /^Reply options/ });
+  await options.click();
+  await expect(page.getByRole("menuitem", { name: /^Reply all/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /^Forward/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(options).toBeFocused();
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: /Labels/ }).click();
   await expect(page.getByRole("dialog", { name: "Labels" }).getByRole("combobox")).toBeFocused();

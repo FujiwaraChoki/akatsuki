@@ -147,6 +147,80 @@ impl Default for Draft {
     }
 }
 
+/// Which envelope the quick bar is using.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplyMode {
+    Sender,
+    All,
+    Forward,
+}
+
+/// Resolved once, when the reply starts. A new message arriving in the thread must not change
+/// the sender, quoted text or message id behind the user's back.
+pub(crate) struct ReplyTargets {
+    sender: Draft,
+    forward: Draft,
+    copies: Vec<Addr>,
+    inserted: Vec<Addr>,
+    mode: ReplyMode,
+}
+
+impl ReplyTargets {
+    pub(crate) fn new(mut all: Draft, forward: Draft, mode: ReplyMode) -> Result<(Self, Draft), ComposeError> {
+        let copies = parse_recipients(&all.cc)?;
+        let cc = std::mem::take(&mut all.cc);
+        let mut draft = if mode == ReplyMode::Forward { forward.clone() } else { all.clone() };
+        let mut inserted = Vec::new();
+        if mode == ReplyMode::All {
+            draft.cc = cc;
+            inserted.clone_from(&copies);
+        }
+        Ok((Self { sender: all, forward, copies, inserted, mode }, draft))
+    }
+
+    /// Switching between reply modes changes only generated copies. A malformed address under
+    /// edit blocks the switch rather than losing text or moving a hidden copy into Cc.
+    pub(crate) fn switch(
+        &mut self,
+        mode: ReplyMode,
+        to: &str,
+        cc: &str,
+        bcc: &str,
+    ) -> Result<Option<Draft>, ComposeError> {
+        if self.mode == mode {
+            return Ok(None);
+        }
+        if mode == ReplyMode::Forward {
+            self.mode = mode;
+            self.inserted.clear();
+            return Ok(Some(self.forward.clone()));
+        }
+        let mut draft = self.sender.clone();
+        if self.mode != ReplyMode::Forward {
+            draft.to = to.to_owned();
+            draft.cc = cc.to_owned();
+            draft.bcc = bcc.to_owned();
+        }
+        let mut copies = parse_recipients(&draft.cc)?;
+        if mode == ReplyMode::All {
+            let to = parse_recipients(&draft.to)?;
+            let bcc = parse_recipients(&draft.bcc)?;
+            for addr in &self.copies {
+                if !to.iter().chain(&copies).chain(&bcc).any(|a| a.email.eq_ignore_ascii_case(&addr.email)) {
+                    copies.push(addr.clone());
+                    self.inserted.push(addr.clone());
+                }
+            }
+        } else {
+            copies.retain(|a| !self.inserted.contains(a));
+            self.inserted.clear();
+        }
+        draft.cc = format_recipients(&copies);
+        self.mode = mode;
+        Ok(Some(draft))
+    }
+}
+
 /// Why a draft cannot be sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ComposeError {
@@ -243,6 +317,24 @@ fn quote(text: &str) -> String {
     text.lines().map(|l| if l.is_empty() { ">".to_owned() } else { format!("> {l}") }).collect::<Vec<_>>().join("\n")
 }
 
+/// Resolve the exact sender and To line once for the reader, quote and draft.
+pub(crate) fn reply_target<'a>(
+    messages: &'a [MessageMeta],
+    my_addresses: &[String],
+) -> Option<(&'a MessageMeta, &'a [Addr])> {
+    let mine = |a: &Addr| my_addresses.iter().any(|m| m.eq_ignore_ascii_case(&a.email));
+    let target =
+        messages.iter().rev().find(|m| m.from.as_ref().is_some_and(|f| !mine(f)) && !m.is_draft).or(messages.last())?;
+    let recipients = if target.from.as_ref().is_some_and(mine) {
+        target.to.as_slice()
+    } else if !target.reply_to.is_empty() {
+        target.reply_to.as_slice()
+    } else {
+        target.from.as_slice()
+    };
+    Some((target, recipients))
+}
+
 impl Draft {
     /// A new, empty draft from an account.
     pub fn new(client_draft_id: String, account_id: &str, identity_email: &str) -> Self {
@@ -324,20 +416,9 @@ impl Draft {
         let messages = store.messages(thread_id)?;
         let Some(thread) = store.thread(thread_id)? else { return Ok(None) };
         let mine = |a: &Addr| my_addresses.iter().any(|m| m.eq_ignore_ascii_case(&a.email));
-        let target: Option<&MessageMeta> = messages
-            .iter()
-            .rev()
-            .find(|m| m.from.as_ref().is_some_and(|f| !mine(f)) && !m.is_draft)
-            .or(messages.last());
-        let Some(target) = target else { return Ok(None) };
+        let Some((target, to)) = reply_target(&messages, my_addresses) else { return Ok(None) };
         let account = store.accounts()?.into_iter().find(|a| a.id == thread.account_id);
         let identity = account.as_ref().map(|a| a.email.clone()).unwrap_or_default();
-        let reply_to = if target.reply_to.is_empty() {
-            target.from.clone().into_iter().collect()
-        } else {
-            target.reply_to.clone()
-        };
-        let to: Vec<Addr> = if target.from.as_ref().is_some_and(mine) { target.to.clone() } else { reply_to };
         let cc: Vec<Addr> = if all {
             target
                 .to
@@ -355,7 +436,7 @@ impl Draft {
             None => String::new(),
         };
         Ok(Some(Self {
-            to: format_recipients(&to),
+            to: format_recipients(to),
             cc: format_recipients(&cc),
             subject: prefixed(&thread.subject, "Re"),
             body,
@@ -547,6 +628,59 @@ mod tests {
         assert_eq!(f.subject, "Fwd: Design review notes");
         assert!(f.body.contains("Forwarded message"));
         assert_eq!(f.content(), Err(ComposeError::NoRecipients));
+    }
+
+    fn reply_modes() -> ReplyTargets {
+        let reply = Draft {
+            kind: ComposeKind::Reply { thread_id: "thread".into(), message_id: "original".into() },
+            to: "original@example.com".into(),
+            cc: "cc@example.com, hidden@example.com, team@example.com".into(),
+            ..Draft::default()
+        };
+        let forward = Draft {
+            kind: ComposeKind::Forward { thread_id: "thread".into(), message_id: "last-at-start".into() },
+            ..Draft::default()
+        };
+        ReplyTargets::new(reply, forward, ReplyMode::Sender).unwrap().0
+    }
+
+    #[test]
+    fn quick_reply_keeps_custom_addresses_and_never_promotes_hidden_copies() {
+        let mut targets = reply_modes();
+        let to = "new@example.com, team@example.com";
+        let bcc = "Hidden <HIDDEN@example.com>";
+        let cc = "custom@example.com";
+        assert!(targets.switch(ReplyMode::Sender, to, cc, bcc).unwrap().is_none());
+        let all = targets.switch(ReplyMode::All, to, cc, bcc).unwrap().unwrap();
+        assert_eq!(all.to, to);
+        assert_eq!(all.bcc, bcc);
+        assert_eq!(all.cc, "custom@example.com, cc@example.com");
+        let edited = format!("{}, added@example.com", all.cc);
+        assert!(targets.switch(ReplyMode::All, to, &edited, bcc).unwrap().is_none());
+        let direct = targets.switch(ReplyMode::Sender, to, &edited, bcc).unwrap().unwrap();
+        assert_eq!(direct.to, to);
+        assert_eq!(direct.bcc, bcc);
+        assert_eq!(direct.cc, "custom@example.com, added@example.com");
+    }
+
+    #[test]
+    fn quick_reply_pins_the_original_message_and_resets_forward_addresses() {
+        let mut targets = reply_modes();
+        let forwarded = targets.switch(ReplyMode::Forward, "t@x.org", "c@x.org", "b@x.org").unwrap().unwrap();
+        assert!(forwarded.to.is_empty() && forwarded.cc.is_empty() && forwarded.bcc.is_empty());
+        assert!(matches!(forwarded.kind, ComposeKind::Forward { message_id, .. } if message_id == "last-at-start"));
+        assert!(targets.switch(ReplyMode::Forward, "f@x.org", "", "").unwrap().is_none());
+        let direct = targets.switch(ReplyMode::Sender, "f@x.org", "c@x.org", "b@x.org").unwrap().unwrap();
+        assert_eq!(direct.to, "original@example.com");
+        assert!(direct.cc.is_empty() && direct.bcc.is_empty());
+        assert!(matches!(direct.kind, ComposeKind::Reply { message_id, .. } if message_id == "original"));
+    }
+
+    #[test]
+    fn incomplete_recipient_does_not_silently_switch_modes() {
+        let mut targets = reply_modes();
+        assert!(targets.switch(ReplyMode::All, "t@x.org", "c@x.org", "unfinished").is_err());
+        assert!(targets.switch(ReplyMode::Sender, "", "", "").unwrap().is_none());
     }
 
     #[test]

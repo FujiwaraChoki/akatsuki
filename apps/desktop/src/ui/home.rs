@@ -6,8 +6,8 @@
 //! `h` snoozes until tomorrow morning; handled items fold into "Handled" and `z` undoes.
 
 use gpui::{
-    AnyElement, Context, Focusable, FontWeight, HighlightStyle, InteractiveText, ScrollStrategy, SharedString,
-    StyledText, UnderlineStyle, Window, div, prelude::*, px,
+    AnyElement, Context, FontWeight, HighlightStyle, InteractiveText, ScrollStrategy, SharedString, StyledText,
+    UnderlineStyle, Window, div, prelude::*, px,
 };
 use jiff::Timestamp;
 
@@ -17,10 +17,10 @@ use akatsuki_core::convex::AiFeature;
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::ids as sc;
 
-use super::widgets::{Kind, action, avatar, pill};
+use super::widgets::{action, avatar};
 use super::workspace::Workspace;
 use crate::theme::{fonts, styles};
-use crate::vm::compose::{ComposeKind, Draft};
+
 use crate::vm::home::{
     self, BriefState, HandledVerb, HomeItem, count_sentence, first_name, greeting, rest_parts, section_title,
 };
@@ -105,16 +105,6 @@ impl Workspace {
         true
     }
 
-    /// The thread whose inline reply is drawn on Home, if the open draft is one.
-    pub(crate) fn inline_reply_thread(&self) -> Option<String> {
-        let c = self.compose.as_ref().filter(|c| c.inline)?;
-        if self.vm.folder != Folder::Home || self.vm.open.is_some() {
-            return None;
-        }
-        let ComposeKind::Reply { thread_id, .. } = &c.draft.kind else { return None };
-        self.home.item(thread_id).map(|_| thread_id.clone())
-    }
-
     /// Moves the cursor to a thread on Home.
     pub(crate) fn home_select(&mut self, thread_id: &str, cx: &mut Context<'_, Self>) {
         if let Some(ix) = self.vm.ids.iter().position(|i| i == thread_id) {
@@ -131,22 +121,6 @@ impl Workspace {
         }
     }
 
-    /// `r` on Home: a reply to the conversation, written in place under it.
-    pub(crate) fn home_reply(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let draft = {
-            let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
-            let mine: Vec<String> = store.accounts().unwrap_or_default().into_iter().map(|a| a.email).collect();
-            Draft::reply(uuid::Uuid::now_v7().to_string(), &store, thread_id, false, &mine, None, "")
-        };
-        let Ok(Some(draft)) = draft else { return };
-        self.open_compose(draft, window, cx);
-        if let Some(c) = &mut self.compose {
-            c.inline = true;
-            window.focus(&c.body.focus_handle(cx));
-        }
-        cx.notify();
-    }
-
     /// `h` on Home: snoozed until tomorrow morning (the "Tomorrow" preset), folded into Handled.
     pub(crate) fn home_snooze(&mut self, ids: Vec<String>, cx: &mut Context<'_, Self>) {
         let now = now_ms();
@@ -155,15 +129,6 @@ impl Workspace {
         let label = format!("Snoozed until tomorrow {}", time::short_time(p.at, &self.tz));
         self.backend.snooze_with(ids, p.at, &label);
         self.refresh(cx);
-    }
-
-    /// "Open in composer": the inline reply becomes the regular composer, text and all.
-    pub(crate) fn expand_compose(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(c) = &mut self.compose {
-            c.inline = false;
-            window.focus(&c.body.focus_handle(cx));
-        }
-        cx.notify();
     }
 
     // ───────────── drawing ─────────────
@@ -225,7 +190,7 @@ impl Workspace {
 
         let selected = self.vm.ids.get(self.vm.cursor).cloned();
         let list_has_keys = self.overlay == super::workspace::Overlay::None && !self.compose_has_focus(window, cx);
-        let inline = self.inline_reply_thread();
+        let inline = self.inline_reply_thread().map(str::to_owned);
         let mut ix = 0usize;
         let sections: Vec<(akatsuki_core::model::home::HomeSection, Vec<HomeItem>)> =
             self.home.sections().into_iter().map(|(s, items)| (s, items.into_iter().cloned().collect())).collect();
@@ -442,7 +407,12 @@ impl Workspace {
                 }
                 d.child(row)
             })
-            .when(replying, |d| d.child(self.render_inline_reply(item, window, cx)));
+            .when(replying, |d| {
+                let width = (f32::from(window.viewport_size().width) - akatsuki_tokens::layout::SIDEBAR_WIDTH)
+                    .min(COLUMN_W)
+                    - 120.;
+                d.child(div().mt(px(12.)).child(self.render_quick_bar(width, &item.name(), window, cx)))
+            });
         let id = item.thread_id.clone();
         let surface = t.surface;
         div()
@@ -466,77 +436,6 @@ impl Workspace {
                     this.run(sc::NAV_OPEN, window, cx);
                 }
             }))
-            .into_any_element()
-    }
-
-    /// The inline reply: the open draft's body field, addressed "To {name}", with Send and "Open in
-    /// composer".
-    fn render_inline_reply(&self, item: &HomeItem, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        let t = self.theme;
-        let Some(c) = self.compose.as_ref() else { return div().into_any_element() };
-        let focused = c.body.focus_handle(cx).is_focused(window);
-        div()
-            .id("home-reply")
-            .mt(px(12.))
-            .rounded(px(akatsuki_tokens::radius::LG))
-            .border_1()
-            .border_color(if focused { t.fg } else { t.line_strong })
-            .bg(t.bg)
-            .overflow_hidden()
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .pt(px(10.))
-                    .text_size(px(styles::META.size))
-                    .text_color(t.muted)
-                    .child("To")
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(t.secondary).child(item.name())),
-            )
-            .child(
-                div()
-                    .px(px(14.))
-                    .pt(px(8.))
-                    .pb(px(4.))
-                    .min_h(px(84.))
-                    .text_size(px(14.))
-                    .line_height(px(14. * 1.55))
-                    .child(c.body.clone()),
-            )
-            .when_some(c.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .px(px(14.))
-                        .text_size(px(styles::META.size))
-                        .text_color(t.accent_text)
-                        .child(format!("! {e}")),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(10.))
-                    .child(
-                        pill(&t, "home-send", "Send", Kind::Ink)
-                            .h(px(30.))
-                            .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_SEND, window, cx))),
-                    )
-                    .child(
-                        action(&t, "home-expand", "Open in composer")
-                            .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_EXPAND, window, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        action(&t, "home-reply-close", "Close")
-                            .on_click(cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_CLOSE, window, cx))),
-                    ),
-            )
             .into_any_element()
     }
 

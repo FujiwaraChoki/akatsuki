@@ -25,13 +25,14 @@ use crate::keys::{self, MatchResult, Matcher};
 use crate::render::message::Rendered;
 use crate::theme::{Theme, ThemePref};
 use crate::vm::actions::{self, AccountCtx};
-use crate::vm::compose::{Attachment, AttachmentState, ComposeKind, Draft, PendingSend};
+use crate::vm::compose::{Attachment, AttachmentState, ComposeKind, Draft, PendingSend, ReplyMode, ReplyTargets};
 use crate::vm::home::{HandledVerb, HomeVm};
 use crate::vm::mail::{ActionKind, Folder, Intent, MailVm, plan};
 use crate::vm::time;
 
 use super::ThemeGlobal;
 use super::input::{FieldEvent, TextField};
+use super::writing::WritingMenu;
 
 /// What covers the mail view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +77,6 @@ pub enum PickerKind {
     Move(Vec<String>),
     /// Limit the mailbox to one account or show all.
     Account,
-    /// Secondary composer actions.
-    ComposeTools,
     /// Go to a label.
     GoLabel,
     /// Confirm a mailto unsubscribe: the address it goes to, and whether that is not at the sender's
@@ -219,6 +218,16 @@ pub struct AiPanel {
     pub model: Option<String>,
 }
 
+/// A recording keeps its destination even if focus moves while OpenAI is transcribing.
+pub struct ActiveDictation {
+    /// Backend ID. Events from a cancelled capture may still be in the UI queue.
+    pub session: u64,
+    /// The instruction field or the draft body at the moment recording started.
+    pub field: Entity<TextField>,
+    /// Most recent progress from the recorder.
+    pub state: Option<crate::backend::DictationState>,
+}
+
 /// An open draft.
 pub struct ComposeState {
     /// The draft.
@@ -250,11 +259,21 @@ pub struct ComposeState {
     /// The body before the last AI change (Undo).
     pub ai_undo: Option<String>,
     /// Dictation state, while it is not idle.
-    pub dictation: Option<crate::backend::DictationState>,
+    pub dictation: Option<ActiveDictation>,
     /// The worker holds a newer copy (version); saving waits for "Keep this one".
     pub conflict: Option<u64>,
-    /// A reply written in place on Home ("Open in composer" clears it).
-    pub inline: bool,
+    /// In-place replies return to their conversation when exiting expanded view.
+    pub(super) targets: Option<ReplyTargets>,
+    /// Show the full composer over the workspace.
+    pub expanded: bool,
+    /// The draft is folded down into its title bar.
+    pub minimized: bool,
+    /// The reply bar is showing editable recipient fields.
+    pub addresses: bool,
+    /// Quoted history is attached to saved and sent drafts, outside the editable response.
+    pub quote: String,
+    /// Popover opened from the recipient or More button.
+    pub(super) writing_menu: Option<WritingMenu>,
     _subs: Vec<Subscription>,
 }
 
@@ -505,7 +524,7 @@ impl Workspace {
         self.toasts.retain(|t| {
             now - t.at < if t.undo || !t.actions.is_empty() { crate::backend::UNDO_WINDOW_MS } else { 4000 }
         });
-        let mut changed = before != self.toasts.len() || self.pending_send.is_some();
+        let mut changed = before != self.toasts.len() || self.pending_send.is_some() || self.backend.is_recording();
         if let Some(p) = &self.pending_send
             && p.undo_until <= now
         {
@@ -582,6 +601,7 @@ impl Workspace {
                     self.home = HomeVm::default();
                     self.identities.clear();
                     self.thread = None;
+                    self.backend.cancel_dictation();
                     self.compose = None;
                     self.overlay = Overlay::None;
                 }
@@ -639,7 +659,7 @@ impl Workspace {
             | Event::Scheduled(_)
             | Event::SearchResults { .. }
             | Event::DraftConflict { .. }
-            | Event::Dictation(_)) => self.on_feature_event(e, window, cx),
+            | Event::Dictation { .. }) => self.on_feature_event(e, window, cx),
             Event::SendScheduled { send_at, undo } => {
                 let when = time::full_time(send_at, &self.tz);
                 self.toast(format!("Scheduled for {when}"), undo, cx);
@@ -756,7 +776,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_thread(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_thread(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         let messages = self.store().messages(id).unwrap_or_default();
         let mut expanded = HashSet::new();
         // Unread messages and the newest one start expanded.
@@ -791,6 +811,10 @@ impl Workspace {
 
     // ───────────── keys ─────────────
 
+    pub(super) fn reading_width(width: f32) -> f32 {
+        (width * 0.38).clamp(420., 720.)
+    }
+
     /// List and reader side by side (§5.1: from 1100 px).
     pub(crate) fn three_panes(&self, window: &Window) -> bool {
         f32::from(window.viewport_size().width) >= 1100.
@@ -806,7 +830,9 @@ impl Workspace {
 
     fn compose_focused(&self, window: &Window, cx: &App) -> bool {
         self.compose.as_ref().is_some_and(|c| {
-            [&c.to, &c.cc, &c.bcc, &c.subject, &c.body].iter().any(|f| f.focus_handle(cx).contains_focused(window, cx))
+            [&c.to, &c.cc, &c.bcc, &c.subject, &c.body, &c.instruction]
+                .iter()
+                .any(|f| f.focus_handle(cx).contains_focused(window, cx))
         })
     }
 
@@ -845,7 +871,17 @@ impl Workspace {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let ks = &e.keystroke;
-        if ks.key == "tab" && !ks.modifiers.modified() && self.expand_snippet_trigger(window, cx) {
+        if ks.key == "tab"
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && !ks.modifiers.control
+            && ((!ks.modifiers.shift && self.expand_snippet_trigger(window, cx))
+                || self.advance_writing_focus(ks.modifiers.shift, window, cx))
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if ks.key == "escape" && self.dismiss_writing_menu(cx) {
             cx.stop_propagation();
             return;
         }
@@ -865,7 +901,14 @@ impl Workspace {
         match self.matcher.handle(combo, &scopes, now_ms()) {
             MatchResult::Match(id) => {
                 cx.stop_propagation();
-                self.run(id, window, cx);
+                // The send shortcut inside the prompt should generate a draft, never send it.
+                if id == sc::COMPOSE_SEND
+                    && self.compose.as_ref().is_some_and(|c| c.instruction.focus_handle(cx).is_focused(window))
+                {
+                    self.run_ai_write(window, cx);
+                } else {
+                    self.run(id, window, cx);
+                }
             }
             MatchResult::Pending => cx.stop_propagation(),
             MatchResult::None => {}
@@ -876,7 +919,7 @@ impl Workspace {
 
     pub(crate) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.overlay = Overlay::None;
-        if let Some(c) = &self.compose {
+        if let Some(c) = self.compose.as_ref().filter(|c| !c.minimized) {
             window.focus(&c.body.focus_handle(cx));
         } else {
             window.focus(&self.focus);
@@ -901,7 +944,7 @@ impl Workspace {
             accounts: store.accounts().unwrap_or_default().into_iter().map(|a| (a.id.into_string(), a.email)).collect(),
             signed_in: self.signed_in(),
             thread_open: self.vm.open.is_some(),
-            composing: self.compose.is_some(),
+            composing: self.compose.as_ref().is_some_and(|c| !c.minimized),
             failures: !self.failures.is_empty(),
             local_drafts: store.local_drafts().is_ok_and(|d| !d.is_empty()),
             ai_undo: self.compose.as_ref().is_some_and(|c| c.ai_undo.is_some()),
@@ -983,19 +1026,6 @@ impl Workspace {
                     .chain(accounts.into_iter().map(|a| option(a.id.as_str(), a.email)))
                     .collect()
             }
-            PickerKind::ComposeTools => [
-                (sc::COMPOSE_SNIPPET, "Insert snippet"),
-                (sc::COMPOSE_AI_WRITE, "Write with AI"),
-                (sc::COMPOSE_REWRITE, "Rewrite with AI"),
-                (sc::COMPOSE_DICTATE, if self.backend.is_recording() { "Stop dictation" } else { "Dictate" }),
-            ]
-            .into_iter()
-            .map(|(id, label)| PickerItem {
-                value: id.into(),
-                label: label.into(),
-                hint: keys::hint(id, self.settings.keymap.keymap()),
-            })
-            .collect(),
             PickerKind::GoLabel => labels(&|_| true),
             PickerKind::Unsubscribe { to, foreign, .. } => vec![
                 PickerItem {
@@ -1019,10 +1049,10 @@ impl Workspace {
             Overlay::Picker(PickerKind::AiSearch) => "mail from Mira about the deck last week",
             Overlay::Picker(PickerKind::Snippet) => "Snippet",
             Overlay::Picker(PickerKind::Account) => "Find an account",
-            Overlay::Picker(PickerKind::ComposeTools) => "Find a tool",
             Overlay::Picker(_) => "Filter",
             _ => "Type a command or search mail",
         };
+        self.dismiss_writing_menu(cx);
         self.overlay = overlay;
         self.palette_sel = 0;
         self.palette_query.update(cx, |f, cx| {
@@ -1038,9 +1068,7 @@ impl Workspace {
         let overlay = std::mem::replace(&mut self.overlay, Overlay::None);
         self.close_overlay(window, cx);
         match overlay {
-            Overlay::Palette | Overlay::Picker(PickerKind::ComposeTools | PickerKind::Account) => {
-                self.run(&value, window, cx)
-            }
+            Overlay::Palette | Overlay::Picker(PickerKind::Account) => self.run(&value, window, cx),
             Overlay::Picker(kind) => self.picked(kind, value, window, cx),
             _ => {}
         }
@@ -1196,6 +1224,7 @@ impl Workspace {
             sc::COMPOSE_DISCARD => return self.close_compose(false, window, cx),
             sc::COMPOSE_CC | sc::COMPOSE_BCC => {
                 if let Some(c) = &mut self.compose {
+                    c.addresses = true;
                     c.show_cc = true;
                     let f = if id == sc::COMPOSE_CC { c.cc.clone() } else { c.bcc.clone() };
                     window.focus(&f.focus_handle(cx));
@@ -1203,7 +1232,7 @@ impl Workspace {
                 return cx.notify();
             }
             sc::COMPOSE_ATTACH => return self.attach_dialog(window, cx),
-            sc::COMPOSE_EXPAND => return self.expand_compose(window, cx),
+            sc::COMPOSE_EXPAND => return self.toggle_compose_size(window, cx),
             _ => {}
         }
         if self.run_feature_command(id, window, cx) {
@@ -1293,12 +1322,10 @@ impl Workspace {
             Intent::Label(ids) => self.open_palette(Overlay::Picker(PickerKind::Label(ids)), window, cx),
             Intent::Move(ids) => self.open_palette(Overlay::Picker(PickerKind::Move(ids)), window, cx),
             Intent::GoLabel => self.open_palette(Overlay::Picker(PickerKind::GoLabel), window, cx),
-            // On Home, `r` writes in place under the conversation.
-            Intent::Reply { thread_id, all: false } if self.vm.folder == Folder::Home && self.vm.open.is_none() => {
-                self.home_reply(&thread_id, window, cx)
+            Intent::Reply { thread_id, all } => {
+                self.reply(&thread_id, if all { ReplyMode::All } else { ReplyMode::Sender }, window, cx)
             }
-            Intent::Reply { thread_id, all } => self.reply(&thread_id, Some(all), window, cx),
-            Intent::Forward(thread_id) => self.reply(&thread_id, None, window, cx),
+            Intent::Forward(thread_id) => self.reply(&thread_id, ReplyMode::Forward, window, cx),
             Intent::Unsubscribe(thread_id) => {
                 let thread = self.store().thread(&thread_id).ok().flatten();
                 let options = thread.as_ref().and_then(|t| t.list_unsubscribe.clone());
@@ -1454,65 +1481,38 @@ impl Workspace {
         self.open_compose(draft, window, cx);
     }
 
-    fn reply(&mut self, thread_id: &str, all: Option<bool>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let (quoted, when) = self
-            .thread
-            .as_ref()
-            .filter(|t| t.id == thread_id)
-            .and_then(|t| t.messages.last().map(|m| (t.bodies.get(m.id.as_str()), m.date)))
-            .map(|(b, date)| {
-                let text = b
-                    .and_then(|r| r.as_ref().ok())
-                    .and_then(|r| r.text.clone())
-                    .map(|t| akatsuki_ai::transcript::strip_quoted(&t).to_owned());
-                (text, time::full_time(date, &self.tz))
-            })
-            .unwrap_or((None, String::new()));
-        let id = uuid::Uuid::now_v7().to_string();
-        let draft = {
-            let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
-            match all {
-                Some(all) => Draft::reply(
-                    id,
-                    &store,
-                    thread_id,
-                    all,
-                    &self.my_addresses_locked(&store),
-                    quoted.as_deref(),
-                    &when,
-                ),
-                None => Draft::forward(id, &store, thread_id, quoted.as_deref(), &when),
-            }
-        };
-        if let Ok(Some(d)) = draft {
-            let forward = all.is_none();
-            self.open_compose(d, window, cx);
-            if let Some(c) = &self.compose {
-                let target = if forward { c.to.clone() } else { c.body.clone() };
-                target.update(cx, |f, cx| f.caret_to_start(cx));
-                window.focus(&target.focus_handle(cx));
-            }
-        }
-    }
-
-    fn my_addresses_locked(&self, store: &akatsuki_core::store::Store) -> Vec<String> {
-        store.accounts().unwrap_or_default().into_iter().map(|a| a.email).collect()
-    }
-
     pub(crate) fn open_compose(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // One draft at a time: the open one is saved to the provider's Drafts first.
+        self.start_compose(draft, None, window, cx);
+    }
+
+    pub(super) fn start_compose(
+        &mut self,
+        mut draft: Draft,
+        targets: Option<ReplyTargets>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let inline = targets.is_some();
+        // One draft at a time. Keep the previous text if another conversation is opened.
         if let Some(old) = self.compose.take() {
+            self.backend.cancel_dictation();
             let previous = Self::read_draft(&old, cx);
             if previous.client_draft_id != draft.client_draft_id {
-                self.backend.save_local_draft(&previous);
-                self.backend.autosave(previous);
-                self.toast("The previous draft was saved to Drafts.", false, cx);
+                if old.untouched_reply(cx) || previous.is_blank() {
+                    self.backend.discard_draft(&previous);
+                } else {
+                    self.backend.save_local_draft(&previous);
+                    if old.conflict.is_none() {
+                        self.backend.autosave(previous);
+                    }
+                    self.toast("The previous draft was saved to Drafts.", false, cx);
+                }
             }
         }
         let mk = |cx: &mut Context<'_, Self>, placeholder: &str, value: &str, multiline: bool| {
             let f = cx.new(|cx| {
                 let f = TextField::new(placeholder, cx);
-                if multiline { f.multiline(18) } else { f }
+                if multiline { f.multiline(if inline { 6 } else { 18 }) } else { f }
             });
             f.update(cx, |f, cx| f.set_text(value, cx));
             f
@@ -1520,8 +1520,9 @@ impl Workspace {
         let to = mk(cx, "name@example.com", &draft.to, false);
         let cc = mk(cx, "", &draft.cc, false);
         let bcc = mk(cx, "", &draft.bcc, false);
-        let subject = mk(cx, "", &draft.subject, false);
-        let body = mk(cx, "Write your message (Markdown supported)", &draft.body, true);
+        let subject = mk(cx, "Subject", &draft.subject, false);
+        let quote = if inline { std::mem::take(&mut draft.body) } else { String::new() };
+        let body = mk(cx, super::writing::body_hint(&draft.kind), &draft.body, true);
         let mut subs = Vec::new();
         for f in [&to, &cc, &bcc, &subject, &body] {
             subs.push(cx.subscribe_in(f, window, |this, _, e: &FieldEvent, window, cx| match e {
@@ -1529,19 +1530,24 @@ impl Workspace {
                     if let Some(c) = &mut this.compose {
                         c.dirty_at = Some(now_ms());
                         c.error = None;
+                        cx.notify();
                     }
                 }
-                FieldEvent::Cancel => this.run(sc::COMPOSE_CLOSE, window, cx),
+                FieldEvent::Cancel if !this.dismiss_writing_menu(cx) => this.run(sc::COMPOSE_CLOSE, window, cx),
                 _ => {}
             }));
         }
-        let instruction = mk(cx, "Tell AI what to write, then Enter", "", false);
+        let instruction = cx.new(|cx| TextField::new("What should I write?", cx).prompt());
         subs.push(cx.subscribe_in(&instruction, window, |this, _, e: &FieldEvent, window, cx| match e {
             FieldEvent::Submit => this.run_ai_write(window, cx),
             FieldEvent::Cancel => {
+                if !this.dismiss_writing_menu(cx) {
+                    this.close_ai_bar(window, cx);
+                }
+            }
+            FieldEvent::Changed => {
                 if let Some(c) = &mut this.compose {
-                    c.ai_bar = false;
-                    window.focus(&c.body.focus_handle(cx));
+                    c.error = None;
                 }
                 cx.notify();
             }
@@ -1549,7 +1555,9 @@ impl Workspace {
         }));
         let show_cc = !draft.cc.is_empty() || !draft.bcc.is_empty();
         let focus_to = draft.to.is_empty();
-        self.backend.save_local_draft(&draft);
+        if !inline {
+            self.backend.save_local_draft(&draft);
+        }
         self.compose = Some(ComposeState {
             draft,
             to,
@@ -1567,7 +1575,12 @@ impl Workspace {
             ai_undo: None,
             dictation: None,
             conflict: None,
-            inline: false,
+            targets,
+            expanded: false,
+            minimized: false,
+            addresses: focus_to,
+            quote,
+            writing_menu: None,
             _subs: subs,
         });
         if let Some(c) = &self.compose {
@@ -1641,20 +1654,29 @@ impl Workspace {
             cc: c.cc.read(cx).content.clone(),
             bcc: c.bcc.read(cx).content.clone(),
             subject: c.subject.read(cx).content.clone(),
-            body: c.body.read(cx).content.clone(),
+            body: format!("{}{}", c.body.read(cx).content, c.quote),
             ..c.draft.clone()
         }
     }
 
     pub(crate) fn send_compose_at(&mut self, at: Option<i64>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(c) = &self.compose else { return };
+        let Some(c) = self.compose.as_mut().filter(|c| !c.minimized) else { return };
         if c.ai_edit.is_some() {
-            if let Some(c) = &mut self.compose {
-                c.error = Some("Wait for the AI to finish, or press Escape to stop it.".into());
-            }
+            c.error = Some("Wait for the AI to finish, or press Escape to stop it.".into());
             return cx.notify();
         }
-        self.backend.cancel_dictation();
+        if c.dictation.is_some() {
+            c.error = Some("Finish dictating before sending.".into());
+            return cx.notify();
+        }
+        if c.targets.is_some()
+            && matches!(c.draft.kind, ComposeKind::Reply { .. })
+            && c.body.read(cx).content.trim().is_empty()
+            && c.draft.attachments.is_empty()
+        {
+            window.focus(&c.body.focus_handle(cx));
+            return;
+        }
         let draft = Self::read_draft(c, cx);
         self.backend.save_local_draft(&draft);
         match self.backend.send(draft, self.settings.undo_send_seconds, at) {
@@ -1684,15 +1706,13 @@ impl Workspace {
                 return self.stop_ai_edit(window, cx);
             }
             if keep && c.ai_bar {
-                c.ai_bar = false;
-                window.focus(&c.body.focus_handle(cx));
-                return cx.notify();
+                return self.close_ai_bar(window, cx);
             }
         }
         self.backend.cancel_dictation();
         if let Some(c) = self.compose.take() {
             let draft = Self::read_draft(&c, cx);
-            if keep && draft.is_blank() {
+            if keep && (draft.is_blank() || c.untouched_reply(cx)) {
                 // An empty composer leaves nothing behind (D-281).
                 self.backend.discard_draft(&draft);
             } else if keep {
@@ -1738,9 +1758,8 @@ impl Workspace {
         let on_home = self.vm.folder == Folder::Home;
         // Use the whole area for mail until there is something to show beside it.
         let wide = self.three_panes(window);
-        let compose_side = wide && self.compose.is_some() && self.inline_reply_thread().is_none();
         let read_side = wide && !on_home && self.vm.open.is_some();
-        let slot = if compose_side || read_side { (width * 0.38).clamp(420., 720.) } else { 0. };
+        let slot = if read_side { Self::reading_width(width) } else { 0. };
         let main = if on_home && self.vm.open.is_none() {
             self.render_home(window, cx)
         } else if self.vm.open.is_some() && !read_side {
@@ -1748,9 +1767,8 @@ impl Workspace {
         } else {
             self.render_list(width - akatsuki_tokens::layout::SIDEBAR_WIDTH - slot, cx)
         };
-        let content = if compose_side || read_side {
-            let side =
-                if compose_side { self.render_compose_slot(window, cx) } else { self.render_reading(window, cx) };
+        let content = if read_side {
+            let side = self.render_reading(window, cx);
             div()
                 .size_full()
                 .flex()

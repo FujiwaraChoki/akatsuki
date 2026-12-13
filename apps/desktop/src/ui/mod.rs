@@ -14,6 +14,7 @@ pub mod signin;
 pub mod status;
 pub mod widgets;
 pub mod workspace;
+mod writing;
 
 use gpui::{App, Global};
 

@@ -49,6 +49,34 @@ test("compose, send, undo with z: the draft comes back", async ({ page }) => {
   await expect(page.getByText("Draft saved.")).toBeVisible();
 });
 
+test("the floating composer expands and minimizes without losing the draft", async ({ page }) => {
+  await onboard(page);
+  const c = await writeNew(page, "Notes for Thursday");
+  const body = c.getByLabel("Message", { exact: true });
+  const viewport = page.viewportSize()!;
+  const compact = (await c.boundingBox())!;
+  expect(compact.x).toBeGreaterThan(viewport.width / 2);
+  expect(compact.y).toBeGreaterThan(viewport.height / 3);
+  expect(compact.x + compact.width).toBeLessThan(viewport.width);
+  expect(compact.y + compact.height).toBeLessThan(viewport.height);
+
+  await c.getByRole("button", { name: "Expand composer" }).click();
+  await expect.poll(async () => (await c.boundingBox())!.width).toBeGreaterThan(compact.width);
+  await expect(body).toHaveValue(/The notes are attached/);
+  await body.fill("Revised notes attached.");
+  await c.getByRole("button", { name: "Minimize" }).click();
+  await expect(body).toBeHidden();
+  await page.getByRole("button", { name: /Restore/ }).click();
+  await expect(c.getByRole("button", { name: "Collapse composer" })).toBeVisible();
+  await expect(body).toHaveValue("Revised notes attached.");
+  await expect(c.getByLabel("Subject")).toHaveValue("Notes for Thursday");
+  await expect(c.getByRole("button", { name: "Remove Mara Okafor <mara@example.com>" })).toBeVisible();
+  await c.getByRole("button", { name: /^Send later/ }).click();
+  await expect(page.getByRole("dialog", { name: "Send later" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(body).toHaveValue("Revised notes attached.");
+});
+
 test("undo send off: sent mail shows up in Sent", async ({ page }) => {
   await onboard(page);
   await page.keyboard.press("Control+,");
@@ -77,9 +105,13 @@ test("reply with r, then send later and cancel it from the palette", async ({ pa
   await page.keyboard.press("r");
   const c = page.getByRole("dialog", { name: "Reply" });
   await expect(c).toBeVisible();
-  await expect(c.getByLabel("Subject")).toHaveValue(/^Re: /);
+  await expect(c.getByLabel("Subject")).toBeHidden();
   await expect(c.getByLabel("Message")).toBeFocused();
   await page.keyboard.type("Sounds good, thanks.");
+  await page.keyboard.press("Control+Shift+C");
+  await expect(c.getByLabel("Cc", { exact: true })).toBeFocused();
+  await expect(c.getByLabel("Subject")).toHaveValue(/^Re: /);
+  await expect(c.getByLabel("Message")).toHaveValue("Sounds good, thanks.");
   await page.keyboard.press("Control+Shift+L");
   const picker = page.getByRole("dialog", { name: "Send later" });
   await expect(picker).toBeVisible();

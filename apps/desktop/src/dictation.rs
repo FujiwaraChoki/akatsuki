@@ -108,9 +108,22 @@ impl RecorderKind {
     }
 }
 
-/// The first recorder `exists` finds.
-pub fn find_recorder(exists: impl Fn(&str) -> bool) -> Option<RecorderKind> {
-    RecorderKind::candidates().iter().copied().find(|k| exists(k.program()))
+/// Finder does not usually include Homebrew's bin directory in PATH. In that
+/// case launch its ffmpeg by the absolute path we checked, without changing PATH.
+fn find_recorder(exists: impl Fn(&str) -> bool) -> Option<(RecorderKind, &'static str)> {
+    for &kind in RecorderKind::candidates() {
+        if exists(kind.program()) {
+            return Some((kind, kind.program()));
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for ffmpeg in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+            if exists(ffmpeg) {
+                return Some((RecorderKind::Ffmpeg, ffmpeg));
+            }
+        }
+    }
+    None
 }
 
 /// Whether `program` is an executable file on `PATH`.
@@ -185,9 +198,8 @@ pub struct Recording {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
     /// No recorder program.
-    #[error(
-        "Dictation needs a recorder: install PipeWire (pw-record), PulseAudio (parecord), ALSA (arecord) or ffmpeg."
-    )]
+    #[cfg_attr(target_os = "macos", error("Install ffmpeg to use dictation."))]
+    #[cfg_attr(not(target_os = "macos"), error("Install pw-record, parecord, arecord or ffmpeg to use dictation."))]
     NoRecorder,
     /// It failed to start or stop.
     #[error("The microphone could not be recorded.")]
@@ -200,7 +212,7 @@ pub enum CaptureError {
 impl Recording {
     /// Starts recording into `dir` (created 0700; the file is 0600).
     pub fn start(dir: &Path) -> Result<Self, CaptureError> {
-        let kind = find_recorder(on_path).ok_or(CaptureError::NoRecorder)?;
+        let (kind, program) = find_recorder(on_path).ok_or(CaptureError::NoRecorder)?;
         std::fs::create_dir_all(dir).map_err(|_| CaptureError::Failed)?;
         let path = dir.join(format!("dictation-{}.wav", uuid::Uuid::new_v4().simple()));
         // Create the file first so it is private before any audio lands in it.
@@ -214,7 +226,7 @@ impl Recording {
             }
             opts.open(&path).map_err(|_| CaptureError::Failed)?;
         }
-        let child = Command::new(kind.program())
+        let child = Command::new(program)
             .args(kind.args(&path))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -287,8 +299,14 @@ mod tests {
     #[test]
     fn recorders_are_chosen_in_order() {
         if cfg!(target_os = "linux") {
-            assert_eq!(find_recorder(|p| p == "arecord" || p == "ffmpeg"), Some(RecorderKind::Arecord));
-            assert_eq!(find_recorder(|_| true), Some(RecorderKind::PwRecord));
+            assert_eq!(find_recorder(|p| p == "arecord" || p == "ffmpeg"), Some((RecorderKind::Arecord, "arecord")));
+            assert_eq!(find_recorder(|_| true), Some((RecorderKind::PwRecord, "pw-record")));
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                find_recorder(|p| p == "/opt/homebrew/bin/ffmpeg"),
+                Some((RecorderKind::Ffmpeg, "/opt/homebrew/bin/ffmpeg"))
+            );
         }
         assert_eq!(find_recorder(|_| false), None);
         let args = RecorderKind::PwRecord.args(Path::new("/tmp/x.wav"));

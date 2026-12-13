@@ -18,7 +18,16 @@ use akatsuki_core::store::Store;
 use akatsuki_core::wire::aasp::{Done, Usage};
 
 use super::{Backend, Event, Remote};
+use crate::dictation::{CaptureError, Recording};
 use crate::vm::ai::{RewriteStyle, nl_search_vars, triage_items, triage_results, triages_here};
+
+// Keep the microphone and its deadline (then the transcription task) under one
+// lock, so an old timer cannot stop a newer recording.
+pub(super) struct DictationSession {
+    id: u64,
+    recording: Option<Recording>,
+    task: tokio::task::AbortHandle,
+}
 
 /// Where dictation stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,75 +249,92 @@ impl Backend {
 
     /// Whether a recording is running.
     pub fn is_recording(&self) -> bool {
-        self.recording.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| d.recording.is_some())
     }
 
-    /// Starts recording, after checking consent and the route (nothing is recorded otherwise).
-    pub fn start_dictation(self: &Arc<Self>) -> Result<(), String> {
+    /// Returns the id that the receiving field uses to match transcription events.
+    pub fn start_dictation(self: &Arc<Self>) -> Result<u64, String> {
         let egress = self.dictation_ready()?;
-        let mut slot = self.recording.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
-            return Ok(());
+            return Err("Dictation is already in progress.".into());
         }
-        let rec =
-            crate::dictation::Recording::start(&self.paths.data_dir.join("dictation")).map_err(|e| e.to_string())?;
-        *slot = Some(rec);
-        drop(slot);
-        let session = {
-            let mut s = self.dictation_seq.lock().unwrap_or_else(|e| e.into_inner());
-            *s += 1;
-            *s
-        };
-        self.emit(Event::Dictation(DictationState::Recording { started_ms: akatsuki_core::time::now_ms(), egress }));
-        // §8: recordings stop at 10 minutes.
-        let me = self.clone();
-        self.rt.spawn(async move {
+        let recording = Recording::start(&self.paths.data_dir.join("dictation")).map_err(|e| e.to_string())?;
+        let session = self.next_request();
+        let me = Arc::downgrade(self);
+        let timer = self.rt.spawn(async move {
             tokio::time::sleep(crate::dictation::MAX_RECORDING).await;
-            if *me.dictation_seq.lock().unwrap_or_else(|e| e.into_inner()) == session {
-                me.stop_dictation();
+            if let Some(me) = me.upgrade() {
+                me.stop_recording(Some(session));
             }
         });
-        Ok(())
+        *slot = Some(DictationSession { id: session, recording: Some(recording), task: timer.abort_handle() });
+        let state = DictationState::Recording { started_ms: akatsuki_core::time::now_ms(), egress };
+        self.emit(Event::Dictation { session, state });
+        Ok(session)
     }
 
     /// Stops recording and transcribes; the text arrives as [`DictationState::Text`].
     pub fn stop_dictation(self: &Arc<Self>) {
-        let Some(rec) = self.recording.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        *self.dictation_seq.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        let egress = self.dictation_ready().unwrap_or_default();
-        self.emit(Event::Dictation(DictationState::Transcribing { egress }));
+        self.stop_recording(None);
+    }
+
+    fn stop_recording(self: &Arc<Self>, deadline: Option<u64>) {
+        let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(active) = slot.as_mut() else { return };
+        if deadline.is_some_and(|id| id != active.id) {
+            return;
+        }
+        let Some(recording) = active.recording.take() else { return };
+        active.task.abort();
+        *active = self.transcribe_recording(active.id, move || recording.stop());
+    }
+
+    /// Called with the dictation lock held. File finalization can block while the recorder exits.
+    pub(super) fn transcribe_recording(
+        self: &Arc<Self>,
+        session: u64,
+        read: impl FnOnce() -> Result<Vec<u8>, CaptureError> + Send + 'static,
+    ) -> DictationSession {
+        let state = DictationState::Transcribing { egress: self.dictation_ready().unwrap_or_default() };
+        self.emit(Event::Dictation { session, state });
         let me = self.clone();
-        self.rt.spawn(async move {
-            let wav = match tokio::task::spawn_blocking(move || rec.stop()).await {
-                Ok(Ok(w)) => w,
-                Ok(Err(e)) => return me.emit(Event::Dictation(DictationState::Failed(e.to_string()))),
-                Err(_) => return me.emit(Event::Dictation(DictationState::Failed("The recording failed.".into()))),
+        let task = self.rt.spawn(async move {
+            let state = match tokio::task::spawn_blocking(read).await {
+                Ok(Ok(wav)) => me.transcribe_wav(&wav).await,
+                Ok(Err(e)) => DictationState::Failed(e.to_string()),
+                Err(_) => DictationState::Failed("The recording failed.".into()),
             };
-            me.transcribe_wav(wav).await;
+            let mut active = me.dictation.lock().unwrap_or_else(|e| e.into_inner());
+            if active.as_ref().is_some_and(|d| d.id == session) {
+                *active = None;
+                me.emit(Event::Dictation { session, state });
+            }
         });
+        DictationSession { id: session, recording: None, task: task.abort_handle() }
     }
 
     /// Transcribes a WAV recording on the dictation route.
-    pub(crate) async fn transcribe_wav(self: &Arc<Self>, wav: Vec<u8>) {
+    async fn transcribe_wav(&self, wav: &[u8]) -> DictationState {
         let Some(settings) = self.ai_settings() else {
-            return self
-                .emit(Event::Dictation(DictationState::Failed("Set up an AI provider in Settings first.".into())));
+            return DictationState::Failed("Set up an AI provider in Settings first.".into());
         };
         let key = resolve(AiFeature::Dictation, &settings, &ROUTING).ok().and_then(|r| self.key_for(r.profile));
         let opts = akatsuki_ai::TranscribeOptions::default();
-        let state = match akatsuki_ai::dictate(&self.ai, &settings, &wav, "audio/wav", &opts, move |_| key).await {
+        match akatsuki_ai::dictate(&self.ai, &settings, wav, "audio/wav", &opts, move |_| key).await {
             Ok(r) if r.text.trim().is_empty() => DictationState::Failed("No words were heard.".into()),
             Ok(r) => DictationState::Text(r.text.trim().to_owned()),
             Err(e) => DictationState::Failed(e.to_string()),
-        };
-        self.emit(Event::Dictation(state));
+        }
     }
 
-    /// Stops recording and throws the audio away.
+    /// Discard the recording or cancel its pending transcription.
     pub fn cancel_dictation(&self) {
-        if let Some(rec) = self.recording.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            *self.dictation_seq.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-            rec.cancel();
+        if let Some(active) = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            active.task.abort();
+            if let Some(rec) = active.recording {
+                rec.cancel();
+            }
         }
     }
 

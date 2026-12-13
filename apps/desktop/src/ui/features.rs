@@ -12,12 +12,12 @@ use akatsuki_core::convex::{SendKind, SendState};
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, ids as sc};
 
-use super::workspace::{Overlay, PickerItem, PickerKind, SearchState, SettingsTab, Workspace};
+use super::workspace::{ActiveDictation, Overlay, PickerItem, PickerKind, SearchState, SettingsTab, Workspace};
 use crate::backend::{DictationState, Event, SearchSource};
 use crate::commands::ids as cmd;
 use crate::config::LocalSettings;
 use crate::keys::Matcher;
-use crate::vm::ai::{AiEdit, RewriteStyle};
+use crate::vm::ai::{AiEdit, RewriteStyle, dictated_text};
 use crate::vm::compose::{ComposeKind, parse_recipients};
 use crate::vm::prefs::{self, Synced};
 use crate::vm::{snippets, time, when};
@@ -503,7 +503,7 @@ impl Workspace {
                     );
                 }
             }
-            Event::Dictation(state) => self.on_dictation(state, window, cx),
+            Event::Dictation { session, state } => self.on_dictation(session, state, window, cx),
             _ => {}
         }
     }
@@ -635,8 +635,23 @@ impl Workspace {
 
     fn open_ai_bar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &mut self.compose else { return };
+        if c.ai_edit.is_some() || c.dictation.is_some() {
+            return;
+        }
         c.ai_bar = true;
         window.focus(&c.instruction.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Close the prompt without applying it. Late results are ignored even if the user reopens it.
+    pub(crate) fn close_ai_bar(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(c) = &mut self.compose else { return };
+        if c.dictation.take().is_some() {
+            self.backend.cancel_dictation();
+        }
+        c.ai_bar = false;
+        c.error = None;
+        window.focus(&c.body.focus_handle(cx));
         cx.notify();
     }
 
@@ -650,7 +665,13 @@ impl Workspace {
     /// Write with AI: the instruction row's text runs `compose` over the editable part of the body.
     pub(crate) fn run_ai_write(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &self.compose else { return };
+        if !c.ai_bar || c.dictation.is_some() || c.ai_edit.is_some() {
+            return;
+        }
         let instruction = c.instruction.read(cx).content.clone();
+        if instruction.trim().is_empty() {
+            return;
+        }
         let body = c.body.read(cx).content.clone();
         let Some(edit) = AiEdit::new(0, AiFeature::Compose, &body, 0..0) else { return };
         let thread = match &c.draft.kind {
@@ -666,6 +687,9 @@ impl Workspace {
 
     fn run_rewrite(&mut self, style: RewriteStyle, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &self.compose else { return };
+        if c.dictation.is_some() || c.ai_edit.is_some() {
+            return;
+        }
         let (body, sel) = {
             let f = c.body.read(cx);
             (f.content.clone(), f.selection())
@@ -722,29 +746,44 @@ impl Workspace {
     // ───────────── composer: dictation ─────────────
 
     fn toggle_dictation(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.backend.is_recording() {
+        let Some(c) = &mut self.compose else { return };
+        if c.ai_edit.is_some() {
+            return;
+        }
+        if c.dictation.is_some() {
             self.backend.stop_dictation();
-        } else if let Err(e) = self.backend.start_dictation() {
-            self.compose_error(e, cx);
+        } else {
+            match self.backend.start_dictation() {
+                Ok(session) => {
+                    let field = if c.ai_bar { c.instruction.clone() } else { c.body.clone() };
+                    c.dictation = Some(ActiveDictation { session, field, state: None });
+                    c.error = None;
+                }
+                Err(e) => c.error = Some(e),
+            }
         }
         cx.notify();
     }
 
-    fn on_dictation(&mut self, state: DictationState, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn on_dictation(&mut self, session: u64, state: DictationState, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &mut self.compose else { return };
+        let Some(active) = c.dictation.as_mut().filter(|d| d.session == session) else { return };
         match state {
-            DictationState::Text(t) => {
+            DictationState::Text(text) => {
+                // Only body fields report draft edits. A dictated instruction is just
+                // editable prompt text until the user presses Write or Enter.
+                active.field.update(cx, |f, cx| {
+                    let words = dictated_text(&f.content, f.selection(), &text);
+                    f.insert(&words, cx);
+                });
+                window.focus(&active.field.focus_handle(cx));
                 c.dictation = None;
-                let text = if t.ends_with(' ') { t } else { format!("{t} ") };
-                c.body.update(cx, |f, cx| f.insert(&text, cx));
-                c.dirty_at = Some(now_ms());
-                window.focus(&c.body.focus_handle(cx));
             }
             DictationState::Failed(e) => {
                 c.dictation = None;
                 c.error = Some(e);
             }
-            s => c.dictation = Some(s),
+            s => active.state = Some(s),
         }
         cx.notify();
     }

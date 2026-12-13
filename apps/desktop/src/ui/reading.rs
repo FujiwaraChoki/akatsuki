@@ -126,7 +126,8 @@ impl Workspace {
                             .font_weight(FontWeight::NORMAL)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run(sc::THREAD_REPLY, window, cx);
-                                if let Some(c) = &this.compose {
+                                if let Some(c) = &mut this.compose {
+                                    c.dirty_at = Some(akatsuki_core::time::now_ms());
                                     let b = body_text.clone();
                                     c.body.update(cx, |f, cx| {
                                         let rest = f.content.clone();
@@ -499,20 +500,25 @@ impl Workspace {
             }
         }
         let ai = self.render_ai_panel(cx);
-        let mut reply_box = div().flex().flex_wrap().items_center().gap(px(4.)).child(
-            pill(&t, "reply", "Reply", Kind::Secondary)
-                .h(px(30.))
-                .on_click(cx.listener(|this, _, window, cx| this.run(sc::THREAD_REPLY, window, cx))),
-        );
-        for (id, text) in
-            [(sc::THREAD_REPLY_ALL, "Reply all"), (sc::THREAD_FORWARD, "Forward"), (sc::AI_INSTANT_REPLY, "AI replies")]
-        {
-            reply_box = reply_box
-                .child(action(&t, id, text).on_click(cx.listener(move |this, _, window, cx| this.run(id, window, cx))));
-        }
-        div()
+        let width = f32::from(window.viewport_size().width);
+        let reader_width = if !narrow && self.vm.folder != Folder::Home {
+            Self::reading_width(width)
+        } else {
+            width - akatsuki_tokens::layout::SIDEBAR_WIDTH
+        };
+        let bar_width = reader_width.min(akatsuki_tokens::layout::CONTENT_MAX_WIDTH) - 36.;
+        let mine = accounts.into_iter().map(|a| a.email).collect::<Vec<_>>();
+        let target = self
+            .thread
+            .as_ref()
+            .and_then(|thread| crate::vm::compose::reply_target(&thread.messages, &mine))
+            .map(|(_, to)| super::writing::recipient_label(to, 0))
+            .unwrap_or_else(|| "Reply".into());
+        let reader = div()
             .id("reading")
-            .size_full()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
             .bg(t.bg)
             .overflow_y_scroll()
             .track_scroll(&self.reading_scroll)
@@ -570,9 +576,26 @@ impl Workspace {
                             .children(chips.iter().map(|c| chip(&t, c))),
                     )
                     .children(ai.map(|a| div().pt(px(8.)).child(a)))
-                    .child(messages)
-                    .child(div().pt(px(8.)).child(reply_box)),
-            )
+                    .child(messages),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(reader)
+            .when(!self.floating_composer(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .max_w(px(akatsuki_tokens::layout::CONTENT_MAX_WIDTH))
+                        .mx_auto()
+                        .flex_none()
+                        .px(px(18.))
+                        .pt(px(10.))
+                        .pb(px(if self.compose.as_ref().is_some_and(|c| c.minimized) { 76. } else { 20. }))
+                        .child(self.render_quick_bar(bar_width, &target, window, cx)),
+                )
+            })
             .into_any_element()
     }
 }

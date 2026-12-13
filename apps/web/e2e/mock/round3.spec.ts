@@ -111,9 +111,7 @@ test("create a label from the picker, then rename and delete it in Settings", as
   await expect(page.getByRole("button", { name: /Rename Projects/ })).toHaveCount(0);
 });
 
-test("phones: toasts dock at the bottom, clear of the search field and a thread's toolbar", async ({
-  page,
-}) => {
+test("phones: toasts clear the search field, thread toolbar and quick bar", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await onboard(page);
   const clear = async (toastText: string | RegExp, other: ReturnType<Page["locator"]>) => {
@@ -131,11 +129,12 @@ test("phones: toasts dock at the bottom, clear of the search field and a thread'
   await inbox(page).focus();
   await page.keyboard.press("e");
   await clear("Archived.", page.getByRole("combobox", { name: "Search mail" }));
-  // In a thread: the toolbar stays reachable.
+  // In a thread: both the toolbar and the quick bar stay reachable.
   await inbox(page).focus();
   await page.keyboard.press("Enter");
   const toolbar = page.locator(".ak-thread__toolbar");
   await expect(toolbar).toBeVisible();
   await page.keyboard.press("s");
   await clear(/Starred|Unstarred/, toolbar);
+  await clear(/Starred|Unstarred/, page.locator(".ak-replybox"));
 });

@@ -115,6 +115,9 @@ describe("compose", () => {
     await screen.findByRole("article");
     key("r");
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
+    expect(within(dialog).queryByRole("textbox", { name: "Subject" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: /^Reply options/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Edit recipients" }));
     expect((within(dialog).getByLabelText("Subject") as HTMLInputElement).value).toMatch(/^Re: /);
     expect(within(dialog).getAllByRole("button", { name: /^Remove / }).length).toBeGreaterThan(0);
     await within(dialog).findByRole("button", { name: "Show quoted text" });
@@ -126,6 +129,50 @@ describe("compose", () => {
       expect(body.value).toMatch(/^Thanks \w+, I will review this and get back to you by \w+day\.$/),
     );
     expect(backend.store.extras.snippets.find((s) => s.shortcut === "thx")?.useCount).toBe(4);
+  });
+
+  it("changes reply mode in place, keeping the text and updating the recipients and quoted message", async () => {
+    const { user, backend } = setup();
+    const thread = [...backend.store.threads.values()].find((t) => t.failsOnArchive)!;
+    const last = thread.messages.at(-1)!;
+    const cc = { email: "bea@example.com" };
+    last.cc = [cc];
+    await user.click(await screen.findByRole("option", { name: /Shared folder moved/ }));
+    const respond = await screen.findByRole("group", { name: "Respond" });
+    await user.click(within(respond).getByRole("button", { name: "Write a reply" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reply" });
+    const body = within(dialog).getByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    await user.keyboard("Here is the update.");
+    const id = composer.get().draft?.clientDraftId;
+    expect(composer.get().draft?.cc).toEqual([]);
+
+    await user.click(within(dialog).getByRole("button", { name: /^Reply options/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Reply all/ }));
+    await screen.findByRole("dialog", { name: "Reply all" });
+    expect(composer.get().draft).toMatchObject({
+      clientDraftId: id,
+      body: "Here is the update.",
+      cc: [cc],
+      inReplyToMessageId: last._id,
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: /^Reply options/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Forward/ }));
+    const forward = await screen.findByRole("dialog", { name: "Forward" });
+    expect(within(forward).getByLabelText<HTMLTextAreaElement>("Message").value).toBe("Here is the update.");
+    await waitFor(() =>
+      expect(composer.get().draft).toMatchObject({
+        clientDraftId: id,
+        to: [],
+        cc: [],
+        subject: expect.stringMatching(/^Fwd: /),
+        forwardOfMessageId: last._id,
+        quoted: expect.stringContaining("Forwarded message"),
+      }),
+    );
+    expect(composer.get().draft?.inReplyToMessageId).toBeUndefined();
+    expect(backend.store.extras.sends).toHaveLength(0);
   });
 
   it("autosaves to the provider draft after 2 s", async () => {
@@ -159,16 +206,20 @@ describe("compose with AI", () => {
       });
     });
 
-  it("Ctrl+J writes the body from an instruction, with its egress label and an undo", async () => {
+  it("Ctrl+J opens a single instruction field, with undo after writing", async () => {
     const { user, backend } = setup();
     withAi(backend);
     await screen.findByRole("listbox", { name: /Inbox conversations/ });
     key("c");
     const dialog = await screen.findByRole("dialog", { name: "New message" });
     keyIn(within(dialog).getByRole("combobox", { name: "To" }), "j", { ctrlKey: true });
-    const instruction = await within(dialog).findByLabelText("Write with AI");
-    await within(dialog).findByText("Sent to Akatsuki for processing, not stored");
-    await user.type(instruction, "say yes{Enter}");
+    const instruction = await within(dialog).findByRole("textbox", { name: "Write with AI" });
+    expect(within(dialog).queryByText(/not stored/i)).toBeNull();
+    const write = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Write" });
+    expect(write.disabled).toBe(true);
+    await user.type(instruction, "say yes");
+    await waitFor(() => expect(write.disabled).toBe(false));
+    await user.keyboard("{Enter}");
     const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
     await waitFor(() =>
       expect(body.value).toBe(
@@ -220,8 +271,8 @@ describe("compose with AI", () => {
     const dialog = await screen.findByRole("dialog", { name: "New message" });
     const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
     await user.type(body, "First sentence here. Second one is long.");
-    // First Light (D-487): the rewrite options live in the Write-with-AI popover, not a strip.
-    await user.click(within(dialog).getByRole("button", { name: /^Rewrite/ }));
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Rewrite/ }));
     await user.click(within(dialog).getByRole("button", { name: "Shorter" }));
     await waitFor(() => expect(body.value).toBe("First sentence here."));
   });

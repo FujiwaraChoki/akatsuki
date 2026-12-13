@@ -145,7 +145,7 @@ def macos_archive(binary, stage, stem):
         "CFBundleVersion": VERSION,
         "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,
-        "NSMicrophoneUsageDescription": "Akatsuki uses the microphone when you dictate a message.",
+        "NSMicrophoneUsageDescription": "Dictate a message or an instruction for Write with AI.",
     }))
     subprocess.run(["plutil", "-lint", plist], check=True)
     archive = stage / f"{stem}-unsigned.zip"

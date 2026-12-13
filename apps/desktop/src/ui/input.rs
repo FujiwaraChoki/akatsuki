@@ -67,11 +67,13 @@ pub struct TextField {
     reversed: bool,
     marked: Option<Range<usize>>,
     multiline: bool,
+    submit_on_enter: bool,
     max_lines: usize,
     masked: bool,
     layout: Option<FieldLayout>,
     last_bounds: Option<Bounds<Pixels>>,
-    scroll_row: usize,
+    scroll_y: Pixels,
+    manual_scroll: bool,
     goal_x: Option<Pixels>,
     selecting: bool,
 }
@@ -151,6 +153,18 @@ impl FieldLayout {
             .unwrap_or(self.rows.len().saturating_sub(1))
     }
 
+    fn scroll_offset(&self, offset: Pixels, height: Pixels, caret: Option<usize>) -> Pixels {
+        let height = height.max(self.line_height);
+        let limit = (self.line_height * self.rows.len() as f32 - height).max(px(0.));
+        let offset = offset.clamp(px(0.), limit);
+        if let Some(caret) = caret {
+            let top = self.line_height * self.row_for(caret) as f32;
+            offset.clamp(top + self.line_height - height, top)
+        } else {
+            offset
+        }
+    }
+
     fn position(&self, offset: usize) -> Point<Pixels> {
         let r = self.row_for(offset);
         let Some(row) = self.rows.get(r) else { return point(px(0.), px(0.)) };
@@ -189,11 +203,13 @@ impl TextField {
             reversed: false,
             marked: None,
             multiline: false,
+            submit_on_enter: true,
             max_lines: 1,
             masked: false,
             layout: None,
             last_bounds: None,
-            scroll_row: 0,
+            scroll_y: px(0.),
+            manual_scroll: false,
             goal_x: None,
             selecting: false,
         }
@@ -202,8 +218,34 @@ impl TextField {
     /// A wrapping field that grows to `max_lines` rows before scrolling.
     pub fn multiline(mut self, max_lines: usize) -> Self {
         self.multiline = true;
+        self.submit_on_enter = false;
         self.max_lines = max_lines.max(1);
         self
+    }
+
+    /// Adjust the viewport when a draft moves between inline and floating compose.
+    pub fn set_max_lines(&mut self, max_lines: usize, cx: &mut Context<'_, Self>) {
+        let max_lines = max_lines.max(1);
+        if self.max_lines != max_lines {
+            self.max_lines = max_lines;
+            cx.notify();
+        }
+    }
+
+    /// Measure a compose field before choosing its layout, using the workspace font.
+    pub fn visible_rows(&self, width: Pixels, font_size: Pixels, window: &Window) -> usize {
+        if !self.multiline || self.content.is_empty() {
+            return 1;
+        }
+        let mut run = window.text_style().to_run(self.content.len());
+        run.font.family = crate::theme::fonts::SANS.into();
+        let text = SharedString::from(self.content.clone());
+        measured_rows(&text, &run, font_size, Some(width), self.max_lines, window)
+    }
+
+    /// Wrap long instructions and keep Enter for Write and Shift+Enter for a new line.
+    pub fn prompt(self) -> Self {
+        Self { submit_on_enter: true, ..self.multiline(4) }
     }
 
     /// Dots instead of characters; the text cannot be copied out.
@@ -220,13 +262,9 @@ impl TextField {
         self.reversed = false;
         self.marked = None;
         self.goal_x = None;
-        self.scroll_row = 0;
+        self.scroll_y = px(0.);
+        self.manual_scroll = false;
         cx.notify();
-    }
-
-    /// Moves the caret to the start (replies start above the quote).
-    pub fn caret_to_start(&mut self, cx: &mut Context<'_, Self>) {
-        self.move_to(0, cx);
     }
 
     /// Changes the placeholder (the palette's field serves every picker).
@@ -260,6 +298,7 @@ impl TextField {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<'_, Self>) {
+        self.manual_scroll = false;
         self.selected = offset..offset;
         self.reversed = false;
         self.goal_x = None;
@@ -267,6 +306,7 @@ impl TextField {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<'_, Self>) {
+        self.manual_scroll = false;
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -349,6 +389,7 @@ impl TextField {
         let range = self.clamp(range.start)..self.clamp(range.end);
         let range = range.start.min(range.end)..range.end;
         self.content.replace_range(range.clone(), &text);
+        self.manual_scroll = false;
         let caret = range.start + text.len();
         self.selected = caret..caret;
         self.reversed = false;
@@ -368,7 +409,7 @@ impl TextField {
     fn index_for(&self, position: Point<Pixels>) -> usize {
         let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.layout.as_ref()) else { return 0 };
         let local = position - bounds.origin;
-        let row = ((local.y / layout.line_height).floor().max(0.) as usize + self.scroll_row)
+        let row = (((local.y + self.scroll_y) / layout.line_height).floor().max(0.) as usize)
             .min(layout.rows.len().saturating_sub(1));
         layout.index_in_row(row, local.x)
     }
@@ -455,10 +496,9 @@ impl EntityInputHandler for TextField {
         _: &mut Context<'_, Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        let scroll = layout.line_height * self.scroll_row as f32;
         let start = layout.position(self.utf16_to_utf8(range.start));
         let end = layout.position(self.utf16_to_utf8(range.end));
-        let top = bounds.top() + start.y - scroll;
+        let top = bounds.top() + start.y - self.scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + start.x, top),
             point(bounds.left() + end.x.max(start.x), top + layout.line_height),
@@ -534,6 +574,21 @@ fn shape(
         .collect()
 }
 
+fn measured_rows(
+    text: &SharedString,
+    run: &TextRun,
+    font_size: Pixels,
+    width: Option<Pixels>,
+    max_lines: usize,
+    window: &Window,
+) -> usize {
+    shape(text, run, font_size, width, window)
+        .iter()
+        .map(|(_, line)| line.wrap_boundaries.len() + 1)
+        .sum::<usize>()
+        .clamp(1, max_lines)
+}
+
 impl Element for FieldElement {
     type RequestLayoutState = ();
     type PrepaintState = FieldPrepaint;
@@ -557,7 +612,7 @@ impl Element for FieldElement {
         let line_height = window.line_height();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        if !field.multiline {
+        if !field.multiline || field.content.is_empty() {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
@@ -571,9 +626,8 @@ impl Element for FieldElement {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let rows: usize =
-                    shape(&text, &run, font_size, width, window).iter().map(|(_, l)| l.wrap_boundaries.len() + 1).sum();
-                size(width.unwrap_or_default(), line_height * rows.clamp(1, max_lines) as f32)
+                let rows = measured_rows(&text, &run, font_size, width, max_lines, window);
+                size(width.unwrap_or_default(), line_height * rows as f32)
             },
         );
         (id, ())
@@ -593,23 +647,19 @@ impl Element for FieldElement {
         let (text, run) = display_text(field, window, cx);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
-        let width = field.multiline.then_some(bounds.size.width);
+        let width = (field.multiline && !field.content.is_empty()).then_some(bounds.size.width);
         let mut layout = FieldLayout::new(shape(&text, &run, font_size, width, window), line_height);
         if field.masked && !field.content.is_empty() {
             layout = layout.masking(&field.content);
         }
         if field.content.is_empty() {
             layout.rows.truncate(1);
+            if let Some(row) = layout.rows.first_mut() {
+                row.range = 0..0;
+            }
         }
-        let visible = ((bounds.size.height / line_height).round() as usize).max(1);
-        let caret_row = if field.content.is_empty() { 0 } else { layout.row_for(field.cursor()) };
-        let mut scroll = field.scroll_row.min(layout.rows.len().saturating_sub(visible));
-        if caret_row < scroll {
-            scroll = caret_row;
-        } else if caret_row >= scroll + visible {
-            scroll = caret_row + 1 - visible;
-        }
-        let shift = line_height * scroll as f32;
+        let caret = (!field.manual_scroll).then(|| field.cursor());
+        let shift = layout.scroll_offset(field.scroll_y, bounds.size.height, caret);
         let (selection, cursor) = if field.content.is_empty() || field.selected.is_empty() {
             let at = if field.content.is_empty() { point(px(0.), px(0.)) } else { layout.position(field.cursor()) };
             let quad = fill(
@@ -644,7 +694,7 @@ impl Element for FieldElement {
                 .collect();
             (quads, None)
         };
-        self.field.update(cx, |f, _| f.scroll_row = scroll);
+        self.field.update(cx, |f, _| f.scroll_y = shift);
         FieldPrepaint { layout, cursor, selection }
     }
 
@@ -660,7 +710,7 @@ impl Element for FieldElement {
     ) {
         let (focus, scroll) = {
             let field = self.field.read(cx);
-            (field.focus_handle.clone(), field.scroll_row)
+            (field.focus_handle.clone(), field.scroll_y)
         };
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
         let layout = &prepaint.layout;
@@ -671,7 +721,7 @@ impl Element for FieldElement {
             }
             let mut row = 0;
             for (_, line) in &layout.lines {
-                let y = line_height * (row as f32 - scroll as f32);
+                let y = line_height * row as f32 - scroll;
                 line.paint(point(bounds.left(), bounds.top() + y), line_height, TextAlign::Left, None, window, cx).ok();
                 row += line.wrap_boundaries.len() + 1;
             }
@@ -769,6 +819,7 @@ impl Render for TextField {
                 f.select_to(to, cx);
             }))
             .on_action(cx.listener(|f, _: &SelectAll, _, cx| {
+                f.manual_scroll = false;
                 f.selected = 0..f.content.len();
                 cx.notify();
             }))
@@ -798,10 +849,10 @@ impl Render for TextField {
                 }
             }))
             .on_action(cx.listener(|f, _: &Submit, _, cx| {
-                if f.multiline {
-                    f.replace(f.selected.clone(), "\n", cx);
-                } else {
+                if f.submit_on_enter {
                     cx.emit(FieldEvent::Submit);
+                } else {
+                    f.replace(f.selected.clone(), "\n", cx);
                 }
             }))
             .on_action(cx.listener(|_, _: &SubmitBack, _, cx| cx.emit(FieldEvent::SubmitBack)))
@@ -822,15 +873,15 @@ impl Render for TextField {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|f, _: &MouseUpEvent, _, _| f.selecting = false))
-            .on_scroll_wheel(cx.listener(|f, e: &ScrollWheelEvent, window, cx| {
-                let Some(layout) = f.layout.as_ref() else { return };
-                let rows = layout.rows.len();
-                if rows <= f.max_lines {
+            .on_scroll_wheel(cx.listener(|f, e: &ScrollWheelEvent, _, cx| {
+                let (Some(layout), Some(bounds)) = (&f.layout, &f.last_bounds) else { return };
+                let dy = e.delta.pixel_delta(layout.line_height).y;
+                let offset = layout.scroll_offset(f.scroll_y - dy, bounds.size.height, None);
+                if offset == f.scroll_y {
                     return;
                 }
-                let dy = e.delta.pixel_delta(window.line_height()).y;
-                let step = (-dy / layout.line_height).round() as isize;
-                f.scroll_row = (f.scroll_row as isize + step).clamp(0, (rows - f.max_lines) as isize) as usize;
+                f.scroll_y = offset;
+                f.manual_scroll = true;
                 cx.notify();
                 cx.stop_propagation();
             }))
@@ -886,6 +937,19 @@ pub fn bind_keys(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_reply_scrolls_freely_until_the_caret_moves() {
+        let mut layout = FieldLayout::new(Vec::new(), px(20.));
+        layout.rows =
+            (0..10).map(|i| Row { range: i * 2..i * 2 + 1, line: i, x_offset: px(0.), last_in_line: true }).collect();
+        let height = px(120.);
+        assert_eq!(layout.scroll_offset(px(0.), height, Some(19)), px(80.));
+        assert_eq!(layout.scroll_offset(px(38.5), height, None), px(38.5));
+        assert_eq!(layout.scroll_offset(px(38.5), height, Some(0)), px(0.));
+        assert_eq!(layout.scroll_offset(px(38.5), height, Some(19)), px(80.));
+        assert_eq!(layout.scroll_offset(px(80.), px(200.), None), px(0.));
+    }
 
     #[test]
     fn masked_offsets_map_to_dots() {

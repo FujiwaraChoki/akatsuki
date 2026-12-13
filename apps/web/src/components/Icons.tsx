@@ -136,6 +136,17 @@ export const IconPaperclip = (p: P) => (
     <path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7" />
   </Svg>
 );
+export const IconMic = (p: P) => (
+  <Svg {...p}>
+    <rect x="8.5" y="2" width="7" height="13" rx="3.5" />
+    <path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6" />
+  </Svg>
+);
+export const IconStop = (p: P) => (
+  <Svg {...p}>
+    <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" />
+  </Svg>
+);
 export const IconImage = (p: P) => (
   <Svg {...p}>
     <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -223,5 +234,27 @@ export const IconSettings = (p: P) => (
 export const IconBack = (p: P) => (
   <Svg {...p}>
     <path d="m15 6-6 6 6 6" />
+  </Svg>
+);
+
+export const IconSparkles = (p: P) => (
+  <Svg {...p}>
+    <path d="M10 2c.8 5.4 2.6 7.2 8 8-5.4.8-7.2 2.6-8 8-.8-5.4-2.6-7.2-8-8 5.4-.8 7.2-2.6 8-8Z" />
+    <path d="M19 15c.3 2.7 1.3 3.7 4 4-2.7.3-3.7 1.3-4 4-.3-2.7-1.3-3.7-4-4 2.7-.3 3.7-1.3 4-4Z" />
+  </Svg>
+);
+export const IconMinimize = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 12h16" />
+  </Svg>
+);
+export const IconExpand = (p: P) => (
+  <Svg {...p}>
+    <path d="M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5" />
+  </Svg>
+);
+export const IconCollapse = (p: P) => (
+  <Svg {...p}>
+    <path d="M14 4v6h6M14 10l6-6M4 14h6v6M10 14l-6 6" />
   </Svg>
 );

@@ -2,6 +2,7 @@
 // reply and "Open in composer", markdown in the HTML part).
 import type { SendOutcome } from "@akatsuki/mail-model";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../src/app/App.tsx";
 import { createMockBackend } from "../src/backend/mock/index.tsx";
@@ -122,6 +123,12 @@ async function replyInline() {
   return dialog;
 }
 
+async function chooseReplyAction(dialog: HTMLElement, name: RegExp) {
+  const user = userEvent.setup();
+  await user.click(within(dialog).getByRole("button", { name: "More" }));
+  await user.click(await screen.findByRole("menuitem", { name }));
+}
+
 beforeEach(() => {
   composer.reset();
   resetSendFlow();
@@ -163,7 +170,7 @@ describe("home view", () => {
     const { backend } = setup();
     const dialog = await replyInline();
     const before = homeItems().length;
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Send later/ }));
+    await chooseReplyAction(dialog, /^Send later/);
     const picker = await screen.findByRole("dialog", { name: "Send later" });
     fireEvent.keyDown(within(picker).getByRole("textbox"), { key: "1" });
     await waitFor(() =>
@@ -235,7 +242,7 @@ describe("home view", () => {
     const body = within(dialog).getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(document.activeElement).toBe(body));
     fireEvent.change(body, { target: { value: "Thanks **Mia**" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: /Open in composer/ }));
+    await chooseReplyAction(dialog, /^Open in composer/);
     await waitFor(() => expect(dialog.getAttribute("data-docked")).not.toBe("inline"));
     expect(dialog.closest(".ak-home__item")).toBeNull();
     // Same editor, same text: nothing was remounted.

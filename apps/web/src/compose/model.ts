@@ -44,6 +44,8 @@ export interface LocalDraft {
   to: Addr[];
   cc: Addr[];
   bcc: Addr[];
+  /** Only these Ccs were inserted by Reply all. Keep manually entered Ccs when switching back. */
+  replyAllAddedCc?: string[];
   showCc: boolean;
   showBcc: boolean;
   subject: string;
@@ -177,6 +179,27 @@ export interface BuildContext {
   now?: number;
 }
 
+/** Fields controlled by the selected action, shared by new and already-open drafts. */
+function replyFields(
+  m: MessageMeta,
+  threadSubject: string,
+  mode: Exclude<ComposeMode, "new">,
+  myEmails: ReadonlySet<string>,
+) {
+  const subject = m.subject || threadSubject;
+  const { to, cc } = mode === "forward" ? { to: [], cc: [] } : replyRecipients(m, mode, myEmails);
+  return {
+    mode,
+    to,
+    cc,
+    replyAllAddedCc: mode === "reply_all" ? cc.map((a) => a.email) : undefined,
+    showCc: cc.length > 0,
+    subject: mode === "forward" ? forwardSubject(subject) : replySubject(subject),
+    inReplyToMessageId: mode === "forward" ? undefined : m._id,
+    forwardOfMessageId: mode === "forward" ? m._id : undefined,
+  };
+}
+
 /** A reply, reply-all or forward of `detail`. `quoted` stays null until the quoted body is on the device. */
 export function draftFor(
   detail: ThreadDetail,
@@ -187,26 +210,57 @@ export function draftFor(
   const account = ctx.accounts.find((a) => a._id === detail.account._id);
   const base = emptyDraft({ mode, accountId: detail.account._id, threadId: detail.thread._id }, ctx.now);
   if (!m) return { ...base, subject: replySubject(detail.thread.subject) };
-  const identityEmail = pickIdentity(account ?? detail.account, ctx.identities, [...m.to, ...m.cc]);
-  if (mode === "forward")
-    return {
-      ...base,
-      identityEmail,
-      subject: forwardSubject(m.subject || detail.thread.subject),
-      forwardOfMessageId: m._id,
-      quoteOf: m._id,
-    };
-  const { to, cc } = replyRecipients(m, mode, ctx.myEmails);
   return {
     ...base,
-    identityEmail,
-    to,
-    cc,
-    showCc: cc.length > 0,
-    subject: replySubject(m.subject || detail.thread.subject),
-    inReplyToMessageId: m._id,
+    ...replyFields(m, detail.thread.subject, mode, ctx.myEmails),
+    identityEmail: pickIdentity(account ?? detail.account, ctx.identities, [...m.to, ...m.cc]),
     quoteOf: m._id,
   };
+}
+
+/** Change the action in place. A newly arrived message must never retarget a draft in progress. */
+export function switchReplyMode(
+  d: LocalDraft,
+  mode: Exclude<ComposeMode, "new">,
+  detail: ThreadDetail,
+  ctx: BuildContext,
+): LocalDraft {
+  if (
+    d.mode === "new" ||
+    d.mode === mode ||
+    d.threadId !== detail.thread._id ||
+    d.accountId !== detail.account._id
+  )
+    return d;
+  const target = d.mode === "forward" ? d.forwardOfMessageId : d.inReplyToMessageId;
+  const m = detail.messages.find((message) => message._id === target && !message.isDraft);
+  if (!m || (d.quoteOf && d.quoteOf !== m._id)) return d;
+
+  const previous = replyFields(m, detail.thread.subject, d.mode, ctx.myEmails);
+  const next = replyFields(m, detail.thread.subject, mode, ctx.myEmails);
+  const subject = d.subject === previous.subject ? next.subject : d.subject;
+  if (d.mode === "forward" || mode === "forward") {
+    // The audience and quote format change together. Keep uploads, but drop the forwarded parts.
+    // Keep quoteOf as-is: adopted drafts already have their full text in body and no quoteOf.
+    return {
+      ...d,
+      ...next,
+      subject,
+      bcc: [],
+      showBcc: false,
+      quoted: null,
+      attachments: d.attachments.filter((part) => part.fromMessageId !== m._id),
+    };
+  }
+
+  // Reply all adds only the missing participants. Never promote a private address to Cc.
+  const oldCc = new Set(d.replyAllAddedCc ?? previous.replyAllAddedCc);
+  const cc = d.cc.filter((a) => !oldCc.has(a.email.toLowerCase()));
+  const addressed = new Set([...d.to, ...cc, ...d.bcc].map((a) => a.email.toLowerCase()));
+  const added = dedupe(next.cc, addressed);
+  cc.push(...added);
+  if (mode === "reply_all") next.replyAllAddedCc = added.map((a) => a.email);
+  return { ...d, ...next, subject, to: d.to, cc, showCc: cc.length > 0 };
 }
 
 export function hasContent(d: LocalDraft): boolean {

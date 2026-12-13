@@ -34,11 +34,29 @@ export interface ComposerState {
   inline: ThreadId | null;
   /** Where Home wants the inline composer (the selected item's slot). */
   slot: HTMLElement | null;
+  /** Only the thread a draft belongs to may host its quick bar. */
+  replySlot: { threadId: ThreadId; element: HTMLElement } | null;
+  expanded: boolean;
+  minimized: boolean;
   /** A new message waiting for the accounts to load (deep link, `c` on a cold start). */
   pendingNew: { to?: string; subject?: string; body?: string } | null;
   sends: PendingSend[];
   /** One-shot requests to the open composer (insert text from an AI reply, open the snippet picker). */
-  request: { kind: "snippet" | "ai_write" | "send_later" | "insert"; text?: string; seq: number } | null;
+  request: {
+    kind:
+      | "snippet"
+      | "ai_write"
+      | "send_later"
+      | "insert"
+      | "recipients"
+      | "more"
+      | "attach"
+      | "reply"
+      | "reply_all"
+      | "forward";
+    text?: string;
+    seq: number;
+  } | null;
 }
 
 let state: ComposerState = {
@@ -51,6 +69,9 @@ let state: ComposerState = {
   request: null,
   inline: null,
   slot: null,
+  replySlot: null,
+  expanded: false,
+  minimized: false,
 };
 const listeners = new Set<() => void>();
 type SendListener = (send: PendingSend, state: "sent" | "scheduled") => void;
@@ -74,14 +95,23 @@ export const composer = {
   },
   open(draft: LocalDraft) {
     const inline = state.pending?.inline && draft.threadId ? (draft.threadId as ThreadId) : null;
-    set({ draft, session: state.session + 1, pending: null, pendingNew: null, request: null, inline });
+    set({
+      draft,
+      expanded: false,
+      minimized: false,
+      session: state.session + 1,
+      pending: null,
+      pendingNew: null,
+      request: null,
+      inline,
+    });
   },
   /** Keeps the open draft object in sync with the editor (no remount). */
   update(draft: LocalDraft) {
     if (state.draft?.clientDraftId === draft.clientDraftId) state = { ...state, draft };
   },
   close() {
-    set({ draft: null, focused: false, request: null, inline: null });
+    set({ draft: null, expanded: false, minimized: false, focused: false, request: null, inline: null });
   },
   requestReply(
     threadId: ThreadId,
@@ -89,13 +119,26 @@ export const composer = {
     body?: string,
     opts: { inline?: boolean } = {},
   ) {
+    if (body === undefined && state.draft?.threadId === threadId && state.draft.mode !== "new") {
+      composer.ask(mode);
+      return;
+    }
     set({
       pending: { threadId, mode, ...(body !== undefined && { body }), ...(opts.inline && { inline: true }) },
     });
   },
   /** Moves an inline draft into the regular composer (the editor is not remounted). */
   expand() {
-    if (state.inline) set({ inline: null });
+    set({ inline: null, expanded: !state.expanded, minimized: false });
+  },
+  minimize() {
+    set({ minimized: true, focused: false });
+  },
+  restore() {
+    if (state.minimized) set({ minimized: false });
+  },
+  setReplySlot(replySlot: ComposerState["replySlot"]) {
+    set({ replySlot });
   },
   setSlot(slot: HTMLElement | null) {
     if (state.slot !== slot) set({ slot });
@@ -110,7 +153,7 @@ export const composer = {
     if (state.focused !== focused) set({ focused });
   },
   ask(kind: NonNullable<ComposerState["request"]>["kind"], text?: string) {
-    set({ request: { kind, seq: ++seq, ...(text !== undefined && { text }) } });
+    set({ minimized: false, request: { kind, seq: ++seq, ...(text !== undefined && { text }) } });
   },
   addSend(s: PendingSend) {
     set({ sends: [...state.sends.filter((x) => x.clientSendId !== s.clientSendId), s] });
@@ -146,6 +189,9 @@ export const composer = {
       request: null,
       inline: null,
       slot: null,
+      replySlot: null,
+      expanded: false,
+      minimized: false,
     };
     for (const l of [...listeners]) l();
   },

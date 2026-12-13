@@ -11,6 +11,21 @@ use akatsuki_core::convex::rows::{AiSettings, LabelView, TriageInput};
 use akatsuki_core::convex::{AiFeature, AiProviderKind, TriageCategory, TriageResult};
 use serde::Deserialize;
 
+/// Text to insert at a field's selected byte range. Keep surrounding punctuation
+/// attached and separate adjacent words, including when dictating in parts.
+pub fn dictated_text(input: &str, selection: Range<usize>, transcript: &str) -> String {
+    let words = transcript.trim();
+    let left = &input[..selection.start];
+    let right = &input[selection.end..];
+    let prefix = if left.is_empty() || left.ends_with(char::is_whitespace) { "" } else { " " };
+    let suffix = if right.starts_with(char::is_whitespace) || right.starts_with([',', '.', '?', '!', ':', ';']) {
+        ""
+    } else {
+        " "
+    };
+    format!("{prefix}{words}{suffix}")
+}
+
 /// Rewrite styles (`rewrite` input `style`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RewriteStyle {
@@ -241,6 +256,20 @@ mod tests {
     use super::*;
     use akatsuki_core::convex::rows::{AiConsent, AiModels, AiProfile, AiRoute, AiRouteFeature};
     use serde_json::json;
+
+    #[test]
+    fn dictation_preserves_the_prompt_and_replaces_only_the_selection() {
+        let mut prompt = "Confirm lunch with Zoë.".to_owned();
+        let start = prompt.find("lunch").unwrap();
+        let range = start..start + "lunch".len();
+        prompt.replace_range(range.clone(), &dictated_text(&prompt, range, " dinner "));
+        assert_eq!(prompt, "Confirm dinner with Zoë.");
+        let end = prompt.len();
+        prompt.push_str(&dictated_text(&prompt, end..end, "Ask about timing."));
+        assert_eq!(prompt, "Confirm dinner with Zoë. Ask about timing. ");
+        assert_eq!(dictated_text("Hi.", 2..2, "Sam"), " Sam");
+        assert_eq!(dictated_text("", 0..0, "Ask"), "Ask ");
+    }
 
     #[test]
     fn writes_keep_the_quote_and_rewrites_take_the_selection() {

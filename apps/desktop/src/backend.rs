@@ -199,8 +199,13 @@ pub enum Event {
         /// The version the worker holds.
         version: u64,
     },
-    /// Dictation progress.
-    Dictation(DictationState),
+    /// Dictation progress for the field that began this recording.
+    Dictation {
+        /// The recording id returned by `start_dictation`.
+        session: u64,
+        /// Progress or result.
+        state: DictationState,
+    },
     /// The user's send-as addresses, lowercased (Home leaves out mail they wrote last).
     Identities(Vec<String>),
 }
@@ -263,8 +268,7 @@ pub struct Backend {
     me: RwLock<Option<MeView>>,
     snippets: RwLock<Vec<SnippetView>>,
     failures: Mutex<Vec<OpFailure>>,
-    recording: Mutex<Option<crate::dictation::Recording>>,
-    dictation_seq: Mutex<u64>,
+    dictation: Mutex<Option<ai_extra::DictationSession>>,
 }
 
 impl std::fmt::Debug for Backend {
@@ -374,8 +378,7 @@ impl Backend {
             me: RwLock::new(None),
             snippets: RwLock::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
-            recording: Mutex::new(None),
-            dictation_seq: Mutex::new(0),
+            dictation: Mutex::new(None),
         });
         (b, rx)
     }
@@ -627,6 +630,7 @@ impl Backend {
     }
 
     fn sign_out_local(self: Arc<Self>, reason: Option<String>) {
+        self.cancel_dictation();
         for t in self.tasks.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             t.abort();
         }
@@ -658,9 +662,6 @@ impl Backend {
         self.snippets.write().unwrap_or_else(|e| e.into_inner()).clear();
         self.failures.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.ai_settings.write().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(r) = self.recording.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            r.cancel();
-        }
         self.emit(Event::MirrorChanged);
         self.emit(Event::Session(SessionState::SignedOut { reason }));
     }
