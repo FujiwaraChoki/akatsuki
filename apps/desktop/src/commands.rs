@@ -92,6 +92,8 @@ pub struct PaletteContext {
     pub thread_open: bool,
     /// A composer is open (compose commands apply).
     pub composing: bool,
+    /// Submitting the composer generates a draft.
+    pub prompting: bool,
     /// Failed actions wait for Retry or Dismiss.
     pub failures: bool,
     /// Drafts are kept on this device.
@@ -118,6 +120,7 @@ fn available(id: &str, ctx: &PaletteContext) -> bool {
     match id {
         sc::OPS_RETRY => ctx.failures,
         sc::COMPOSE_CONTINUE_DRAFT => ctx.local_drafts,
+        sc::COMPOSE_SEND_LATER | sc::COMPOSE_REWRITE | sc::COMPOSE_AI_WRITE => !ctx.prompting,
         _ => true,
     }
 }
@@ -140,12 +143,19 @@ pub fn palette_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         items.extend(
             palette_entries()
                 .filter(|s| applies(s.scope, ctx) && available(s.id, ctx) && !UNSUPPORTED.contains(&s.id))
-                .map(|s| PaletteItem {
-                    keywords: s.keywords.iter().map(|k| (*k).to_owned()).collect(),
-                    ..row(s.id, s.label, s.group, keys::hint(s.id, keymap), false)
+                .map(|s| {
+                    let label = match s.id {
+                        sc::COMPOSE_SEND if ctx.prompting => "Generate draft",
+                        sc::COMPOSE_DICTATE if ctx.prompting => "Dictate prompt",
+                        _ => s.label,
+                    };
+                    PaletteItem {
+                        keywords: s.keywords.iter().map(|k| (*k).to_owned()).collect(),
+                        ..row(s.id, label, s.group, keys::hint(s.id, keymap), false)
+                    }
                 }),
         );
-        if ctx.composing {
+        if ctx.composing && !ctx.prompting {
             for style in crate::vm::ai::RewriteStyle::ALL {
                 items.push(PaletteItem {
                     keywords: vec!["ai".into(), "rewrite".into()],
@@ -303,6 +313,14 @@ mod tests {
         assert!(items.iter().any(|i| i.id == "go.account:a2"));
         assert!(items.iter().any(|i| i.id == ids::SIGN_OUT));
         assert!(items.iter().find(|i| i.id == "theme.system").unwrap().checked);
+    }
+
+    #[test]
+    fn prompt_palette_offers_generation_instead_of_delivery() {
+        let items = palette_items(&PaletteContext { prompting: true, ..ctx() });
+        assert!(items.iter().any(|i| i.id == sc::COMPOSE_SEND && i.label == "Generate draft"));
+        assert!(items.iter().any(|i| i.id == sc::COMPOSE_DICTATE && i.label == "Dictate prompt"));
+        assert!(!items.iter().any(|i| i.id == sc::COMPOSE_SEND_LATER || i.id.starts_with(ids::REWRITE_PREFIX)));
     }
 
     #[test]

@@ -41,6 +41,7 @@ macro_rules! icon {
 
 /// SVG icons (Siberia's set plus a few drawn for mail), by path. Use [`icon_path`].
 const FILES: &[(&str, &[u8])] = &[
+    ("icons/agent.svg", include_bytes!("../../../packages/tokens/brand/agent.svg")),
     icon!("all"),
     icon!("archive"),
     icon!("arrow-left"),
@@ -73,7 +74,6 @@ const FILES: &[(&str, &[u8])] = &[
     icon!("search"),
     icon!("send"),
     icon!("settings"),
-    icon!("sparkle"),
     icon!("star"),
     icon!("tag"),
     icon!("trash"),
@@ -113,6 +113,7 @@ mod tests {
             assert!(!text.contains("<script") && !text.contains("href"), "{path}");
         }
         assert!(Assets.load("icons/inbox.svg").unwrap().is_some());
+        assert!(Assets.load("icons/agent.svg").unwrap().is_some());
         assert_eq!(icon_path("star"), "icons/star.svg");
     }
 

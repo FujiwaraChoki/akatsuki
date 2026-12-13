@@ -9,7 +9,8 @@ import { setKeyStore } from "../src/ai/keyStore.ts";
 import { resetDeviceIdentity } from "../src/ai/memory.ts";
 import { App } from "../src/app/App.tsx";
 import { createMockBackend } from "../src/backend/mock/index.tsx";
-import { setDraftStore } from "../src/compose/Composer.tsx";
+import { draftStore, setDraftStore } from "../src/compose/Composer.tsx";
+import { AUTOSAVE_MS } from "../src/compose/saver.ts";
 import { resetSendFlow } from "../src/compose/sendFlow.ts";
 import { composer } from "../src/compose/store.ts";
 import { registerFeatures } from "../src/features/index.ts";
@@ -233,6 +234,102 @@ describe("compose with AI", () => {
     expect(body.value).toBe("");
   });
 
+  it("Reply all keeps the prompt out of drafts and sends only after review", async () => {
+    const { user, backend } = setup();
+    withAi(backend);
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    await screen.findByRole("article");
+    key("a");
+    const reply = within(await screen.findByRole("dialog", { name: "Reply all" }));
+    const prompt = await reply.findByRole("textbox", { name: "Write with AI" });
+    await waitFor(() => expect(document.activeElement).toBe(prompt));
+    const instruction = "Politely decline the invitation";
+    await user.keyboard(instruction);
+    keyIn(prompt, "L", { ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole("dialog", { name: "Send later" })).toBeNull();
+    // Allow both the device and provider autosave intervals to elapse.
+    await act(() => new Promise((resolve) => setTimeout(resolve, AUTOSAVE_MS + 50)));
+    expect(composer.get().draft?.body).toBe("");
+    expect(await draftStore().entries()).toEqual([]);
+    expect(backend.store.extras.drafts.size).toBe(0);
+    expect(backend.store.extras.aiRequests.some((r) => r.feature === "write")).toBe(false);
+
+    await user.keyboard("{Enter}");
+    const body = await reply.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    expect(body.value).toMatch(/^Thanks for thinking of me/);
+    expect(backend.store.extras.aiRequests.find((r) => r.feature === "write")?.vars).toMatchObject({
+      instruction,
+      transcript: expect.stringMatching(/\S/),
+      draft: null,
+    });
+    expect(backend.store.extras.sends).toHaveLength(0);
+    // Holding the generation shortcut across the focus change must not send the draft.
+    keyIn(body, "Enter", { ctrlKey: true, repeat: true });
+    expect(composer.get().sends).toHaveLength(0);
+    const reviewed = `${body.value} See you soon.`;
+    await user.keyboard(" See you soon.");
+    expect(body.value).toBe(reviewed);
+    keyIn(body, "Enter", { ctrlKey: true });
+    await waitFor(() => expect(backend.store.extras.sends).toHaveLength(1));
+    expect(composer.get().sends[0]?.draft.body).toBe(reviewed);
+  });
+
+  it("keeps the prompt editable when the model returns an empty draft", async () => {
+    const { user, backend } = setup();
+    withAi(backend);
+    const stream = backend.api.streamFeature;
+    backend.api.streamFeature = async function* (feature, request, signal) {
+      if (feature !== "write") return yield* stream(feature, request, signal);
+      yield {
+        event: "done",
+        data: {
+          text: " ",
+          object: null,
+          usage: { inputTokens: 1, outputTokens: 0 },
+          finishReason: "stop",
+        },
+      };
+    };
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    await screen.findByRole("article");
+    key("r");
+    const reply = within(await screen.findByRole("dialog", { name: "Reply" }));
+    const prompt = await reply.findByRole<HTMLTextAreaElement>("textbox", { name: "Write with AI" });
+    await user.type(prompt, "Ask about Thursday{Enter}");
+    await reply.findByText("No draft was returned. Try again.");
+    expect(prompt.value).toBe("Ask about Thursday");
+    expect(prompt.readOnly).toBe(false);
+    expect(composer.get().draft?.body).toBe("");
+    expect(reply.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("manual replies, saved drafts and forwards still open directly in the editor", async () => {
+    const { user, backend } = setup();
+    withAi(backend);
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    key("Enter");
+    const respond = within(await screen.findByRole("group", { name: "Respond" }));
+    await user.click(await respond.findByRole("button", { name: "Write manually" }));
+    const body = await respond.findByRole("textbox", { name: "Message" });
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    await user.keyboard("My own answer.{Escape}");
+    await waitFor(() => expect(backend.store.extras.drafts.size).toBe(1));
+    const saved = (await draftStore().entries())[0]![1];
+    act(() => composer.open(saved));
+    const restored = await respond.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    expect(restored.value).toBe("My own answer.");
+    expect(respond.queryByRole("textbox", { name: "Write with AI" })).toBeNull();
+    keyIn(restored, "Escape");
+    await waitFor(() => expect(composer.get().draft).toBeNull());
+    key("f");
+    const forward = within(await screen.findByRole("dialog", { name: "Forward" }));
+    expect(forward.getByRole("textbox", { name: "Message" })).toBeTruthy();
+    expect(forward.queryByRole("textbox", { name: "Write with AI" })).toBeNull();
+  });
+
   it("a suggested reply goes into the reply already open on the thread, which keeps the keyboard", async () => {
     const { user, backend } = setup();
     withAi(backend);
@@ -242,8 +339,11 @@ describe("compose with AI", () => {
     await screen.findByRole("article");
     key("r");
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
-    const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
-    await user.type(body, "Hi Lena, ");
+    await user.click(within(dialog).getByRole("button", { name: "Write manually" }));
+    const body = within(dialog).getByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    await user.keyboard("Hi Lena, ");
+    expect(within(dialog).getByRole("button", { name: /^Write with AI/ })).toBeTruthy();
     // This account is on the older consent, so the conversation is prepared on request (D-143).
     await user.click(await screen.findByRole("button", { name: /^Prepare/ }));
     // The label can stream in before the reply is complete and its shortcut is active.

@@ -12,7 +12,8 @@ use akatsuki_core::convex::{SendKind, SendState};
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, ids as sc};
 
-use super::workspace::{ActiveDictation, Overlay, PickerItem, PickerKind, SearchState, SettingsTab, Workspace};
+use super::workspace::{ActiveDictation, AiUndo, Overlay, PickerItem, PickerKind, SearchState, SettingsTab, Workspace};
+use super::writing::WritingMode;
 use crate::backend::{DictationState, Event, SearchSource};
 use crate::commands::ids as cmd;
 use crate::config::LocalSettings;
@@ -74,7 +75,11 @@ impl Workspace {
                 None => self.toast("No verification code in this conversation", false, cx),
             },
             sc::COMPOSE_SEND_LATER if self.compose.is_some() => {
-                self.open_palette(Overlay::Picker(PickerKind::SendLater), window, cx)
+                if self.compose.as_ref().is_some_and(|c| c.prompting() || c.ai_edit.is_some()) {
+                    self.focus_draft(window, cx);
+                } else {
+                    self.open_palette(Overlay::Picker(PickerKind::SendLater), window, cx)
+                }
             }
             sc::COMPOSE_SNIPPET if self.compose.is_some() => {
                 self.backend.refresh_snippets();
@@ -556,21 +561,30 @@ impl Workspace {
             }
             AaspEvent::Done(d) => {
                 let out = d.text.clone().unwrap_or_else(|| c.ai_output.clone());
+                if out.trim().is_empty() {
+                    self.stop_ai_edit(window, cx);
+                    self.compose_error("No draft was returned. Try again.".into(), cx);
+                    return true;
+                }
                 let body = edit.apply(&out);
                 c.body.update(cx, |f, cx| f.set_text(&body, cx));
-                c.ai_undo = Some(edit.before.clone());
+                c.ai_undo = Some(AiUndo {
+                    body: edit.before,
+                    instruction: (c.writing == WritingMode::ReplyPrompt)
+                        .then(|| c.instruction.read(cx).content.clone()),
+                });
                 c.ai_edit = None;
                 c.ai_output.clear();
-                c.ai_bar = false;
+                c.writing = WritingMode::Manual;
                 c.instruction.update(cx, |f, cx| f.set_text("", cx));
                 c.dirty_at = Some(now_ms());
-                window.focus(&c.body.focus_handle(cx));
+                if !c.minimized {
+                    window.focus(&c.body.focus_handle(cx));
+                }
             }
             AaspEvent::Error(e) => {
-                c.body.update(cx, |f, cx| f.set_text(&edit.before, cx));
-                c.ai_edit = None;
-                c.ai_output.clear();
-                c.error = Some(e.message.clone());
+                self.stop_ai_edit(window, cx);
+                self.compose_error(e.message.clone(), cx);
             }
             _ => {}
         }
@@ -594,7 +608,11 @@ impl Workspace {
     ) {
         let Some(s) = self.snippets.iter().find(|s| s.id.as_str() == snippet_id).cloned() else { return };
         let to = self.draft_recipients(cx);
-        let Some(c) = &self.compose else { return };
+        let Some(c) = &mut self.compose else { return };
+        if c.ai_edit.is_some() || c.dictation.is_some() {
+            return;
+        }
+        c.writing = WritingMode::Manual;
         let subject = c.subject.read(cx).content.clone();
         let e = snippets::expand(&s, &to, &subject, now_ms(), &self.tz);
         let (body, subject_field) = (c.body.clone(), c.subject.clone());
@@ -638,7 +656,15 @@ impl Workspace {
         if c.ai_edit.is_some() || c.dictation.is_some() {
             return;
         }
-        c.ai_bar = true;
+        if !self.backend.compose_ready() {
+            return self.open_settings(SettingsTab::Ai, window, cx);
+        }
+        c.writing = if matches!(c.draft.kind, ComposeKind::Reply { .. }) && c.body.read(cx).content.is_empty() {
+            WritingMode::ReplyPrompt
+        } else {
+            WritingMode::EditPrompt
+        };
+        c.error = None;
         window.focus(&c.instruction.focus_handle(cx));
         cx.notify();
     }
@@ -649,7 +675,7 @@ impl Workspace {
         if c.dictation.take().is_some() {
             self.backend.cancel_dictation();
         }
-        c.ai_bar = false;
+        c.writing = WritingMode::Manual;
         c.error = None;
         window.focus(&c.body.focus_handle(cx));
         cx.notify();
@@ -665,7 +691,7 @@ impl Workspace {
     /// Write with AI: the instruction row's text runs `compose` over the editable part of the body.
     pub(crate) fn run_ai_write(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &self.compose else { return };
-        if !c.ai_bar || c.dictation.is_some() || c.ai_edit.is_some() {
+        if !c.prompting() || c.dictation.is_some() || c.ai_edit.is_some() {
             return;
         }
         let instruction = c.instruction.read(cx).content.clone();
@@ -687,7 +713,7 @@ impl Workspace {
 
     fn run_rewrite(&mut self, style: RewriteStyle, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(c) = &self.compose else { return };
-        if c.dictation.is_some() || c.ai_edit.is_some() {
+        if c.prompting() || c.dictation.is_some() || c.ai_edit.is_some() {
             return;
         }
         let (body, sel) = {
@@ -720,18 +746,29 @@ impl Workspace {
         {
             c.body.update(cx, |f, cx| f.set_text(&edit.before, cx));
             c.ai_output.clear();
-            window.focus(&c.body.focus_handle(cx));
+            if !c.minimized {
+                window.focus(&c.typing_field().focus_handle(cx));
+            }
         }
         cx.notify();
     }
 
     fn undo_ai(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(c) = &mut self.compose
-            && let Some(before) = c.ai_undo.take()
+            && !c.prompting()
+            && c.ai_edit.is_none()
+            && let Some(undo) = c.ai_undo.take()
         {
-            c.body.update(cx, |f, cx| f.set_text(&before, cx));
+            c.body.update(cx, |f, cx| f.set_text(&undo.body, cx));
+            if let Some(instruction) = undo.instruction
+                && matches!(c.draft.kind, ComposeKind::Reply { .. })
+                && self.backend.compose_ready()
+            {
+                c.writing = WritingMode::ReplyPrompt;
+                c.instruction.update(cx, |f, cx| f.set_text(&instruction, cx));
+            }
             c.dirty_at = Some(now_ms());
-            window.focus(&c.body.focus_handle(cx));
+            window.focus(&c.typing_field().focus_handle(cx));
         }
         cx.notify();
     }
@@ -751,11 +788,16 @@ impl Workspace {
             return;
         }
         if c.dictation.is_some() {
-            self.backend.stop_dictation();
+            if self.backend.is_recording() {
+                self.backend.stop_dictation();
+            } else {
+                self.backend.cancel_dictation();
+                c.dictation = None;
+            }
         } else {
             match self.backend.start_dictation() {
                 Ok(session) => {
-                    let field = if c.ai_bar { c.instruction.clone() } else { c.body.clone() };
+                    let field = c.typing_field().clone();
                     c.dictation = Some(ActiveDictation { session, field, state: None });
                     c.error = None;
                 }
@@ -857,7 +899,12 @@ impl Workspace {
         };
         if let Some(f) = target {
             f.update(cx, |f, cx| f.set_text(text, cx));
-            if let Some(c) = &mut self.compose {
+            if let Some(c) = &mut self.compose
+                && field != "instruction"
+            {
+                if field == "body" {
+                    c.writing = WritingMode::Manual;
+                }
                 c.dirty_at = Some(now_ms());
             }
             self.palette_sel = 0;

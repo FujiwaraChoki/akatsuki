@@ -32,7 +32,7 @@ use crate::vm::time;
 
 use super::ThemeGlobal;
 use super::input::{FieldEvent, TextField};
-use super::writing::WritingMenu;
+use super::writing::{WritingMenu, WritingMode};
 
 /// What covers the mail view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,14 +250,14 @@ pub struct ComposeState {
     pub dirty_at: Option<i64>,
     /// The "write with AI" instruction field.
     pub instruction: Entity<TextField>,
-    /// The instruction row is open.
-    pub ai_bar: bool,
+    /// Whether the prompt replaces an empty reply or is editing an existing draft.
+    pub(super) writing: WritingMode,
     /// The AI request changing the body, if one runs.
     pub ai_edit: Option<crate::vm::ai::AiEdit>,
     /// Streamed text so far.
     pub ai_output: String,
-    /// The body before the last AI change (Undo).
-    pub ai_undo: Option<String>,
+    /// The body and any private reply instruction before the last AI change.
+    pub(super) ai_undo: Option<AiUndo>,
     /// Dictation state, while it is not idle.
     pub dictation: Option<ActiveDictation>,
     /// The worker holds a newer copy (version); saving waits for "Keep this one".
@@ -275,6 +275,12 @@ pub struct ComposeState {
     /// Popover opened from the recipient or More button.
     pub(super) writing_menu: Option<WritingMenu>,
     _subs: Vec<Subscription>,
+}
+
+/// Only held in memory. Instructions must stay out of saved and sent drafts.
+pub(super) struct AiUndo {
+    pub body: String,
+    pub instruction: Option<String>,
 }
 
 /// The sign-in screen's fields.
@@ -901,14 +907,11 @@ impl Workspace {
         match self.matcher.handle(combo, &scopes, now_ms()) {
             MatchResult::Match(id) => {
                 cx.stop_propagation();
-                // The send shortcut inside the prompt should generate a draft, never send it.
-                if id == sc::COMPOSE_SEND
-                    && self.compose.as_ref().is_some_and(|c| c.instruction.focus_handle(cx).is_focused(window))
-                {
-                    self.run_ai_write(window, cx);
-                } else {
-                    self.run(id, window, cx);
+                // A held Generate shortcut must not repeat as Send when the draft arrives.
+                if id == sc::COMPOSE_SEND && e.is_held {
+                    return;
                 }
+                self.run(id, window, cx);
             }
             MatchResult::Pending => cx.stop_propagation(),
             MatchResult::None => {}
@@ -920,7 +923,7 @@ impl Workspace {
     pub(crate) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.overlay = Overlay::None;
         if let Some(c) = self.compose.as_ref().filter(|c| !c.minimized) {
-            window.focus(&c.body.focus_handle(cx));
+            window.focus(&c.typing_field().focus_handle(cx));
         } else {
             window.focus(&self.focus);
         }
@@ -945,6 +948,7 @@ impl Workspace {
             signed_in: self.signed_in(),
             thread_open: self.vm.open.is_some(),
             composing: self.compose.as_ref().is_some_and(|c| !c.minimized),
+            prompting: self.compose.as_ref().is_some_and(ComposeState::prompting),
             failures: !self.failures.is_empty(),
             local_drafts: store.local_drafts().is_ok_and(|d| !d.is_empty()),
             ai_undo: self.compose.as_ref().is_some_and(|c| c.ai_undo.is_some()),
@@ -1537,7 +1541,8 @@ impl Workspace {
                 _ => {}
             }));
         }
-        let instruction = cx.new(|cx| TextField::new("What should I write?", cx).prompt());
+        let writing = WritingMode::initial(&draft, inline, self.backend.compose_ready());
+        let instruction = cx.new(|cx| TextField::new(super::writing::prompt_hint(&draft.kind), cx).prompt());
         subs.push(cx.subscribe_in(&instruction, window, |this, _, e: &FieldEvent, window, cx| match e {
             FieldEvent::Submit => this.run_ai_write(window, cx),
             FieldEvent::Cancel => {
@@ -1569,7 +1574,7 @@ impl Workspace {
             error: None,
             dirty_at: None,
             instruction,
-            ai_bar: false,
+            writing,
             ai_edit: None,
             ai_output: String::new(),
             ai_undo: None,
@@ -1583,10 +1588,7 @@ impl Workspace {
             writing_menu: None,
             _subs: subs,
         });
-        if let Some(c) = &self.compose {
-            let f = if focus_to { c.to.clone() } else { c.body.clone() };
-            window.focus(&f.focus_handle(cx));
-        }
+        self.focus_draft(window, cx);
         cx.notify();
     }
 
@@ -1635,7 +1637,7 @@ impl Workspace {
         }
         c.error = None;
         // Keep typing where the user was.
-        window.focus(&c.body.focus_handle(cx));
+        window.focus(&c.typing_field().focus_handle(cx));
         cx.notify();
     }
 
@@ -1649,12 +1651,14 @@ impl Workspace {
     }
 
     pub(crate) fn read_draft(c: &ComposeState, cx: &App) -> Draft {
+        // The editor previews each streamed chunk. Persist only the last completed version.
+        let body = c.ai_edit.as_ref().map_or(&c.body.read(cx).content, |edit| &edit.before);
         Draft {
             to: c.to.read(cx).content.clone(),
             cc: c.cc.read(cx).content.clone(),
             bcc: c.bcc.read(cx).content.clone(),
             subject: c.subject.read(cx).content.clone(),
-            body: format!("{}{}", c.body.read(cx).content, c.quote),
+            body: format!("{body}{}", c.quote),
             ..c.draft.clone()
         }
     }
@@ -1668,6 +1672,15 @@ impl Workspace {
         if c.dictation.is_some() {
             c.error = Some("Finish dictating before sending.".into());
             return cx.notify();
+        }
+        // The arrow, keyboard shortcut and palette all land here. An instruction can
+        // generate a draft, but can never be sent or scheduled, even from another field.
+        if c.prompting() {
+            window.focus(&c.instruction.focus_handle(cx));
+            if at.is_none() {
+                self.run_ai_write(window, cx);
+            }
+            return;
         }
         if c.targets.is_some()
             && matches!(c.draft.kind, ComposeKind::Reply { .. })
@@ -1705,7 +1718,7 @@ impl Workspace {
             if keep && c.ai_edit.is_some() {
                 return self.stop_ai_edit(window, cx);
             }
-            if keep && c.ai_bar {
+            if keep && c.prompting() {
                 return self.close_ai_bar(window, cx);
             }
         }

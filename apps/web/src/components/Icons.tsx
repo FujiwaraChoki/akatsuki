@@ -237,12 +237,8 @@ export const IconBack = (p: P) => (
   </Svg>
 );
 
-export const IconSparkles = (p: P) => (
-  <Svg {...p}>
-    <path d="M10 2c.8 5.4 2.6 7.2 8 8-5.4.8-7.2 2.6-8 8-.8-5.4-2.6-7.2-8-8 5.4-.8 7.2-2.6 8-8Z" />
-    <path d="M19 15c.3 2.7 1.3 3.7 4 4-2.7.3-3.7 1.3-4 4-.3-2.7-1.3-3.7-4-4 2.7-.3 3.7-1.3 4-4Z" />
-  </Svg>
-);
+/** The same silhouette as the native agent, tinted by the surrounding control. */
+export const IconAgent = () => <span className="ak-agent" aria-hidden="true" />;
 export const IconMinimize = (p: P) => (
   <Svg {...p}>
     <path d="M4 12h16" />

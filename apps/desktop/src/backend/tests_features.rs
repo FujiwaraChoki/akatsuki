@@ -367,6 +367,36 @@ async fn ai_write_streams_text_and_action_items_are_cached() {
     // `expect(1)` on drop: the second run came from the device cache.
 }
 
+#[tokio::test]
+async fn default_reply_requires_consent_and_a_usable_compose_route() {
+    let (b, _rx) = backend();
+    assert!(!b.compose_ready());
+    let ready = |s: &AiSettings| {
+        *b.ai_settings.write().unwrap() = Some(s.clone());
+        b.compose_ready()
+    };
+    let mut s = settings(AiProviderKind::OpenaiCompatible, "http://localhost:8080/v1".into(), false);
+    s.consent.granted_at = None;
+    assert!(!ready(&s));
+    s.consent.granted_at = Some(1);
+    s.routes[0].feature = AiRouteFeature::Feature(AiFeature::Brief);
+    assert!(!ready(&s), "a route just for summaries does not enable AI replies");
+    s.routes[0].feature = AiRouteFeature::Feature(AiFeature::Compose);
+    assert!(ready(&s), "a local endpoint can work without a key");
+    assert!(!b.prompt_dictation_ready(), "a compose route alone does not enable prompt dictation");
+    s.routes[0].feature = AiRouteFeature::DEFAULT;
+    assert!(ready(&s) && b.prompt_dictation_ready());
+    s.profiles[0].base_url = None;
+    assert!(!ready(&s));
+    s.profiles[0].kind = AiProviderKind::Openai;
+    s.profiles[0].key_on_devices.push("another-device".into());
+    assert!(!ready(&s));
+    s.profiles[0].key_on_devices.push(b.device_id.clone());
+    assert!(ready(&s));
+    s.profiles[0].kind = AiProviderKind::Akatsuki;
+    assert!(!ready(&s), "managed AI needs an entitlement");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dictation_checks_consent_and_transcribes_on_the_local_route() {
     let server = MockServer::start().await;

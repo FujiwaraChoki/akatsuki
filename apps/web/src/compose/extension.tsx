@@ -21,6 +21,8 @@ import { htmlToText, parseAddressList } from "./text.ts";
 
 /** Composer actions without keys, offered in the palette while the composer is open (D-289). */
 const COMPOSER_PALETTE: [string, string][] = [
+  ["composer:generate", "Generate draft"],
+  ["composer:dictatePrompt", "Dictate prompt"],
   ["composer:rewrite:shorter", "Rewrite: shorter"],
   ["composer:rewrite:friendlier", "Rewrite: friendlier"],
   ["composer:rewrite:formal", "Rewrite: more formal"],

@@ -166,6 +166,36 @@ impl Backend {
         Ok(request)
     }
 
+    /// Whether a fresh reply can open as a prompt.
+    pub fn compose_ready(&self) -> bool {
+        self.prompts.as_ref().and_then(|p| p.feature(AiFeature::Compose)).is_some()
+            && self.prompt_route_ready(AiFeature::Compose)
+    }
+
+    /// Lightweight visibility check for the microphone. Recording rechecks the actual key.
+    pub fn prompt_dictation_ready(&self) -> bool {
+        self.prompt_route_ready(AiFeature::Dictation)
+    }
+
+    /// The bar is rendered on every frame, so use the device marker instead of probing the keychain.
+    fn prompt_route_ready(&self, feature: AiFeature) -> bool {
+        let settings = self.ai_settings.read().unwrap_or_else(|e| e.into_inner());
+        let Some(settings) = settings.as_ref() else { return false };
+        if akatsuki_ai::ensure_consent(settings).is_err() {
+            return false;
+        }
+        let Ok(route) = resolve(feature, settings, &ROUTING) else { return false };
+        match route.profile.kind {
+            AiProviderKind::Akatsuki => {
+                self.me.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.entitlement.managed_ai)
+            }
+            AiProviderKind::OpenaiCompatible => route.profile.base_url.is_some(),
+            kind if feature == AiFeature::Dictation && kind != AiProviderKind::Openai => false,
+            AiProviderKind::Ollama => true,
+            _ => route.profile.key_on_devices.contains(&self.device_id),
+        }
+    }
+
     /// Write with AI (`compose`): the instruction, the draft's own text and, for a reply or
     /// forward, the thread. The answer streams into the body.
     pub fn run_compose(

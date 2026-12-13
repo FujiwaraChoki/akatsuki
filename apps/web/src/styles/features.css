@@ -1471,8 +1471,8 @@ fieldset.ak-ai__replies {
   padding: 0;
   border-radius: var(--radius-full);
 }
-.ak-compose__ai .ak-compose__mic[data-recording],
-.ak-compose__ai .ak-compose__mic[data-recording]:hover {
+.ak-compose .ak-compose__mic[data-recording],
+.ak-compose .ak-compose__mic[data-recording]:hover {
   background: var(--ak-surface-strong);
   color: var(--accent-text);
 }
@@ -1754,15 +1754,51 @@ fieldset.ak-ai__replies {
   text-align: left;
 }
 .ak-quick__start {
-  display: block;
   color: var(--ak-fg-60);
   cursor: text;
   font-family: var(--text-app-reading-font);
   font-size: var(--text-app-reading-size);
+  line-height: var(--text-app-reading-line-height);
+}
+.ak-quick__start,
+.ak-reply-prompt {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+.ak-quick__start > span:last-child {
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
-  line-height: var(--text-app-reading-line-height);
+}
+.ak-agent {
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 24px;
+  color: var(--fg-text);
+  background: currentColor;
+  mask: url("../../../../packages/tokens/brand/agent.svg") center / contain no-repeat;
+}
+.ak-icon-button__icon .ak-agent {
+  color: inherit;
+  width: 19px;
+  height: 19px;
+}
+.ak-reply-prompt {
+  flex: 1;
+}
+.ak-compose .ak-reply-prompt .ak-compose__text {
+  align-self: stretch;
+  min-width: 0;
+  flex: 1;
+}
+.ak-reply-prompt .ak-compose__mic-status {
+  flex: none;
+  line-height: 24px;
 }
 .ak-replybox .ak-compose__text {
   display: block;
@@ -1777,7 +1813,8 @@ fieldset.ak-ai__replies {
 .ak-replybox .ak-compose__footer {
   margin: 0;
 }
-.ak-replybox .ak-quick__send {
+.ak-compose__footer .ak-quick__send {
+  flex: none;
   width: 36px;
   height: 36px;
   padding: 0;
@@ -1834,9 +1871,25 @@ fieldset.ak-ai__replies {
     padding-inline: 5px;
   }
 }
+/* Keep the full prompt and recipient visible in a narrow reading pane, even before focus. */
+@container (max-width: 478px) {
+  .ak-replybox[data-prompt]:not([data-stacked], [data-wrap]) > :is(.ak-quick__start, .ak-compose__body) {
+    grid-column: 1 / -1;
+    padding: 6px 9px 0;
+    margin-bottom: 8px;
+    border: 0;
+  }
+  .ak-replybox[data-prompt] > :is(.ak-quick__recipient, .ak-compose__footer) {
+    order: 1;
+  }
+  .ak-replybox[data-prompt] > .ak-compose__footer {
+    grid-column: 2 / -1;
+    justify-self: end;
+  }
+}
 @container (max-width: 387px) {
-  .ak-replybox:not([data-stacked], [data-wrap]) > .ak-quick__recipient span,
-  .ak-replybox:not([data-stacked], [data-wrap]) > .ak-quick__recipient small {
+  .ak-replybox:not([data-stacked], [data-wrap], [data-prompt]) > .ak-quick__recipient span,
+  .ak-replybox:not([data-stacked], [data-wrap], [data-prompt]) > .ak-quick__recipient small {
     display: none;
   }
   .ak-replybox .ak-compose__footer .ak-icon-button {

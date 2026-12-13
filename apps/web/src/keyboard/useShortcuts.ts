@@ -61,6 +61,8 @@ export function useShortcuts({ platform, keymap, scopes, handlers, enabled }: Sh
       if (!run) return;
       e.preventDefault();
       e.stopPropagation();
+      // Generating a reply can move focus from the prompt to the message while Enter is still held.
+      if (r.id === "compose.send" && e.repeat) return;
       run();
     };
     window.addEventListener("keydown", onKeyDown);

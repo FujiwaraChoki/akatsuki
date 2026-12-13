@@ -46,6 +46,8 @@ export interface ComposerState {
     kind:
       | "snippet"
       | "ai_write"
+      | "manual"
+      | "dictate_prompt"
       | "send_later"
       | "insert"
       | "recipients"

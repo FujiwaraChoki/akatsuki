@@ -551,7 +551,7 @@ impl Workspace {
             })
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| window.focus(&focus))
             .child(c.subject.clone());
-        let focus = c.body.focus_handle(cx);
+        let focus = c.editor().focus_handle(cx);
         let body = div()
             .flex()
             .flex_col()
@@ -564,7 +564,13 @@ impl Workspace {
             .text_size(px(styles::READING.size))
             .line_height(px(styles::READING.size * styles::READING.line_height))
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| window.focus(&focus))
-            .child(c.body.clone());
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .when(c.reply_prompt(), |d| d.gap(px(8.)).child(icon("agent", 22., t.fg)))
+                    .child(div().flex_1().min_w(px(0.)).child(c.editor().clone())),
+            );
         let addresses = self.render_addresses(window, cx)?;
         let fields = div().id("compose-fields").flex().flex_col().flex_auto().min_h(px(0.)).overflow_y_scroll();
         let fields =
@@ -588,7 +594,11 @@ impl Workspace {
             .when_some(c.error.clone(), |d, error| {
                 d.child(div().pb(px(6.)).text_size(px(styles::META.size)).text_color(t.accent_text).child(error))
             })
-            .child(div().flex_none().pt(px(5.)).ml(px(-6.)).child(self.render_writing_actions(false, cx)));
+            .child(div().flex_none().pt(px(5.)).ml(px(-6.)).child(self.render_writing_actions(
+                false,
+                c.reply_prompt(),
+                cx,
+            )));
         panel = if c.expanded {
             panel.top_0().left_0().size_full().px(px(focus_inset(window))).py(px(24.))
         } else {
@@ -766,7 +776,7 @@ impl Workspace {
                     .child(div().w(px(1.)).h(px(14.)).bg(t.dawn))
                     .child(format!("{what}… Esc to stop")),
             );
-        } else if c.ai_bar {
+        } else if c.prompting() && !c.reply_prompt() {
             any = true;
             let focused = c.instruction.focus_handle(cx).is_focused(window);
             let can_write = !busy && !c.instruction.read(cx).content.trim().is_empty();
@@ -774,10 +784,11 @@ impl Workspace {
                 .rounded(px(akatsuki_tokens::radius::LG))
                 .py(px(6.))
                 .pr(px(6.))
+                .child(icon("agent", 20., t.fg))
                 .child(div().flex_1().min_w(px(0.)).child(c.instruction.clone()));
             strip = strip.child(
                 prompt
-                    .when(!busy || recording, |d| {
+                    .when(recording || (!busy && self.backend.prompt_dictation_ready()), |d| {
                         d.child(
                             div()
                                 .id("dictate-prompt")
@@ -840,7 +851,7 @@ impl Workspace {
                         .text_color(t.tertiary)
                         .when(recording, |d| d.child(div().size(px(6.)).rounded_full().bg(t.dawn)).child("Listening…"))
                         .child(status)
-                        .when(recording, |d| {
+                        .when(recording && !c.reply_prompt(), |d| {
                             d.child(
                                 action(&t, "stop-dictation", "Stop").on_click(
                                     cx.listener(|this, _, window, cx| this.run(sc::COMPOSE_DICTATE, window, cx)),
@@ -848,11 +859,11 @@ impl Workspace {
                             )
                         }),
                 )
-                .when(!egress.is_empty(), |d| {
+                .when(!c.reply_prompt() && !egress.is_empty(), |d| {
                     d.child(div().text_size(px(styles::CAPTION.size)).text_color(t.muted).child(egress.to_owned()))
                 });
         }
-        if c.ai_undo.is_some() && c.ai_edit.is_none() && !c.ai_bar {
+        if c.ai_undo.is_some() && c.ai_edit.is_none() && !c.prompting() {
             any = true;
             let fg = t.fg;
             strip = strip.child(
@@ -863,7 +874,7 @@ impl Workspace {
                     .text_color(t.muted)
                     .underline()
                     .hover(move |s| s.text_color(fg))
-                    .child("Undo the AI change")
+                    .child("Undo AI")
                     .on_click(cx.listener(|this, _, window, cx| this.run(crate::commands::ids::AI_UNDO, window, cx))),
             );
         }

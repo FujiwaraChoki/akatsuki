@@ -1,24 +1,27 @@
 // The idle bar and the live editor share their controls. Browsing a conversation never creates a draft.
 import { Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@akatsuki/ui";
 import { type ReactNode, useRef } from "react";
+import { dictationSupported } from "../ai/dictation.ts";
 import { useAi } from "../ai/useAi.ts";
 import type { ThreadDetail } from "../backend/types.ts";
 import {
+  IconAgent,
   IconArrowRight,
   IconChevronDown,
   IconDots,
   IconForward,
+  IconMic,
   IconPaperclip,
   IconPencil,
   IconReply,
   IconReplyAll,
-  IconSparkles,
 } from "../components/Icons.tsx";
 import { type BuildContext, type ComposeMode, draftFor, replyRecipients, replyTarget } from "./model.ts";
 import { composer } from "./store.ts";
 import type { Addr } from "./text.ts";
 
 export type ReplyMode = Exclude<ComposeMode, "new">;
+export const REPLY_PROMPT = "How should I reply?";
 const actions = {
   reply: { title: "Reply", Icon: IconReply, shortcut: "thread.reply" },
   reply_all: { title: "Reply all", Icon: IconReplyAll, shortcut: "thread.replyAll" },
@@ -107,12 +110,14 @@ export function ReplyOptions({
 
 export function WritingTools({
   onAttach,
+  onManual,
   onWrite,
   writing,
   busy,
   children,
 }: {
   onAttach: () => void;
+  onManual?: (() => void) | undefined;
   onWrite?: (() => void) | undefined;
   writing?: boolean;
   busy?: boolean;
@@ -120,16 +125,20 @@ export function WritingTools({
 }) {
   return (
     <>
-      <IconButton
-        label="Attach files"
-        icon={<IconPaperclip />}
-        shortcut="compose.attach"
-        onClick={onAttach}
-      />
-      {onWrite && (
+      {onManual ? (
+        <IconButton label="Write manually" icon={<IconPencil />} disabled={busy} onClick={onManual} />
+      ) : (
+        <IconButton
+          label="Attach files"
+          icon={<IconPaperclip />}
+          shortcut="compose.attach"
+          onClick={onAttach}
+        />
+      )}
+      {!onManual && onWrite && (
         <IconButton
           label="Write with AI"
-          icon={<IconSparkles />}
+          icon={<IconAgent />}
           shortcut="compose.aiWrite"
           aria-expanded={!!writing}
           pressed={!!writing}
@@ -150,7 +159,9 @@ export function QuickSend({ onSend, disabled }: { onSend: () => void; disabled?:
       aria-label="Send"
       title="Send"
       icon={<IconArrowRight className="ak-rot-up" width={19} height={19} />}
-      onClick={onSend}
+      onClick={(e) => {
+        if (e.detail <= 1) onSend();
+      }}
       disabled={disabled}
       shortcut="compose.send"
     />
@@ -159,14 +170,18 @@ export function QuickSend({ onSend, disabled }: { onSend: () => void; disabled?:
 
 export function QuickStart({ thread, ctx }: { thread: ThreadDetail; ctx: BuildContext }) {
   const ai = useAi();
+  const prompt = ai.status("write") === "ready";
   const target = replyTarget(thread.messages);
   const to = target ? replyRecipients(target, "reply", ctx.myEmails).to : [];
-  function start(mode: ReplyMode = "reply", action?: "attach" | "ai_write" | "more" | "recipients") {
+  function start(
+    mode: ReplyMode = "reply",
+    action?: "attach" | "manual" | "dictate_prompt" | "more" | "recipients",
+  ) {
     composer.open(draftFor(thread, mode, ctx));
     if (action) composer.ask(action);
   }
   return (
-    <div className="ak-replybox">
+    <div className="ak-replybox" data-prompt={prompt || undefined}>
       <ReplyOptions mode="reply" to={to} onSelect={start} onDetails={() => start("reply", "recipients")} />
       <button
         type="button"
@@ -175,16 +190,37 @@ export function QuickStart({ thread, ctx }: { thread: ThreadDetail; ctx: BuildCo
         aria-keyshortcuts="r"
         onClick={() => start()}
       >
-        Write a reply…
+        {prompt && <IconAgent />}
+        <span>{prompt ? REPLY_PROMPT : "Write a reply…"}</span>
       </button>
       <div className="ak-compose__footer">
         <WritingTools
           onAttach={() => start("reply", "attach")}
-          onWrite={ai.status("write") === "ready" ? () => start("reply", "ai_write") : undefined}
+          onManual={prompt ? () => start("reply", "manual") : undefined}
         >
           <IconButton label="More" icon={<IconDots />} onClick={() => start("reply", "more")} />
         </WritingTools>
-        <QuickSend onSend={() => start()} />
+        {prompt ? (
+          <>
+            {dictationSupported() && ai.status("dictation") === "ready" && (
+              <IconButton
+                label="Dictate prompt"
+                icon={<IconMic />}
+                onClick={() => start("reply", "dictate_prompt")}
+              />
+            )}
+            <Button
+              className="ak-quick__send"
+              variant="ink"
+              aria-label="Draft reply"
+              title="Draft reply"
+              icon={<IconArrowRight className="ak-rot-up" width={19} height={19} />}
+              onClick={() => start()}
+            />
+          </>
+        ) : (
+          <QuickSend onSend={() => start()} />
+        )}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 // Use Chromium's synthetic audio input and real MediaRecorder. The mock backend handles transcription.
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { onboard } from "../onboarding";
 
 test.use({
@@ -16,20 +16,67 @@ test.beforeEach(async ({ page }) => {
   await expect(page).toHaveURL(/\/inbox$/);
 });
 
-test("Write with AI on the quick bar opens the prompt ready for typing or dictation", async ({ page }) => {
+test("Write a reply opens a single prompt in place, with a manual option", async ({ page }) => {
   await page.getByRole("option").first().click();
   const respond = page.getByRole("group", { name: "Respond" });
-  await respond.getByRole("button", { name: "Write with AI" }).click();
+  const start = respond.getByRole("button", { name: "Write a reply" });
+  await expect(start).toContainText("How should I reply?");
+  const idle = (await respond.locator(".ak-replybox").boundingBox())!;
+  await start.click();
   const reply = respond.getByRole("dialog", { name: "Reply" });
   const prompt = reply.getByRole("textbox", { name: "Write with AI" });
+  const generate = reply.getByRole("button", { name: "Draft reply" });
+  const body = reply.getByLabel("Message", { exact: true });
   await expect(reply.getByRole("button", { name: "Dictate prompt" })).toBeInViewport({ ratio: 1 });
   await expect(prompt).toBeFocused();
-  expect((await reply.boundingBox())!.height).toBeLessThan(200);
+  await expect(generate).toBeDisabled();
+  await expect(body).toBeHidden();
+  expect(Math.abs((await reply.boundingBox())!.height - idle.height)).toBeLessThanOrEqual(1);
   await page.keyboard.type("Confirm Monday");
   await expect(prompt).toHaveValue("Confirm Monday");
-  await expect(reply.getByLabel("Message", { exact: true })).toHaveValue("");
-  await page.keyboard.press("Escape");
-  await expect(reply.getByLabel("Message", { exact: true })).toBeFocused();
+  await expect(generate).toBeEnabled();
+  await reply.getByRole("button", { name: "Write manually" }).click();
+  await expect(body).toBeFocused();
+  await expect(body).toHaveValue("");
+  await expect(prompt).toBeHidden();
+  await reply.getByRole("button", { name: /^Write with AI/ }).click();
+  await expect(prompt).toHaveValue("Confirm Monday");
+  await prompt.press("Control+Enter");
+  await expect(body).toHaveValue(/^Thanks for the update/);
+  await expect(body).toBeFocused();
+  await expect(reply.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});
+
+async function finishDictation(stop: Locator) {
+  await expect(stop).toBeVisible();
+  // Wait for a real chunk from Chromium's synthetic device before stopping.
+  await stop.page().waitForTimeout(350);
+  await stop.click();
+}
+
+test("the idle microphone dictates an editable reply prompt on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("option").first().click();
+  const respond = page.getByRole("group", { name: "Respond" });
+  const bar = respond.locator(".ak-replybox");
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await respond.getByRole("button", { name: "Dictate prompt" }).click();
+  const reply = page.getByRole("dialog", { name: "Reply", exact: true });
+  const prompt = reply.getByRole("textbox", { name: "Write with AI" });
+  await finishDictation(reply.getByRole("button", { name: "Stop dictation" }));
+  await expect(prompt).toHaveValue("Thanks for sending this over. I will take a look tomorrow morning.");
+  await expect(prompt).toBeFocused();
+  await prompt.press("End");
+  await prompt.pressSequentially(" Politely decline.");
+  await reply.getByRole("button", { name: "Draft reply" }).click();
+  const body = reply.getByLabel("Message", { exact: true });
+  await expect(body).toHaveValue(/^Thanks for thinking of me/);
+  await expect(body).toBeFocused();
+  await expect(prompt).toBeHidden();
+  await reply.getByRole("button", { name: "Undo AI change" }).click();
+  await expect(prompt).toBeFocused();
+  await expect(prompt).toHaveValue(/tomorrow morning\. Politely decline\.$/);
 });
 
 test("Dictation fills an editable AI prompt and only Write changes the message", async ({ page }) => {
@@ -48,16 +95,13 @@ test("Dictation fills an editable AI prompt and only Write changes the message",
   await mic.click();
   await expect(stop).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Write", exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: /^Send(?! later)/ })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /^Send/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(prompt).toHaveCount(0);
   await toggle.click();
   await expect(prompt).toHaveValue("Reply with");
   await mic.click();
-  await expect(stop).toBeVisible();
-  // Wait for a real chunk from Chromium's synthetic device before stopping.
-  await page.waitForTimeout(350);
-  await stop.click();
+  await finishDictation(stop);
   await expect(prompt).toHaveValue(
     "Reply with Thanks for sending this over. I will take a look tomorrow morning.",
   );

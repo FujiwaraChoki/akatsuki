@@ -42,9 +42,11 @@ import { correspondentsFor, otherAddresses, useMemory } from "../ai/memory.ts";
 import { loadAi } from "../ai/module.ts";
 import { ensureBodies, threadForAi, visibleText } from "../ai/thread.ts";
 import { useAi, useAiStream } from "../ai/useAi.ts";
+import { notifyExtensions } from "../app/extensions.ts";
 import { useBackend, useBodies } from "../backend/context.tsx";
 import type { IdentityView, MailAccountView, MessageMeta, MeView } from "../backend/types.ts";
 import {
+  IconAgent,
   IconArrowRight,
   IconChevronDown,
   IconClose,
@@ -73,7 +75,7 @@ import {
   sendProblem,
   switchReplyMode,
 } from "./model.ts";
-import { QuickSend, type ReplyMode, ReplyOptions, WritingTools } from "./QuickBar.tsx";
+import { QuickSend, REPLY_PROMPT, type ReplyMode, ReplyOptions, WritingTools } from "./QuickBar.tsx";
 import { RecipientField } from "./RecipientField.tsx";
 import { DraftSaver, type SaveStatus } from "./saver.ts";
 import { type SendDeps, sendDraft } from "./sendFlow.ts";
@@ -144,12 +146,24 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const [problem, setProblem] = useState<string | null>(null);
   const [showQuote, setShowQuote] = useState(false);
   const [picker, setPicker] = useState<null | "snippet" | "later">(null);
-  const [aiBar, setAiBar] = useState<null | "write">(null);
+  const canWrite = ai.status("write") === "ready";
+  // Only a fresh reply starts as an instruction. Never reinterpret a draft or a suggested reply as a prompt.
+  const [aiBar, setAiBar] = useState<null | "reply" | "write">(() =>
+    canWrite &&
+    (initial.mode === "reply" || initial.mode === "reply_all") &&
+    !initial.version &&
+    !initial.body &&
+    !initial.attachments.length &&
+    state.request?.kind !== "manual"
+      ? "reply"
+      : null,
+  );
+  const prompting = aiBar === "reply";
   const [panel, setPanel] = useState<null | "rewrite" | "more">(null);
   const laterRef = useRef<HTMLButtonElement>(null);
   const [laterAnchor, setLaterAnchor] = useState<AnchorRect | null>(null);
   const [instruction, setInstruction] = useState("");
-  const [aiUndo, setAiUndo] = useState<string | null>(null);
+  const [aiUndo, setAiUndo] = useState<{ body: string; prompt?: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState(false);
   const [, setFocusTick] = useState(0);
@@ -159,6 +173,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const { expanded, minimized } = state;
   const toRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const aiInputRef = useRef<HTMLTextAreaElement>(null);
   const ccRef = useRef<HTMLInputElement>(null);
   const bccRef = useRef<HTMLInputElement>(null);
   // The field a command acts on takes focus once it is rendered (a palette command closes the palette in the same
@@ -174,13 +189,12 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
           ? ccRef.current
           : which === "bcc"
             ? bccRef.current
-            : bodyRef.current;
+            : (aiInputRef.current ?? bodyRef.current);
     if (!el) return;
     focusNext.current = null;
     el.focus({ preventScroll: true });
   });
   const fileRef = useRef<HTMLInputElement>(null);
-  const aiInputRef = useRef<HTMLTextAreaElement>(null);
   const stream = useAiStream(ai);
   const recipients = otherAddresses([...d.to, ...d.cc], mem.person.addresses);
   const known = backend.useCorrespondents(recipients.length > 0 ? recipients.map((r) => r.email) : null);
@@ -249,7 +263,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   );
   useEffect(() => {
     if (startInBody.current) {
-      const el = bodyRef.current;
+      const el = aiInputRef.current ?? bodyRef.current;
       el?.focus({ preventScroll: true });
       el?.setSelectionRange(0, 0);
     } else toRef.current?.focus({ preventScroll: true });
@@ -376,7 +390,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   });
 
   const send = async (sendAt?: number) => {
-    if (aiBusy || dictating) return;
+    if (aiBar || aiBusy || dictating) return;
     // A double click on the idle arrow must never send the original quote on its own.
     if ((d.mode === "reply" || d.mode === "reply_all") && !d.body.trim() && !d.attachments.length) {
       focusEditor();
@@ -466,6 +480,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         version: r.version,
       };
       saver.replace(next);
+      setAiBar(null);
       setD(next);
     } catch {
       toast({ title: "Couldn't load the other copy. Keep this one, or discard it.", tone: "error" });
@@ -476,6 +491,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const snippets = backend.useSnippets() ?? [];
   const insertAtCursor = useCallback(
     (text: string, replace?: { start: number; end: number }) => {
+      setAiBar(null);
       const el = bodyRef.current;
       edit((cur) => {
         const start = replace?.start ?? el?.selectionStart ?? cur.body.length;
@@ -547,10 +563,10 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   };
   const closePrompt = () => {
     dictation.cancel();
+    if (stream.state.status === "error") stream.cancel();
     setAiBar(null);
     focusField(bodyRef);
   };
-  const canWrite = ai.status("write") === "ready";
   const runWrite = async () => {
     const text = instruction.trim();
     if (!text || !canWrite || aiBusy || dictating) return;
@@ -583,7 +599,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     }
   };
   const runRewrite = (style: "shorter" | "friendlier" | "formal" | "fix") => {
-    if (aiBusy || dictating) return;
+    if (aiBar || aiBusy || dictating) return;
     const el = bodyRef.current;
     const hasSel = el && el.selectionEnd > el.selectionStart;
     const start = hasSel ? el.selectionStart : 0;
@@ -606,16 +622,24 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     if (!t || (stream.state.status !== "running" && stream.state.status !== "done")) return;
     const out = stream.state.text;
     const body = t.before.slice(0, t.start) + out + t.before.slice(t.end);
-    setD((cur) => (cur.body === body ? cur : { ...cur, body }));
-    if (stream.state.status === "done") {
-      aiTarget.current = null;
-      edit({ body });
-      setAiUndo(t.before);
-      setAiBar(null);
-      setInstruction("");
-      focusField(bodyRef, t.start + out.length);
+    // Inline prompts preview the stream in place. Only the completed reply enters the draft.
+    if (stream.state.status === "running") {
+      if (!prompting) setD((cur) => (cur.body === body ? cur : { ...cur, body }));
+      return;
     }
-  }, [stream.state, edit]);
+    aiTarget.current = null;
+    if (!out.trim()) {
+      setD((cur) => ({ ...cur, body: t.before }));
+      setProblem("No draft was returned. Try again.");
+      focusField(t.kind === "write" ? aiInputRef : bodyRef);
+      return;
+    }
+    edit({ body });
+    setAiUndo({ body: t.before, ...(prompting && { prompt: instruction }) });
+    setAiBar(null);
+    setInstruction("");
+    focusField(bodyRef, t.start + out.length);
+  }, [stream.state, edit, prompting, instruction]);
   // A failed write keeps its instruction field for another try; a failed rewrite returns to the body.
   useEffect(() => {
     if (stream.state.status !== "error") return;
@@ -636,7 +660,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     if (t.kind === "write") queueMicrotask(() => aiInputRef.current?.focus());
     else focusField(bodyRef);
   };
-  const canRewrite = ai.status("rewrite") === "ready" && !!d.body.trim();
+  const canRewrite = !aiBar && ai.status("rewrite") === "ready" && !!d.body.trim();
   const canDictate = !aiBar && (dictating || (dictationSupported() && ai.status("dictation") === "ready"));
 
   const focusEditor = () => {
@@ -654,6 +678,8 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     setPreview(false);
     const updated = switchReplyMode(d, mode, thread, { accounts, identities, myEmails });
     if (updated !== d) {
+      if (mode === "forward" && prompting) setAiBar(null);
+      if (d.mode === "forward" && canWrite && !d.body && !touched.current) setAiBar("reply");
       edit(updated, { system: true });
       setDetails(mode === "forward" || updated.to.length === 0);
     }
@@ -667,8 +693,16 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
 
   // ───────────── keyboard ─────────────
   const handlers: Record<string, () => void> = {
-    "compose.send": () => void send(),
-    "compose.sendLater": () => openLater(),
+    ...(aiBar
+      ? { "composer:generate": () => void runWrite() }
+      : {
+          "compose.send": () => void send(),
+          "compose.sendLater": openLater,
+          "composer:rewrite:shorter": () => rewriteFromCommand("shorter"),
+          "composer:rewrite:friendlier": () => rewriteFromCommand("friendlier"),
+          "composer:rewrite:formal": () => rewriteFromCommand("formal"),
+          "composer:rewrite:fix": () => rewriteFromCommand("fix"),
+        }),
     "compose.discard": () => void discard(),
     "compose.close": () => {
       if (picker) return setPicker(null);
@@ -678,7 +712,9 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       if (aiBar) return closePrompt();
       void close();
     },
-    "compose.snippet": () => setPicker("snippet"),
+    "compose.snippet": () => {
+      if (!aiBusy && !dictating) setPicker("snippet");
+    },
     "compose.attach": () => fileRef.current?.click(),
     "compose.cc": () => {
       setDetails(true);
@@ -693,7 +729,8 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     "compose.aiWrite": () => {
       if (aiBusy || dictating) return;
       setPanel(null);
-      setAiBar("write");
+      setPreview(false);
+      setAiBar((d.mode === "reply" || d.mode === "reply_all") && !d.body ? "reply" : "write");
       focusField(aiInputRef, aiBar ? undefined : instruction.length);
     },
     "compose.expand": () => {
@@ -701,12 +738,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       focusEditor();
     },
     "composer:focus": focusEditor,
-    // Palette-only (D-289): rewrite the selection or the whole body, dictation.
-    "composer:rewrite:shorter": () => rewriteFromCommand("shorter"),
-    "composer:rewrite:friendlier": () => rewriteFromCommand("friendlier"),
-    "composer:rewrite:formal": () => rewriteFromCommand("formal"),
-    "composer:rewrite:fix": () => rewriteFromCommand("fix"),
-    ...(dictationSupported() && { "composer:dictate": toggleDictation }),
+    ...(dictationSupported() && { [aiBar ? "composer:dictatePrompt" : "composer:dictate"]: toggleDictation }),
   };
   useLayoutEffect(() => {
     composerCommands.current = handlers;
@@ -714,6 +746,8 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       composerCommands.current = null;
     };
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the palette must switch with the editor mode
+  useEffect(notifyExtensions, [aiBar]);
 
   // One-shot requests from outside (palette, instant replies).
   const lastReq = useRef(0);
@@ -723,14 +757,23 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     lastReq.current = r.seq;
     if (r.kind === "reply" || r.kind === "reply_all" || r.kind === "forward") changeMode(r.kind);
     else if (r.kind === "attach") fileRef.current?.click();
-    else if (r.kind === "more") setPanel("more");
+    else if (r.kind === "dictate_prompt" && prompting) {
+      // Start after mount so React's development effect replay can't tear down the recording.
+      queueMicrotask(() => {
+        if (aiInputRef.current && composer.get().request?.seq === r.seq) toggleDictation();
+      });
+    } else if (r.kind === "more") setPanel("more");
     else if (r.kind === "recipients") {
       focusNext.current = "to";
       setDetails(true);
-    } else if (r.kind === "snippet") setPicker("snippet");
-    else if (r.kind === "send_later") setPicker("later");
+    } else if (r.kind === "snippet") handlers["compose.snippet"]!();
+    else if (r.kind === "send_later") openLater();
     else if (r.kind === "ai_write") handlers["compose.aiWrite"]!();
-    else if (r.kind === "insert" && r.text) insertAtCursor(r.text);
+    else if (r.kind === "insert" && r.text) {
+      if (aiBusy) stopAi();
+      if (dictating) dictation.cancel();
+      insertAtCursor(r.text);
+    }
   });
 
   const onDrop = (e: DragEvent) => {
@@ -747,7 +790,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const statusText = status === "pending" && saver.current().version === 0 ? "" : STATUS_TEXT[status];
 
   function openLater() {
-    if (aiBusy || dictating) return;
+    if (aiBar || aiBusy || dictating) return;
     const r = (
       laterRef.current ?? rootRef.current?.querySelector(".ak-compose__footer")
     )?.getBoundingClientRect();
@@ -759,9 +802,9 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     quick &&
     (fields ||
       preview ||
-      !!aiBar ||
+      aiBar === "write" ||
       aiUndo !== null ||
-      dictating ||
+      (dictating && !prompting) ||
       status === "error" ||
       status === "conflict" ||
       !!problem ||
@@ -769,7 +812,9 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       stream.state.status === "error" ||
       mic === "error" ||
       panel === "rewrite");
-  useQuickLayout(rootRef, bodyRef, quick, stacked, d.body);
+  const promptText =
+    prompting && stream.state.status === "running" && stream.state.text ? stream.state.text : instruction;
+  useQuickLayout(rootRef, prompting ? aiInputRef : bodyRef, quick, stacked, prompting ? promptText : d.body);
 
   const statusLabel = (
     <span className="ak-compose__status" aria-live="polite" data-status={status}>
@@ -793,6 +838,93 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     />
   );
   const blocked = aiBusy || dictating;
+  const micStatus = recording ? "Listening…" : mic === "starting" ? "Starting…" : "Transcribing…";
+  const generateLabel = aiBusy ? "Stop writing" : prompting ? "Draft reply" : "Write";
+  const promptActions = (
+    <>
+      {!aiBusy && dictationSupported() && (dictating || ai.status("dictation") === "ready") && (
+        <IconButton
+          className="ak-compose__mic"
+          data-recording={recording || undefined}
+          label={recording ? "Stop dictation" : dictating ? "Cancel dictation" : "Dictate prompt"}
+          icon={recording ? <IconStop /> : dictating ? <IconClose /> : <IconMic />}
+          onClick={toggleDictation}
+        />
+      )}
+      {!dictating && (
+        <Button
+          key={generateLabel}
+          className={prompting ? "ak-quick__send" : "ak-compose__generate"}
+          variant="ink"
+          size="sm"
+          icon={
+            aiBusy ? (
+              <IconStop />
+            ) : (
+              <IconArrowRight
+                className="ak-rot-up"
+                width={prompting ? 19 : 16}
+                height={prompting ? 19 : 16}
+              />
+            )
+          }
+          aria-label={generateLabel}
+          title={generateLabel}
+          type={aiBusy ? "button" : "submit"}
+          form="ak-write-form"
+          onClick={(e) => {
+            if (e.detail > 1 || aiBusy) e.preventDefault();
+            if (e.detail <= 1 && aiBusy) stopAi();
+          }}
+          disabled={!aiBusy && (!canWrite || !instruction.trim())}
+        />
+      )}
+    </>
+  );
+  const promptForm = aiBar && (
+    <form
+      id="ak-write-form"
+      className={prompting ? "ak-reply-prompt" : "ak-compose__ai"}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void runWrite();
+      }}
+    >
+      {prompting && <IconAgent />}
+      <label className="ak-visually-hidden" htmlFor="ak-compose-ai">
+        Write with AI
+      </label>
+      <textarea
+        id="ak-compose-ai"
+        ref={aiInputRef}
+        className={prompting ? "ak-compose__text" : "ak-compose__ai-input"}
+        placeholder={dictating ? "" : prompting ? REPLY_PROMPT : "What should I write?"}
+        rows={1}
+        value={promptText}
+        onChange={(e) => {
+          if (mic === "error") dictation.cancel();
+          setProblem(null);
+          setInstruction(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          // Enter submits the prompt. Never let the mail send shortcut through from here.
+          if (e.key !== "Enter") return;
+          e.stopPropagation();
+          if (e.nativeEvent.isComposing || e.shiftKey) return;
+          e.preventDefault();
+          if (!e.repeat) e.currentTarget.form?.requestSubmit();
+        }}
+        readOnly={blocked}
+        aria-busy={blocked || undefined}
+      />
+      {dictating && (
+        <span role="status" className="ak-compose__mic-status">
+          {micStatus}
+        </span>
+      )}
+      {!prompting && promptActions}
+    </form>
+  );
   const changePreview = () => {
     setPreview(!preview);
     if (preview) focusField(bodyRef);
@@ -802,6 +934,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       ref={rootRef}
       className={quick ? "ak-compose ak-replybox" : "ak-compose"}
       data-docked={dock ?? undefined}
+      data-prompt={prompting || undefined}
       data-presentation={minimized ? "minimized" : expanded ? "expanded" : "normal"}
       data-stacked={stacked || undefined}
       role="dialog"
@@ -938,6 +1071,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
 
       {quick && options}
       <div className="ak-compose__body">
+        {prompting && promptForm}
         <label htmlFor="ak-compose-body" className="ak-visually-hidden">
           Message
         </label>
@@ -953,7 +1087,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         <textarea
           id="ak-compose-body"
           ref={bodyRef}
-          hidden={preview}
+          hidden={preview || prompting}
           className="ak-compose__text"
           value={d.body}
           readOnly={aiBusy}
@@ -970,12 +1104,12 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
             }
           }}
         />
-        {fields && identity?.signatureHtml && (
+        {!prompting && fields && identity?.signatureHtml && (
           <div className="ak-compose__signature" title="Signature">
             {htmlToText(identity.signatureHtml)}
           </div>
         )}
-        {fields && d.quoteOf && (
+        {!prompting && fields && d.quoteOf && (
           <div className="ak-compose__quote">
             {d.quoted === null ? (
               <span className="ak-compose__hint">
@@ -1038,67 +1172,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         </p>
       )}
 
-      {aiBar === "write" && (
-        <div className="ak-compose__ai">
-          <label className="ak-visually-hidden" htmlFor="ak-compose-ai">
-            Write with AI
-          </label>
-          <textarea
-            id="ak-compose-ai"
-            ref={aiInputRef}
-            className="ak-compose__ai-input"
-            placeholder={dictating ? "" : "What should I write?"}
-            rows={1}
-            value={instruction}
-            onChange={(e) => {
-              if (mic === "error") dictation.cancel();
-              setInstruction(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              // Enter runs the prompt. Never let the mail send shortcut through from here.
-              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-              e.stopPropagation();
-              if (e.shiftKey) return;
-              e.preventDefault();
-              void runWrite();
-            }}
-            readOnly={aiBusy || dictating}
-            aria-busy={aiBusy || dictating || undefined}
-          />
-          {dictating && (
-            <span role="status" className="ak-compose__mic-status">
-              {recording ? "Listening…" : mic === "starting" ? "Starting…" : "Transcribing…"}
-            </span>
-          )}
-          {!aiBusy && dictationSupported() && (
-            <IconButton
-              className="ak-compose__mic"
-              data-recording={recording || undefined}
-              label={recording ? "Stop dictation" : dictating ? "Cancel dictation" : "Dictate prompt"}
-              icon={recording ? <IconStop /> : dictating ? <IconClose /> : <IconMic />}
-              onClick={toggleDictation}
-            />
-          )}
-          {!dictating && (
-            <Button
-              className="ak-compose__generate"
-              variant="ink"
-              size="sm"
-              icon={
-                aiBusy ? (
-                  <IconStop />
-                ) : (
-                  <IconArrowRight className="ak-rot-up" width="16" height="16" strokeWidth={2} />
-                )
-              }
-              aria-label={aiBusy ? "Stop writing" : "Write"}
-              title={aiBusy ? "Stop writing" : "Write"}
-              onClick={aiBusy ? stopAi : () => void runWrite()}
-              disabled={!aiBusy && (!canWrite || !instruction.trim())}
-            />
-          )}
-        </div>
-      )}
+      {aiBar === "write" && promptForm}
 
       {panel === "rewrite" && canRewrite && (
         <fieldset className="ak-compose__panel">
@@ -1117,7 +1191,8 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       <footer className="ak-compose__footer">
         <WritingTools
           onAttach={() => fileRef.current?.click()}
-          onWrite={canWrite ? (aiBar ? closePrompt : handlers["compose.aiWrite"]) : undefined}
+          onManual={prompting ? closePrompt : undefined}
+          onWrite={aiBar ? closePrompt : canWrite ? handlers["compose.aiWrite"] : undefined}
           writing={!!aiBar}
           busy={aiBusy || (dictating && !aiBar)}
         >
@@ -1133,17 +1208,28 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
                 if (panel !== "more") e.preventDefault();
               }}
             >
+              {prompting && (
+                <MenuItem
+                  icon={<IconPaperclip />}
+                  shortcut="compose.attach"
+                  onSelect={handlers["compose.attach"]}
+                >
+                  Attach files
+                </MenuItem>
+              )}
               {quick && (
                 <>
-                  <MenuItem shortcut="compose.sendLater" onSelect={openLater} disabled={blocked}>
-                    Send later
-                  </MenuItem>
+                  {!aiBar && (
+                    <MenuItem shortcut="compose.sendLater" onSelect={openLater} disabled={blocked}>
+                      Send later
+                    </MenuItem>
+                  )}
                   <MenuItem shortcut="compose.expand" onSelect={handlers["compose.expand"]}>
                     {dock === "inline" ? "Open in composer" : "Expand composer"}
                   </MenuItem>
                 </>
               )}
-              <MenuItem shortcut="compose.snippet" onSelect={() => setPicker("snippet")}>
+              <MenuItem shortcut="compose.snippet" onSelect={() => setPicker("snippet")} disabled={blocked}>
                 Insert snippet
               </MenuItem>
               {(preview || !!d.body.trim()) && (
@@ -1218,22 +1304,29 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
               Edit
             </button>
           )}
-          {aiUndo !== null && !aiBusy && (
+          {aiUndo !== null && !aiBar && !blocked && (
             <button
               type="button"
               className="ak-textbutton ak-compose__undo"
               aria-label="Undo AI change"
               onClick={() => {
-                edit({ body: aiUndo });
+                edit({ body: aiUndo.body });
                 setAiUndo(null);
-                focusField(bodyRef);
+                setPreview(false);
+                if (aiUndo.prompt && canWrite && (d.mode === "reply" || d.mode === "reply_all")) {
+                  setInstruction(aiUndo.prompt);
+                  setAiBar("reply");
+                  focusField(aiInputRef, aiUndo.prompt.length);
+                } else focusField(bodyRef);
               }}
             >
               Undo AI
             </button>
           )}
         </span>
-        {quick ? (
+        {aiBar ? (
+          prompting && promptActions
+        ) : quick ? (
           <QuickSend onSend={() => void send()} disabled={blocked} />
         ) : (
           <div className="ak-compose__send">
@@ -1269,7 +1362,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         onOpenChange={(o) => {
           if (!o) {
             setPicker(null);
-            queueMicrotask(() => bodyRef.current?.focus());
+            queueMicrotask(() => (aiInputRef.current ?? bodyRef.current)?.focus());
           }
         }}
         onPick={(item) => applySnippet(item.id)}

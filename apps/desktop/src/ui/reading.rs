@@ -126,6 +126,10 @@ impl Workspace {
                             .font_weight(FontWeight::NORMAL)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.run(sc::THREAD_REPLY, window, cx);
+                                if this.compose.as_ref().is_some_and(|c| c.ai_edit.is_some() || c.dictation.is_some()) {
+                                    return;
+                                }
+                                this.close_ai_bar(window, cx);
                                 if let Some(c) = &mut this.compose {
                                     c.dirty_at = Some(akatsuki_core::time::now_ms());
                                     let b = body_text.clone();
