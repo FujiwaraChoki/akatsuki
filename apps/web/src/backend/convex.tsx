@@ -31,7 +31,7 @@ import {
   useQueries,
   useQuery,
 } from "convex/react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppEnv } from "../env.ts";
 import { wipeLocalData } from "../lib/kv.ts";
 import { undoOptimisticUpdate } from "../mail/undoSnapshots.ts";
@@ -269,7 +269,14 @@ export function createConvexBackend(env: AppEnv): Backend {
     useAuthState() {
       const { isLoading, isAuthenticated } = useConvexAuth();
       const session = authClient.useSession();
-      if (isLoading || (session.isPending && !session.data)) return { status: "loading" };
+      // Returning from the email tab makes Better Auth mark an empty session pending again.
+      // Keep SignIn mounted during that recheck so the address and partial code survive.
+      const [wasSignedOut, setWasSignedOut] = useState(false);
+      useEffect(() => {
+        if (!session.isPending) setWasSignedOut(!session.data);
+      }, [session.isPending, session.data]);
+      if (session.isPending && !session.data) return { status: wasSignedOut ? "signed_out" : "loading" };
+      if (isLoading) return { status: "loading" };
       const user = session.data?.user;
       if (!isAuthenticated || !user) return { status: "signed_out" };
       return { status: "signed_in", user: { id: user.id, email: user.email, name: user.name } };
