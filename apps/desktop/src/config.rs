@@ -148,6 +148,8 @@ pub struct LocalSettings {
     pub endpoints: Endpoints,
     /// Synced settings changed here that `me.updatePrefs` has not confirmed yet.
     pub pending_prefs: crate::vm::prefs::Pending,
+    /// The reader's width beside the list, dragged by its divider (none: the default `38%` of the window).
+    pub reading_width: Option<u32>,
 }
 
 impl Default for LocalSettings {
@@ -161,6 +163,7 @@ impl Default for LocalSettings {
             cache_bodies: true,
             endpoints: Endpoints::default(),
             pending_prefs: crate::vm::prefs::Pending::default(),
+            reading_width: None,
         }
     }
 }

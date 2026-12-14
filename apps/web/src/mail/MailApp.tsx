@@ -83,6 +83,7 @@ import { EmptyView, NoResults, ReadingEmpty } from "./EmptyStates.tsx";
 import { HelpDialog } from "./HelpDialog.tsx";
 import { ListPicker, type PickerItem } from "./ListPicker.tsx";
 import { openOriginalTab, originalPage } from "./original.ts";
+import { PaneResizer } from "./PaneResizer.tsx";
 import { SearchBar } from "./SearchBar.tsx";
 import { countKeys, Sidebar, visibleLabels } from "./Sidebar.tsx";
 import { StatusPill } from "./StatusPill.tsx";
@@ -1247,7 +1248,7 @@ export function MailApp({ route, me }: MailAppProps) {
             />
           )}
         </section>
-        <section className="ak-reading" aria-label="Reading pane">
+        <section className="ak-reading" id="ak-reading" aria-label="Reading pane">
           {openId && (
             <div className="ak-backbar">
               <button type="button" className="ak-backbar__button" onClick={closeThread}>
@@ -1284,6 +1285,7 @@ export function MailApp({ route, me }: MailAppProps) {
             )}
           </ErrorBoundary>
         </section>
+        {!isHome && <PaneResizer />}
       </main>
       <StatusPill accounts={accounts} />
       <ErrorBoundary resetKey={openId ?? cursorId ?? ""} fallback={() => null}>

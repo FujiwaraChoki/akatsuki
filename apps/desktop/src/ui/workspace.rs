@@ -8,8 +8,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
-    Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable, KeyDownEvent,
+    ScrollHandle, Subscription, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use jiff::tz::TimeZone;
 
@@ -902,8 +902,48 @@ impl Workspace {
 
     // ───────────── keys ─────────────
 
-    pub(super) fn reading_width(width: f32) -> f32 {
-        (width * 0.38).clamp(420., 720.)
+    /// The reader beside the list: the width its divider was dragged to, else 38% of the window (420–720), and
+    /// never under `READING_MIN` or so wide that the list drops under `LIST_MIN`.
+    pub(super) fn reading_width(&self, width: f32) -> f32 {
+        let max = (width - akatsuki_tokens::layout::SIDEBAR_WIDTH - LIST_MIN).max(READING_MIN);
+        self.settings
+            .reading_width
+            .map_or_else(|| (width * 0.38).clamp(420., 720.), |w| w as f32)
+            .clamp(READING_MIN, max)
+    }
+
+    /// The list/reader divider: a 9 px strip over the reader's hairline with a short dawn pill in its middle.
+    /// Drag to resize, double-click for the default width.
+    fn render_reading_divider(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .id("reading-divider")
+            .group("reading-divider")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-5.))
+            .w(px(9.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .on_drag(ReadingDivider, |_, _, _, cx| cx.new(|_| gpui::EmptyView))
+            .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                if e.click_count() >= 2 {
+                    this.settings.reading_width = None;
+                    this.save_settings();
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(28.))
+                    .rounded_full()
+                    .bg(t.dawn)
+                    .group_hover("reading-divider", |s| s.w(px(4.)).h(px(44.))),
+            )
     }
 
     /// List and reader side by side (§5.1: from 1100 px).
@@ -1848,7 +1888,7 @@ impl Workspace {
         // Use the whole area for mail until there is something to show beside it.
         let wide = self.three_panes(window);
         let read_side = wide && !on_home && self.vm.open.is_some();
-        let slot = if read_side { Self::reading_width(width) } else { 0. };
+        let slot = if read_side { self.reading_width(width) } else { 0. };
         let main = if on_home && self.vm.open.is_none() {
             self.render_home(window, cx)
         } else if self.vm.open.is_some() && !read_side {
@@ -1862,7 +1902,17 @@ impl Workspace {
                 .size_full()
                 .flex()
                 .child(div().flex_1().min_w(px(0.)).h_full().child(main))
-                .child(div().w(px(slot)).flex_none().h_full().border_l_1().border_color(t.line).child(side))
+                .child(
+                    div()
+                        .relative()
+                        .w(px(slot))
+                        .flex_none()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(t.line)
+                        .child(side)
+                        .child(self.render_reading_divider(cx)),
+                )
                 .into_any_element()
         } else {
             main
@@ -1901,10 +1951,27 @@ impl Render for Workspace {
             .text_color(t.fg)
             .font_family(crate::theme::fonts::SANS)
             .text_size(px(crate::theme::styles::BODY.size))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ReadingDivider>, window, cx| {
+                let width = f32::from(window.viewport_size().width);
+                let wanted = (width - f32::from(e.event.position.x)).round().max(0.) as u32;
+                this.settings.reading_width = Some(wanted);
+                // Store what is drawn, so a drag past either limit does not leave a width that cannot be seen.
+                this.settings.reading_width = Some(this.reading_width(width) as u32);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(|this, _: &ReadingDivider, _, _| this.save_settings()))
             .child(root)
             .children(overlays)
     }
 }
+
+/// What the list/reader divider drags (`render_reading_divider`).
+pub(crate) struct ReadingDivider;
+
+/// The reader never gets narrower than this when dragged.
+const READING_MIN: f32 = 360.;
+/// Nor does it leave the list narrower than this.
+const LIST_MIN: f32 = 320.;
 
 /// Toasts are sentences: one rule for every message, however it was built ("Sent" → "Sent.").
 pub(crate) fn sentence(text: String) -> String {

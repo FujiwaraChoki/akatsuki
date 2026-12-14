@@ -1002,6 +1002,49 @@ select.ak-input {
   outline: 2px solid var(--ak-focus-color);
   outline-offset: -2px;
 }
+/* The list/reader divider (PaneResizer): a 9px hit strip centred on the reader's hairline, and in its middle the
+   one mark it draws, a short dawn pill. It lives in the shell grid beside the reader, so it does not scroll. */
+.ak-resizer {
+  grid-row: 3;
+  grid-column: 3;
+  justify-self: start;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 9px;
+  margin-left: -4px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.ak-resizer__grip {
+  width: 3px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--ak-dot);
+  transition:
+    height var(--duration-fast) var(--ease-out),
+    width var(--duration-fast) var(--ease-out);
+}
+.ak-resizer:hover .ak-resizer__grip,
+.ak-shell[data-resizing] .ak-resizer__grip {
+  width: 4px;
+  height: 44px;
+}
+.ak-resizer:focus-visible .ak-resizer__grip {
+  outline: 2px solid var(--ak-focus-color);
+  outline-offset: 2px;
+}
+/* While dragging, the whole window resizes: no text selection, no hover on rows, frames do not eat the pointer. */
+.ak-shell[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+.ak-shell[data-resizing] .ak-listpane,
+.ak-shell[data-resizing] .ak-reading {
+  pointer-events: none;
+}
 .ak-reading__empty {
   height: 100%;
   padding: var(--space-3);
@@ -1557,6 +1600,9 @@ button.ak-message__head:hover .ak-message__date {
   }
   .ak-topbar {
     grid-column: 2;
+  }
+  .ak-resizer {
+    display: none;
   }
   .ak-reading {
     display: none;

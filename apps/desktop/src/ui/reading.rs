@@ -505,7 +505,7 @@ impl Workspace {
         let ai = self.render_ai_panel(cx);
         let width = f32::from(window.viewport_size().width);
         let reader_width = if !narrow && self.vm.folder != Folder::Home {
-            Self::reading_width(width)
+            self.reading_width(width)
         } else {
             width - akatsuki_tokens::layout::SIDEBAR_WIDTH
         };
