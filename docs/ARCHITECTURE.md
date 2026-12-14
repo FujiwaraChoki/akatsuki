@@ -1803,8 +1803,8 @@ pub enum ActorCmd {
 
    From here on, deltas run concurrently at higher priority, so nothing is missed during an initial sync that may take hours.
 2. **InboxFirst**:
-   - The first 25 inbox threads are committed in a single mutation, so the first paint comes within seconds. The rest follow in batches of 100.
-   - Gmail: `threads.list labelIds=INBOX`, then `threads.get format=metadata` with `metadataHeaders` `From, To, Cc, Bcc, Reply-To, Subject, Date, Message-ID, In-Reply-To, References, List-Id, List-Unsubscribe, List-Unsubscribe-Post, Precedence, Content-Type, Authentication-Results`, through HTTP batch (50 per batch).
+   - The first 25 inbox threads are committed in a single mutation, so the first paint comes within seconds. The rest follow in batches of up to 100. Gmail limits inbox and window pages to 25 threads so a retry repeats less work.
+   - Gmail: `threads.list labelIds=INBOX`, then `threads.get format=metadata` with `metadataHeaders` `From, To, Cc, Bcc, Reply-To, Subject, Date, Message-ID, In-Reply-To, References, List-Id, List-Unsubscribe, List-Unsubscribe-Post, Precedence, Content-Type, Authentication-Results`, in sequential HTTP batches of up to 10 by default.
    - Graph: delta on the Inbox folder.
    - IMAP: `UID SEARCH ALL` on INBOX, newest first, with `UID FETCH (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (...)] BODY.PEEK[<text part>]<0.1024>)`.
 3. **Window**: everything after `windowStartAt` (now − 90 d), including Sent, Drafts, Starred and Snoozed. Status becomes `live` when this phase ends.
@@ -1818,7 +1818,7 @@ pub enum ActorCmd {
    2. Re-list the window.
    3. Re-fetch only threads that are missing or whose provider version moved.
    4. Delete Convex threads inside the window that the listing no longer has.
-   5. Commit H′.
+   5. Commit H′ and immediately fetch changes since H′. A retry during the scan resumes from the last successful page in memory.
 
    On IMAP, a UIDVALIDITY change drops that folder's `imapLocations` and re-attaches messages to existing threads by `rfcMessageId`, so thread ids stay stable.
 
@@ -1844,7 +1844,7 @@ pub enum ActorCmd {
   - `CATEGORY_*` map to `l:` with `kind:"category"`.
   - User labels map to `l:`.
   - The user label `Akatsuki/Snoozed` maps to `sys:snoozed`.
-- Delta: `history.list(startHistoryId, historyTypes=messageAdded,messageDeleted,labelAdded,labelRemoved)`. The touched thread ids are then fetched with `threads.get format=metadata`.
+- Delta: `history.list(startHistoryId, historyTypes=messageAdded,messageDeleted,labelAdded,labelRemoved)`. The worker requests one page of up to 50 history records per step, fetches the touched threads with `threads.get format=metadata`, and commits the cursor with the last write for that step.
 - `hasAttachments`: a `multipart/mixed` `Content-Type`, plus an id sweep `messages.list q="has:attachment after:<window>"` during the window phase.
 - Ops:
   - A delta that touches `sys:trash` uses `threads.trash` / `threads.untrash`.

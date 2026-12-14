@@ -591,6 +591,68 @@ async fn expired_cursor_resyncs_the_window_and_commits_a_new_baseline() {
 }
 
 #[tokio::test]
+async fn throttled_resync_retries_the_failed_page_and_replays_new_changes() {
+    let p = FakeProvider::gmail();
+    p.add_thread(thread("first", 5, &["INBOX"]), true);
+    p.add_thread(thread("second", 4, &[]), false);
+    p.st().page_size = 1;
+    p.st().history = 900;
+    p.st().changes.push_back(Err(ProviderError::CursorExpired));
+    let mut h = harness(AccountStatus::InitialSync, Some("100"), p);
+    // Expired history, new baseline, first page.
+    for _ in 0..3 {
+        let r = h.actor.step(WorkKind::Delta).await;
+        assert!(h.actor.after_step(r).await.is_none());
+    }
+    h.provider
+        .st()
+        .list_errors
+        .push_back(ProviderError::RateLimited { retry_after: None, scope: akatsuki_providers::LimitScope::Account });
+    let r = h.actor.step(WorkKind::Delta).await;
+    assert!(r.is_err());
+    assert!(h.actor.after_step(r).await.is_none());
+    assert!(h.convex.st().cursors.is_empty());
+    h.actor.pause_until = None;
+    h.actor.step(WorkKind::Delta).await.unwrap();
+    assert_eq!(h.actor.phase(), &AccountPhase::Live);
+    assert!(h.actor.queue.delta_due);
+    let st = h.convex.st();
+    assert_eq!(st.cursors, vec![CursorUpdate::Gmail { history_id: "900".into() }]);
+    assert_eq!(st.upserts.len(), 2);
+    assert_eq!(st.upserts[1].threads[0].provider_thread_id, "second");
+}
+
+#[tokio::test]
+async fn resumed_gmail_renews_expired_watch_before_catch_up() {
+    let mut h = harness(AccountStatus::InitialSync, Some("100"), FakeProvider::gmail());
+    let config = Arc::make_mut(&mut h.actor.config);
+    config.push = crate::config::PushMode::On;
+    config.public_base_url = Some("https://sync.example.com".into());
+    config.gmail_topic = true;
+    h.actor.watch = Some(akatsuki_providers::WatchState {
+        kind: WatchKind::GmailWatch,
+        external_id: None,
+        expires_at: 1,
+        client_state: None,
+    });
+    let task = tokio::spawn(h.actor.run());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !h.provider.st().calls.contains(&"list_window") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    h.tx.send(ActorMsg::Cmd(ActorCmd::Shutdown)).unwrap();
+    assert_eq!(task.await.unwrap(), ExitReason::Released);
+    let st = h.provider.st();
+    assert_eq!(st.watch_calls, 1);
+    let position = |name| st.calls.iter().position(|call| *call == name).unwrap();
+    assert!(position("watch") < position("changes_since"));
+    assert_eq!(h.convex.st().watches[0].watch_kind, WatchKind::GmailWatch);
+}
+
+#[tokio::test]
 async fn auth_errors_park_the_account_until_reconnect() {
     let p = FakeProvider::gmail();
     p.st().changes.push_back(Err(ProviderError::Auth { reauth_required: true }));

@@ -129,7 +129,8 @@ async fn baseline_reads_the_profile_history_id() {
 
 #[tokio::test]
 async fn changes_since_follows_pages_and_ends_at_the_head() {
-    let (server, p, _) = setup().await;
+    let (server, mut p, _) = setup().await;
+    p.cfg.history_pages_per_call = 2;
     mount_labels(&server).await;
     p.list_labels().await.unwrap(); // known labels: Label_99 is new
     Mock::given(method("GET"))
@@ -147,7 +148,7 @@ async fn changes_since_follows_pages_and_ends_at_the_head() {
         .and(query_param("historyTypes", "messageDeleted"))
         .and(query_param("historyTypes", "labelAdded"))
         .and(query_param("historyTypes", "labelRemoved"))
-        .and(query_param("maxResults", "500"))
+        .and(query_param("maxResults", "50"))
         .respond_with(json(HISTORY_1))
         .expect(1)
         .mount(&server)
@@ -164,17 +165,8 @@ async fn changes_since_follows_pages_and_ends_at_the_head() {
 #[tokio::test]
 async fn changes_since_stops_after_the_page_budget_with_a_resumable_cursor() {
     let (server, p, _) = setup().await;
-    let mut cfg = config(&server);
-    cfg.history_pages_per_call = 1;
-    let p2 = GmailProvider::new(
-        cfg,
-        std::sync::Arc::new(CountingTokens::default()),
-        std::sync::Arc::new(AccountQuota::standalone()),
-        reqwest::Client::new(),
-    );
-    drop(p);
     Mock::given(method("GET")).and(path(format!("{USER}/history"))).respond_with(json(HISTORY_1)).mount(&server).await;
-    let page = p2.changes_since(&Cursor::Gmail { history_id: 4_821_000 }).await.unwrap();
+    let page = p.changes_since(&Cursor::Gmail { history_id: 4_821_000 }).await.unwrap();
     assert!(page.more);
     assert_eq!(page.next, Cursor::Gmail { history_id: 4_821_003 }, "resume after the last record seen");
     assert_eq!(page.touched_threads, ids(&["t-1", "t-2"]));
@@ -213,6 +205,7 @@ async fn list_window_inbox_and_since() {
     Mock::given(method("GET"))
         .and(path(format!("{USER}/threads")))
         .and(query_param("labelIds", "INBOX"))
+        .and(query_param("maxResults", "25"))
         .and(query_param("pageToken", "p1"))
         .respond_with(json(r#"{"threads":[{"id":"t-a","snippet":"x","historyId":"9"},{"id":"t-b","snippet":"y","historyId":"8"}],"nextPageToken":"p2","resultSizeEstimate":201}"#))
         .mount(&server)
@@ -400,6 +393,24 @@ async fn fetch_threads_splits_into_batches_of_the_configured_size() {
         .await;
     let t = p.fetch_threads(&ids(&["t1", "t2", "t5"]), FetchDepth::Metadata).await.unwrap();
     assert_eq!(t.len(), 3);
+}
+
+#[tokio::test]
+async fn throttled_first_batch_stops_further_requests_for_the_page() {
+    let (server, p, _) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/batch/gmail/v1"))
+        .and(body_string_contains("Content-ID: <item10>"))
+        .respond_with(gmail_error(429, "userRateLimitExceeded", "Try again later").set_delay(Duration::from_millis(20)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let page: Vec<_> = (0..25).map(|n| RemoteThreadId(format!("t{n}"))).collect();
+    let err = p.fetch_threads(&page, FetchDepth::Metadata).await.unwrap_err();
+    assert!(matches!(err, ProviderError::RateLimited { .. }));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(String::from_utf8_lossy(&requests[0].body).matches("Content-ID:").count(), 10);
 }
 
 #[tokio::test]

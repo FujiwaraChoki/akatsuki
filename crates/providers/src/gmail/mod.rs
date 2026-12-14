@@ -6,7 +6,7 @@
 //!   `Auth { reauth_required: true }`.
 //! - **Sync**: `baseline` reads `users.getProfile.historyId`; `changes_since` pages through
 //!   `history.list` and returns touched threads (re-fetched with `threads.get format=metadata`
-//!   in HTTP batches of 50); a 404 on `startHistoryId` is `CursorExpired` (full resync, §9.3).
+//!   in sequential HTTP batches of 10). A 404 on `startHistoryId` is `CursorExpired` (full resync, §9.3).
 //! - **Push**: `users.watch` to `GMAIL_PUBSUB_TOPIC` when configured. Without a topic, or when
 //!   Gmail refuses the watch (Pub/Sub not set up, billing not linked), `watch` returns `None` and
 //!   the engine polls `changes_since` every [`GmailProvider::poll_interval`] (60 s). Polling is a
@@ -94,7 +94,7 @@ pub struct GmailConfig {
     pub pubsub_topic: Option<String>,
     /// Poll interval without push (§9.6: 60 s).
     pub poll_every: Duration,
-    /// Calls per HTTP batch (§9.3: 50; Google allows 100).
+    /// Calls per HTTP batch. Each part counts toward concurrent mailbox requests.
     pub batch_size: usize,
     /// `maxResults` for thread and message lists (≤ 500).
     pub list_page_size: u32,
@@ -119,10 +119,11 @@ impl Default for GmailConfig {
             user_id: "me".into(),
             pubsub_topic: None,
             poll_every: Duration::from_secs(60),
-            batch_size: 50,
+            batch_size: 10,
             list_page_size: 100,
-            history_page_size: 500,
-            history_pages_per_call: 10,
+            // Commit a resumable cursor frequently even after a long outage.
+            history_page_size: 50,
+            history_pages_per_call: 1,
             batch_modify_min_threads: 2,
             upload_threshold: 4 * 1024 * 1024,
         }
@@ -404,14 +405,11 @@ impl GmailProvider {
         let mut seen = HashSet::new();
         let ids: Vec<&RemoteThreadId> = ids.iter().filter(|i| seen.insert(i.0.clone())).collect();
         let chunk_size = self.cfg.batch_size.clamp(1, 100);
-        let chunks: Vec<Vec<Call>> = ids
-            .chunks(chunk_size)
-            .map(|chunk| chunk.iter().map(|id| self.thread_call(&id.0, depth, lane)).collect())
-            .collect();
-        let mut stream =
-            futures::stream::iter(chunks).map(|calls| async move { self.client.batch_get(&calls).await }).buffered(4);
-        while let Some(batch_res) = stream.next().await {
-            for r in batch_res? {
+        // Gmail can throttle individual parts. Finish each batch before sending the next
+        // so a large page cannot fan out into hundreds of concurrent requests.
+        for chunk in ids.chunks(chunk_size) {
+            let calls: Vec<_> = chunk.iter().map(|id| self.thread_call(&id.0, depth, lane)).collect();
+            for r in self.client.batch_get(&calls).await? {
                 match r {
                     Ok(bytes) => {
                         let t: Thread = serde_json::from_slice(&bytes)
@@ -946,7 +944,8 @@ impl MailProvider for GmailProvider {
     }
 
     async fn list_window(&self, req: &WindowRequest) -> Result<WindowPage, ProviderError> {
-        let size = self.cfg.list_page_size.clamp(1, 500).to_string();
+        // Keep sync retries small without reducing interactive search results.
+        let size = self.cfg.list_page_size.clamp(1, 25).to_string();
         match req {
             WindowRequest::Inbox { page } => {
                 let call = Call::get(&["threads"], Method::ThreadsList, Lane::Sync)

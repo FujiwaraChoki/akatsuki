@@ -474,6 +474,10 @@ impl AccountActor {
 
     /// Runs until shutdown, lease loss, removal or a restart request.
     pub async fn run(mut self) -> ExitReason {
+        // A resumed actor skips baseline_step, including its initial watch scheduling.
+        if self.cursor.is_some() && self.push_active() && self.account.provider == Provider::Gmail {
+            self.watch_renew_at = Some(Instant::now());
+        }
         let push_task = self.spawn_push();
         self.start_triage();
         self.publish_graph_subscription();
@@ -558,14 +562,17 @@ impl AccountActor {
             let renew_due = self.watch_renew_at.is_some_and(|t| now >= t) && self.phase_is_synced();
             match work {
                 Some(WorkKind::Shutdown) => return ExitReason::Released,
-                Some(kind) => {
-                    let r = self.step(kind).await;
+                // Initial sync and backfill may never go idle. Renew between pages, while
+                // respecting provider pauses and keeping user operations first.
+                _ if renew_due && paused.is_none() && work != Some(WorkKind::ApplyOps) => {
+                    self.watch_renew_at = Some(now + Duration::from_secs(60));
+                    let r = self.ensure_watch().await;
                     if let Some(reason) = self.after_step(r).await {
                         return reason;
                     }
                 }
-                None if renew_due => {
-                    let r = self.ensure_watch().await;
+                Some(kind) => {
+                    let r = self.step(kind).await;
                     if let Some(reason) = self.after_step(r).await {
                         return reason;
                     }
@@ -574,7 +581,7 @@ impl AccountActor {
                     let mut wake = self.next_poll_at;
                     for t in [
                         paused,
-                        self.watch_renew_at,
+                        self.watch_renew_at.filter(|_| paused.is_none() && self.phase_is_synced()),
                         self.backfill_wait_until.filter(|_| backfill_open),
                         match &self.phase {
                             AccountPhase::Backoff { until, .. } => Some(*until),
@@ -669,6 +676,7 @@ impl AccountActor {
             Err(StepError::Provider(ProviderError::RateLimited { retry_after, scope })) => {
                 self.metrics.provider_errors.fetch_add(1, Ordering::Relaxed);
                 let wait = retry_after.unwrap_or(Duration::from_secs(30)).max(Duration::from_secs(1));
+                tracing::warn!(account = %self.account.account_id, ?scope, retry_secs = wait.as_secs(), "sync rate limited");
                 let until = Instant::now() + wait;
                 self.pause_until = Some(until);
                 self.budget.exhausted(now_ms());
@@ -972,7 +980,9 @@ impl AccountActor {
     /// (version-guarded, so unchanged threads are skipped as stale) and nothing is deleted by the
     /// diff; deletions still arrive through later deltas (DECISIONS D-233).
     async fn resync_step(&mut self) -> Result<(), StepError> {
-        let mut state = self.resync.take().unwrap_or(ResyncState { new_cursor: None, page: None });
+        // Leave the previous checkpoint intact until the entire page commits. A transient
+        // failure (including a throttled batch part) must retry this page, not the first.
+        let mut state = self.resync.clone().unwrap_or(ResyncState { new_cursor: None, page: None });
         if state.new_cursor.is_none() {
             self.refresh_labels().await?;
             state.new_cursor = Some(self.provider.baseline().await?);
@@ -995,7 +1005,8 @@ impl AccountActor {
             }
             self.cursor = cursor;
             self.phase = self.phase.clone().next(PhaseEvent::ResyncDone);
-            self.queue.delta_due = false;
+            // Replay changes that arrived while we were listing the window.
+            self.queue.delta_due = true;
             self.resync = None;
         } else {
             self.resync = Some(state);

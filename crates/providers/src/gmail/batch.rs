@@ -1,6 +1,6 @@
 //! Gmail HTTP batch requests (`POST /batch/gmail/v1`, `multipart/mixed`).
 //!
-//! Google allows 100 calls per batch and recommends at most 50 (§9.3 uses 50). Each part is a
+//! Google allows 100 calls per batch and recommends at most 50. Each part is a
 //! complete HTTP request with a path only; each response part answers the request with the same
 //! `Content-ID`, prefixed `response-`, in the same order.
 
