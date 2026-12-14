@@ -1,6 +1,6 @@
 // Pure text helpers for the composer: plain text ↔ HTML, address lists, snippet variables, subjects, quoting.
-// The composer edits plain text (D-280); the HTML part sent to the worker is derived here and re-sanitized by
-// the worker (`crates/mime::compose`, §7.3), which also inserts the identity's signature.
+// Quoted mail stays plain text even when the message body uses Markdown. The worker re-sanitizes
+// the HTML part and inserts the identity's signature (`crates/mime::compose`, §7.3).
 
 export interface Addr {
   name?: string;
@@ -63,7 +63,7 @@ export function textToHtml(text: string): string {
 
 const BLOCK_TAGS = new Set(["P", "DIV", "LI", "TR", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "PRE"]);
 
-/** HTML (snippets, signatures, adopted drafts) → plain text for the editor. Scripts and styles are dropped. */
+/** HTML (snippets, signatures) → plain text for the editor. Scripts and styles are dropped. */
 export function htmlToText(html: string): string {
   if (typeof DOMParser === "undefined") {
     return html

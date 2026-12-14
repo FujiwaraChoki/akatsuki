@@ -43,6 +43,7 @@ AI models and APIs (OpenRouter, Anthropic, OpenAI, Google, Vercel AI Gateway, Ol
 | `jose` | 6.2.12 | MIT | JWT verification and minting |
 | `aws4fetch` | latest at install | MIT | SES API signing from Convex |
 | `react` | latest at install | MIT | web, landing, mobile |
+| ProseMirror (`prosemirror-*`) | 1.x (exact pins in `apps/web/package.json`) | MIT | Rich-text mail composer and Markdown shortcuts |
 | `@radix-ui/react-dialog`, `react-dropdown-menu`, `react-tooltip`, `react-visually-hidden` | 1.3.1, 2.2.1, 1.4.1, 1.2.13 | MIT | `packages/ui` dialogs, menus, tooltips, command palette |
 | `@testing-library/react`, `user-event`, `dom`; `jsdom` | 16.3.3, 14.6.8, 10.4.2; 30.1.3 | MIT | `packages/ui` tests only |
 | `vite` | latest at install | MIT | web |

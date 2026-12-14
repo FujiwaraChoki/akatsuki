@@ -49,7 +49,7 @@ export interface LocalDraft {
   showCc: boolean;
   showBcc: boolean;
   subject: string;
-  /** What the user typed (plain text, D-280). */
+  /** Markdown source for both the rich editor and outgoing HTML (D-141). */
   body: string;
   /** Appended under the body when saved and sent: the reply quote or the forwarded message. */
   quoted: string | null;

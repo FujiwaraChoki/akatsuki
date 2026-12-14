@@ -8,26 +8,54 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
+import type { MarkType } from "prosemirror-model";
 import { splitListItem } from "prosemirror-schema-list";
-import { type Command, EditorState, Selection, TextSelection } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { type Command, EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import "prosemirror-view/style/prosemirror.css";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { markdownSlice, parseMarkdown, schema, serializeMarkdown } from "./editorMarkdown.ts";
+import { markdownSlice, parseMarkdown, schema, serializeMarkdown, validLink } from "./editorMarkdown.ts";
 
 const { nodes, marks } = schema;
 
-// Convert the closing delimiter immediately. Backspace reverses an automatic conversion.
-function inlineRule(pattern: RegExp) {
+// Remove just the delimiters so an inner mark survives a surrounding one.
+// Backspace immediately after a conversion restores the typed characters.
+function inlineRule(pattern: RegExp, type: MarkType) {
   return new InputRule(
     pattern,
     (state, match, from, to) => {
-      const parsed = parseMarkdown(match[0]).firstChild;
-      if (!parsed?.firstChild?.marks.length) return null;
-      return state.tr.replaceWith(from, to, parsed.content).ensureMarks(state.doc.resolve(from).marks());
+      const [, opener, content, href] = match;
+      if (!opener || !content || (href && !validLink(href))) return null;
+      const start = from + opener.length;
+      const end = start + content.length;
+      if (end > to) return null;
+      return state.tr
+        .delete(end, to)
+        .delete(from, start)
+        .addMark(from, from + content.length, type.create(href ? { href } : null))
+        .ensureMarks(state.doc.resolve(from).marks());
     },
     { inCodeMark: false },
   );
+}
+
+// Bare URLs remain editable as text even while the user changes their destination.
+function bareLinks({ doc }: EditorState) {
+  const links: Decoration[] = [];
+  doc.descendants((node, pos, parent) => {
+    if (
+      !node.isText ||
+      parent?.type.spec.code ||
+      marks.code.isInSet(node.marks) ||
+      marks.link.isInSet(node.marks)
+    )
+      return;
+    for (const match of node.text!.matchAll(/(?<![\p{L}\p{N}])https?:\/\/[^\s<>]*[^\s<>.,;:!?'")]/giu)) {
+      const start = pos + match.index;
+      links.push(Decoration.inline(start, start + match[0].length, { class: "ak-message-url" }));
+    }
+  });
+  return DecorationSet.create(doc, links);
 }
 
 // Enter after an opening or closing Markdown fence. Shift-Enter also leaves a code block.
@@ -63,11 +91,12 @@ const plugins = [
       wrappingInputRule(/^> $/, nodes.blockquote),
       wrappingInputRule(/^[-+*] $/, nodes.bullet_list),
       wrappingInputRule(/^(\d{1,9})[.)] $/, nodes.ordered_list, (m) => ({ order: Number(m[1]) })),
-      inlineRule(/(?<!\\)(\*\*|~~|(?<![\p{L}\p{N}])__)\S(?:.*\S)?\1$/u),
-      inlineRule(/(?<![\\*])\*(?!\*)[^*\s](?:[^*]*[^*\s])?\*$/),
-      inlineRule(/(?<![\\_\p{L}\p{N}])_(?!_)[^_\s](?:[^_]*[^_\s])?_$/u),
-      inlineRule(/(?<!\\)`[^`]+`$/),
-      inlineRule(/(?<!\\)\[[^\]]+\]\((?:https?:\/\/|mailto:)[^\s]+\)$/i),
+      inlineRule(/(?<!\\)(\*\*|(?<![\p{L}\p{N}])__)(\S(?:.*\S)?)\1$/u, marks.strong),
+      inlineRule(/(?<!\\)(~~)(\S(?:.*\S)?)~~$/, marks.strike),
+      inlineRule(/(?<![\\*])(\*)([^*\s](?:[^*]*[^*\s])?)\*$/, marks.em),
+      inlineRule(/(?<![\\_\p{L}\p{N}])(_)([^_\s](?:[^_]*[^_\s])?)_$/u, marks.em),
+      inlineRule(/(?<!\\)(`)([^`]+)`$/, marks.code),
+      inlineRule(/(?<!\\)(\[)([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s]+)\)$/i, marks.link),
     ],
   }),
   keymap({
@@ -96,6 +125,16 @@ function createState(body: string, atEnd = false) {
   });
 }
 
+// Unformatted insertions (including dictation) inherit the selection's marks.
+function replaceText(tr: Transaction, text: string) {
+  if (tr.selection.$from.parent.type.spec.code || !text.trim()) return tr.insertText(text);
+  const slice = markdownSlice(text);
+  const first = slice.content.firstChild;
+  if (first?.type === nodes.paragraph && first.textContent === text && !first.firstChild?.marks.length)
+    return tr.insertText(text);
+  return tr.replaceSelection(slice);
+}
+
 export function insertText(view: EditorView, text: string, replaceBefore = 0) {
   const { state } = view;
   const tr = state.tr;
@@ -103,9 +142,7 @@ export function insertText(view: EditorView, text: string, replaceBefore = 0) {
     tr.setSelection(
       TextSelection.create(state.doc, state.selection.from - replaceBefore, state.selection.from),
     );
-  if (text.includes("\n")) tr.replaceSelection(markdownSlice(text));
-  else tr.insertText(text);
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(replaceText(tr, text).scrollIntoView());
 }
 
 // A rewrite streams over the same original selection each time. Document positions
@@ -117,10 +154,7 @@ export function rewriteSelection(view: EditorView) {
   return {
     text: state.doc.textBetween(from, to, "\n\n", "\n"),
     replace(text: string) {
-      const tr = state.tr;
-      if (text.includes("\n")) tr.replaceSelection(markdownSlice(text));
-      else tr.insertText(text);
-      return serializeMarkdown(tr.doc);
+      return serializeMarkdown(replaceText(state.tr, text).doc);
     },
   };
 }
@@ -180,9 +214,15 @@ export function MessageEditor(props: EditorProps) {
           const hit = /;([a-z0-9_-]{1,32})$/i.exec(before);
           return hit ? latest.current.onSnippet(hit[1]!) : false;
         },
+        decorations: bareLinks,
         clipboardTextParser: markdownSlice,
         handleTextInput(view, from, to, text) {
-          if (text.length < 2 || view.composing || view.state.selection.$from.parent.type.spec.code)
+          if (
+            text.length < 2 ||
+            !text.trim() ||
+            view.composing ||
+            view.state.selection.$from.parent.type.spec.code
+          )
             return false;
           const slice = markdownSlice(text);
           if (

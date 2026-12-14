@@ -2886,7 +2886,8 @@ details[open] > .ak-settings__summary {
   padding: 0;
   background: none;
 }
-.ak-message-editor a {
+.ak-message-editor a,
+.ak-message-url {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
