@@ -1690,9 +1690,12 @@ fieldset.ak-ai__replies {
   border: 0;
   background: linear-gradient(to bottom, transparent, var(--background) var(--ak-reply-fade));
 }
-/* What focus or a script scrolls into view lands above the box, not under it. */
-.ak-reading:has(.ak-thread__reply) {
-  scroll-padding-bottom: var(--ak-reply-h);
+/* Leave room for the pinned box when revealing thread content. Pane-wide scroll padding
+   would also push the caret in the box itself into view on every keystroke. */
+@media (height > 420px) {
+  .ak-thread:has(> .ak-thread__reply) :not(.ak-thread__reply, .ak-thread__reply *) {
+    scroll-margin-bottom: calc(var(--ak-reply-h) + var(--ak-reply-gap, 0px));
+  }
 }
 /* Identical footprint before and after the first click. Long replies give the body
    its own line, leaving the recipient and tools in the same bottom corners. */
@@ -1935,9 +1938,6 @@ fieldset.ak-ai__replies {
     position: relative;
     bottom: auto;
   }
-  .ak-reading:has(.ak-thread__reply) {
-    scroll-padding-bottom: 0;
-  }
 }
 /* Notices under a thread: one line, ruled, never tinted. */
 .ak-thread__draft,
@@ -2040,10 +2040,11 @@ fieldset.ak-ai__replies {
 .ak-ai__suggest {
   margin: var(--space-2) 0 0;
 }
-/* Scrolled into view above the pinned reply box (the pane's scroll-padding), with a little air. */
+/* Leave a little air above the pinned reply box. */
 .ak-ai__suggest,
 .ak-ai__found {
-  scroll-margin-bottom: var(--space-2);
+  --ak-reply-gap: var(--space-2);
+  scroll-margin-bottom: var(--ak-reply-gap);
 }
 .ak-ai__replies {
   display: flex;

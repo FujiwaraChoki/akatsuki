@@ -47,6 +47,30 @@ test("Write a reply opens a single prompt in place, with a manual option", async
   await expect(reply.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
 });
 
+test("typing a reply prompt keeps the reader's place in a long thread", async ({ page }) => {
+  await page.getByRole("option").filter({ hasText: "Welcome aboard" }).first().click();
+  await expect(page.locator(".ak-thread__messages")).toBeVisible();
+  await page.keyboard.press("Shift+X");
+  const pane = page.locator(".ak-reading");
+  await expect.poll(() => pane.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
+  await expect(page.locator(".ak-message__loading")).toHaveCount(0);
+  // Let the brief finish expanding above the messages before choosing a reading position.
+  await expect(page.locator(".ak-sum__text:not([data-streaming])")).toBeVisible();
+  await pane.evaluate((el) => {
+    el.scrollTop = 100;
+  });
+  await page.getByRole("button", { name: "Write a reply" }).click();
+  const prompt = page.getByRole("textbox", { name: "Write with AI" });
+  await expect(prompt).toBeFocused();
+  expect(await pane.evaluate((el) => el.scrollTop)).toBe(100);
+  await page.keyboard.type("Confirm Monday");
+  await expect(prompt).toHaveValue("Confirm Monday");
+  expect(await pane.evaluate((el) => el.scrollTop)).toBe(100);
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("Ask about the agenda.");
+  expect(await pane.evaluate((el) => el.scrollTop)).toBe(100);
+});
+
 async function finishDictation(stop: Locator) {
   await expect(stop).toBeVisible();
   // Wait for a real chunk from Chromium's synthetic device before stopping.
