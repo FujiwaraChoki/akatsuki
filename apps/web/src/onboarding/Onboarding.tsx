@@ -1,6 +1,6 @@
-// Onboarding (D-142): Welcome → Trial (hosted only) → Keys → Mailbox → Ready, one step at a time, no skip.
+// Onboarding (D-142): Welcome → Trial (hosted only) → Profile → Keys → Mailbox → Ready, one step at a time, no skip.
 // The server enforces the trial (`profile.onboarding === "checkout"`) and the mailbox (`"connect"` until the worker
-// creates the first account, which sets `"done"`); Welcome and Keys are remembered on this device per user, and run
+// creates the first account, which sets `"done"`); Welcome, Profile and Keys are remembered on this device per user, and run
 // before the server steps they lead into, so the order holds. Billing stays accessible during setup.
 //
 // Gmail and Outlook go through the worker's OAuth start (`POST /v1/connect/{google|microsoft}/start` → provider →
@@ -18,6 +18,7 @@ import { useBackend } from "../backend/context.tsx";
 import type { ImapDiscovery, ImapEndpoint, MailAccountView } from "../backend/types.ts";
 import { codeOf } from "../components/ErrorState.tsx";
 import { IconArrowRight } from "../components/Icons.tsx";
+import { Profile } from "./Profile.tsx";
 import { GmailIcon, ImapIcon, OutlookIcon, ProviderIcon } from "./ProviderIcons.tsx";
 
 /** Where the worker sends the browser back after OAuth (must be on its returnTo allow-list, §6.7). */
@@ -25,11 +26,12 @@ export function returnToUrl(): string {
   return `${window.location.origin}/onboarding`;
 }
 
-type StepId = "welcome" | "trial" | "plan" | "keys" | "mailbox" | "ready";
+type StepId = "welcome" | "trial" | "plan" | "profile" | "keys" | "mailbox" | "ready";
 const STEP_LABEL: Record<StepId, string> = {
   welcome: "Welcome",
   trial: "Trial",
   plan: "Plan",
+  profile: "Profile",
   keys: "Keys",
   mailbox: "Mailbox",
   ready: "Ready",
@@ -51,8 +53,8 @@ export function Onboarding({
   const planStep =
     me?.billing.trialUsedAt !== undefined && me.entitlement.state !== "trialing" ? "plan" : "trial";
   const steps: StepId[] = hosted
-    ? ["welcome", planStep, "keys", "mailbox", "ready"]
-    : ["welcome", "keys", "mailbox", "ready"];
+    ? ["welcome", planStep, "profile", "keys", "mailbox", "ready"]
+    : ["welcome", "profile", "keys", "mailbox", "ready"];
 
   if (step === "ready")
     return (
@@ -79,6 +81,12 @@ export function Onboarding({
       </Shell>
     );
   }
+  if (!returning && !flags.profile)
+    return (
+      <Shell steps={steps} current="profile" aside={<SignOut />}>
+        <Profile onNext={() => flags.mark("profile")} />
+      </Shell>
+    );
   if (!returning && !flags.keys)
     return (
       <Shell steps={steps} current="keys" aside={<SignOut />}>
@@ -94,17 +102,17 @@ export function Onboarding({
 
 // ───────────── device-local steps ─────────────
 
-type LocalStep = "welcomed" | "keys";
+type LocalStep = "welcomed" | "profile" | "keys";
 
-/** Welcome and Keys have no server state; this device remembers them per user. */
+/** Only step completion lives here. The profile and encrypted Memory sync separately. */
 function useLocalSteps(userId: string | undefined) {
   const key = `ak:onboarding:${userId ?? "anon"}`;
   const read = useCallback((): Record<LocalStep, boolean> => {
     try {
       const v = JSON.parse(localStorage.getItem(key) ?? "{}");
-      return { welcomed: v.welcomed === true, keys: v.keys === true };
+      return { welcomed: v.welcomed === true, profile: v.profile === true, keys: v.keys === true };
     } catch {
-      return { welcomed: false, keys: false };
+      return { welcomed: false, profile: false, keys: false };
     }
   }, [key]);
   const [value, setValue] = useState(read);
@@ -265,7 +273,7 @@ function CheckoutUnavailable() {
   );
 }
 
-// ───────────── 3. Keys ─────────────
+// ───────────── 4. Keys ─────────────
 
 type Practice = { id: ShortcutId; label: string };
 const PRACTICE: Practice[] = [
@@ -422,7 +430,7 @@ function Keys({ onNext }: { onNext: () => void }) {
   );
 }
 
-// ───────────── 4. Mailbox ─────────────
+// ───────────── 5. Mailbox ─────────────
 
 type ConnectResult = { status: "pending"; grant: string } | { status: "error"; code: string };
 
@@ -826,7 +834,7 @@ function ImapForm({ firstRun }: { firstRun: boolean }) {
   );
 }
 
-// ───────────── 5. Ready ─────────────
+// ───────────── 6. Ready ─────────────
 
 const SYNC_STATE: Record<MailAccountView["status"], string> = {
   connecting: "Connecting",

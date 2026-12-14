@@ -3,13 +3,38 @@ import { asciiLower, rustTrim } from "./chars.ts";
 
 // ───────────── dates (crates/search::date) ─────────────
 
-export function zoneOk(timezone: string): boolean {
+const ZONE_FMT_CACHE_MAX = 64;
+const zoneFmtCache = new Map<string, Intl.DateTimeFormat | null>();
+
+function getZoneFmt(timezone: string): Intl.DateTimeFormat | null {
+  const cached = zoneFmtCache.get(timezone);
+  if (cached !== undefined) return cached;
+  let fmt: Intl.DateTimeFormat | null;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
-    return true;
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      hourCycle: "h23",
+      era: "short",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
   } catch {
-    return false;
+    fmt = null;
   }
+  if (zoneFmtCache.size >= ZONE_FMT_CACHE_MAX) {
+    const oldest = zoneFmtCache.keys().next().value;
+    if (oldest !== undefined) zoneFmtCache.delete(oldest);
+  }
+  zoneFmtCache.set(timezone, fmt);
+  return fmt;
+}
+
+export function zoneOk(timezone: string): boolean {
+  return getZoneFmt(timezone) !== null;
 }
 
 /** UTC ms of a wall-clock time, valid for every year (Date.UTC maps years 0–99 to 1900–1999). */
@@ -22,21 +47,43 @@ function utcMs(y: number, mo: number, d: number, h = 0, mi = 0, s = 0): number {
 
 /** The zone's UTC offset (ms) in effect at instant `ms`. */
 function offsetAt(ms: number, timezone: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    hourCycle: "h23",
-    era: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(new Date(ms));
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
-  const era = parts.find((p) => p.type === "era")?.value ?? "AD";
-  const year = era.startsWith("B") ? 1 - get("year") : get("year");
-  const wall = utcMs(year, get("month"), get("day"), get("hour"), get("minute"), get("second"));
+  const fmt = getZoneFmt(timezone);
+  if (!fmt) throw new RangeError(`Invalid time zone specified: ${timezone}`);
+  const parts = fmt.formatToParts(new Date(ms));
+  let era = "AD";
+  let y = 0;
+  let mo = 0;
+  let d = 0;
+  let h = 0;
+  let mi = 0;
+  let s = 0;
+  for (const p of parts) {
+    switch (p.type) {
+      case "era":
+        era = p.value;
+        break;
+      case "year":
+        y = Number(p.value);
+        break;
+      case "month":
+        mo = Number(p.value);
+        break;
+      case "day":
+        d = Number(p.value);
+        break;
+      case "hour":
+        h = Number(p.value);
+        break;
+      case "minute":
+        mi = Number(p.value);
+        break;
+      case "second":
+        s = Number(p.value);
+        break;
+    }
+  }
+  const year = era.startsWith("B") ? 1 - y : y;
+  const wall = utcMs(year, mo, d, h, mi, s);
   return wall - Math.floor(ms / 1000) * 1000;
 }
 

@@ -3,13 +3,28 @@
 // offset must be converted before `slice()`, or any non-ASCII character before the quote (é, 東, 😀) shifts
 // the cut. Fixture: fixtures/offsets.json and fixtures/worker/message-body.non-ascii.json.
 
-/** UTF-8 length of one code point. Lone surrogates count 3 bytes, as `TextEncoder` writes U+FFFD for them. */
-const utf8Len = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4);
-
 /** The UTF-8 byte length of a string (equals `new TextEncoder().encode(s).length`). */
 export function utf8ByteLength(s: string): number {
   let n = 0;
-  for (const ch of s) n += utf8Len(ch.codePointAt(0)!);
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) {
+      n += 1;
+    } else if (c < 0x800) {
+      n += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        n += 4;
+        i++;
+      } else {
+        n += 3;
+      }
+    } else {
+      n += 3;
+    }
+  }
   return n;
 }
 
@@ -20,14 +35,33 @@ export function utf8ByteLength(s: string): number {
 export function utf8OffsetToUtf16(s: string, byteOffset: number): number {
   if (!Number.isInteger(byteOffset) || byteOffset < 0) throw new RangeError(`bad byte offset ${byteOffset}`);
   let bytes = 0;
-  let units = 0;
-  for (const ch of s) {
-    if (bytes === byteOffset) return units;
+  const len = s.length;
+  let i = 0;
+  while (i < len) {
+    if (bytes === byteOffset) return i;
     if (bytes > byteOffset) break;
-    bytes += utf8Len(ch.codePointAt(0)!);
-    units += ch.length;
+    const c = s.charCodeAt(i);
+    if (c < 0x80) {
+      bytes += 1;
+      i += 1;
+    } else if (c < 0x800) {
+      bytes += 2;
+      i += 1;
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 2;
+      } else {
+        bytes += 3;
+        i += 1;
+      }
+    } else {
+      bytes += 3;
+      i += 1;
+    }
   }
-  if (bytes === byteOffset) return units;
+  if (bytes === byteOffset) return i;
   throw new RangeError(
     bytes > byteOffset
       ? `byte offset ${byteOffset} is inside a character`

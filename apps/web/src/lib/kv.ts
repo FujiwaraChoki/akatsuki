@@ -8,6 +8,31 @@ export interface KvStore<T> {
   /** All entries, ordered by key. */
   entries(): Promise<[string, T][]>;
   clear(): Promise<void>;
+  /** Optional batched operations in a single IDB transaction. */
+  getMany?(keys: readonly string[]): Promise<(T | undefined)[]>;
+  putMany?(items: readonly [string, T][]): Promise<void>;
+  deleteMany?(keys: readonly string[]): Promise<void>;
+}
+
+/** Batched `get` using `store.getMany` when available, else parallel `get` calls. */
+export function kvGetMany<T>(store: KvStore<T>, keys: readonly string[]): Promise<(T | undefined)[]> {
+  if (keys.length === 0) return Promise.resolve([]);
+  if (store.getMany) return store.getMany(keys);
+  return Promise.all(keys.map((k) => store.get(k)));
+}
+
+/** Batched `put` using `store.putMany` when available, else parallel `put` calls. */
+export async function kvPutMany<T>(store: KvStore<T>, items: readonly [string, T][]): Promise<void> {
+  if (items.length === 0) return;
+  if (store.putMany) return store.putMany(items);
+  await Promise.all(items.map(([k, v]) => store.put(k, v)));
+}
+
+/** Batched `delete` using `store.deleteMany` when available, else parallel `delete` calls. */
+export async function kvDeleteMany<T>(store: KvStore<T>, keys: readonly string[]): Promise<void> {
+  if (keys.length === 0) return;
+  if (store.deleteMany) return store.deleteMany(keys);
+  await Promise.all(keys.map((k) => store.delete(k)));
 }
 
 const DB_NAME = "akatsuki";
@@ -45,17 +70,44 @@ function wrap<R>(r: IDBRequest<R>): Promise<R> {
   });
 }
 
+function wrapTx(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+  });
+}
+
 export function idbStore<T>(name: StoreName): KvStore<T> {
   const tx = async (mode: IDBTransactionMode) => (await openDb()).transaction(name, mode).objectStore(name);
   return {
     async get(key) {
       return (await wrap((await tx("readonly")).get(key))) as T | undefined;
     },
+    async getMany(keys) {
+      if (keys.length === 0) return [];
+      const store = await tx("readonly");
+      return (await Promise.all(keys.map((k) => wrap(store.get(k))))) as (T | undefined)[];
+    },
     async put(key, value) {
       await wrap((await tx("readwrite")).put(value, key));
     },
+    async putMany(items) {
+      if (items.length === 0) return;
+      const t = (await openDb()).transaction(name, "readwrite");
+      const store = t.objectStore(name);
+      for (const [k, v] of items) store.put(v, k);
+      await wrapTx(t);
+    },
     async delete(key) {
       await wrap((await tx("readwrite")).delete(key));
+    },
+    async deleteMany(keys) {
+      if (keys.length === 0) return;
+      const t = (await openDb()).transaction(name, "readwrite");
+      const store = t.objectStore(name);
+      for (const k of keys) store.delete(k);
+      await wrapTx(t);
     },
     async entries() {
       const store = await tx("readonly");
@@ -72,11 +124,18 @@ export function memoryStore<T>(): KvStore<T> {
   const m = new Map<string, T>();
   return {
     get: async (k) => m.get(k),
+    getMany: async (keys) => keys.map((k) => m.get(k)),
     put: async (k, v) => {
       m.set(k, v);
     },
+    putMany: async (items) => {
+      for (const [k, v] of items) m.set(k, v);
+    },
     delete: async (k) => {
       m.delete(k);
+    },
+    deleteMany: async (keys) => {
+      for (const k of keys) m.delete(k);
     },
     entries: async () => [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     clear: async () => m.clear(),

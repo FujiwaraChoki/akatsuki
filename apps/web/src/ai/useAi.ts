@@ -184,7 +184,10 @@ export function useAi() {
       runAi(feature, vars, env, signal, ai ?? undefined),
     [env, ai],
   );
-  return { ai, settings, view, env, status, egress, provenance, run, managedAi, keys };
+  return useMemo(
+    () => ({ ai, settings, view, env, status, egress, provenance, run, managedAi, keys }),
+    [ai, settings, view, env, status, egress, provenance, run, managedAi, keys],
+  );
 }
 
 export type UseAi = ReturnType<typeof useAi>;
@@ -263,5 +266,5 @@ export function useAiStream(ai: UseAi) {
     ctrl.current?.abort();
     setState(IDLE);
   }, []);
-  return { state, start, cancel };
+  return useMemo(() => ({ state, start, cancel }), [state, start, cancel]);
 }

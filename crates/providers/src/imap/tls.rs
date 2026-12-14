@@ -1,10 +1,11 @@
 //! TCP + rustls transport shared by IMAP and SMTP.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -122,6 +123,9 @@ fn client_config(opts: &TlsOptions) -> Result<Arc<ClientConfig>, TransportError>
 
 fn connector(opts: &TlsOptions) -> Result<TlsConnector, TransportError> {
     static DEFAULT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    static EXTRA: OnceLock<Mutex<HashMap<Vec<Vec<u8>>, Arc<ClientConfig>>>> = OnceLock::new();
+    const MAX_EXTRA_CONFIGS: usize = 64;
+
     let cfg = if opts.extra_roots.is_empty() {
         match DEFAULT.get() {
             Some(c) => c.clone(),
@@ -131,7 +135,18 @@ fn connector(opts: &TlsOptions) -> Result<TlsConnector, TransportError> {
             }
         }
     } else {
-        client_config(opts)?
+        let key: Vec<Vec<u8>> = opts.extra_roots.iter().map(|c| c.as_ref().to_vec()).collect();
+        let cache = EXTRA.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Some(c) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            c.clone()
+        } else {
+            let built = client_config(opts)?;
+            let mut map = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if map.len() >= MAX_EXTRA_CONFIGS && !map.contains_key(&key) {
+                map.clear();
+            }
+            map.entry(key).or_insert(built).clone()
+        }
     };
     Ok(TlsConnector::from(cfg))
 }

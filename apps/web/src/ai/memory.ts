@@ -3,6 +3,7 @@
 // keys, in IndexedDB under a non-extractable WebCrypto key, deleted on sign-out), the vault status, the
 // decrypted memory, saving, and learning from the user's own sent mail in the background.
 import type { Correspondent, Memory, Person, SentSample } from "@akatsuki/ai";
+import { senderName } from "@akatsuki/ai/sender";
 import { recoveryCode } from "@akatsuki/vault";
 import {
   announce,
@@ -13,6 +14,8 @@ import {
   loadOrCreateDeviceKeys,
   readMemory,
   type VaultBackend,
+  type VaultStateView,
+  type VaultStatus,
   vaultStatus,
   waitingDevices,
   writeMemory,
@@ -35,6 +38,67 @@ const DEVICE_KEYS_ID = "vault-device-keys";
 let identity: DeviceIdentity | null = null;
 let identityLoading: Promise<DeviceIdentity> | null = null;
 const identityListeners = new Set<() => void>();
+
+/** Module-level decrypt cache so remounting `useMemory` on j/k never re-runs ML-KEM-768 + X25519 decapsulation. */
+let cachedVault: {
+  id: DeviceIdentity;
+  keyId: string | null;
+  approved: boolean;
+  publicKey: string | undefined;
+  wrappedKey: string | undefined;
+  status: VaultStatus;
+} | null = null;
+
+let cachedMemory: {
+  vaultKey: Uint8Array;
+  rev: number;
+  blob: string;
+  memory: Memory | null;
+} | null = null;
+
+function memoizedVaultStatus(state: VaultStateView, id: DeviceIdentity): VaultStatus {
+  const mine = state.devices.find((d) => d.deviceId === id.deviceId);
+  const approved = Boolean(mine?.approved);
+  const publicKey = mine?.publicKey;
+  const wrappedKey = mine?.wrappedKey;
+  if (
+    cachedVault &&
+    cachedVault.id === id &&
+    cachedVault.keyId === state.keyId &&
+    cachedVault.approved === approved &&
+    cachedVault.publicKey === publicKey &&
+    cachedVault.wrappedKey === wrappedKey
+  ) {
+    return cachedVault.status;
+  }
+  const status = vaultStatus(state, id);
+  cachedVault = { id, keyId: state.keyId, approved, publicKey, wrappedKey, status };
+  return status;
+}
+
+function memoizedReadMemory(mod: AiModule, state: VaultStateView, vaultKey: Uint8Array): Memory | null {
+  const mem = state.memory;
+  if (!mem) return null;
+  if (
+    cachedMemory &&
+    cachedMemory.vaultKey === vaultKey &&
+    cachedMemory.rev === mem.rev &&
+    cachedMemory.blob === mem.blob
+  ) {
+    return cachedMemory.memory;
+  }
+  const text = readMemory(state, vaultKey);
+  let parsed: Memory | null = null;
+  if (text) {
+    try {
+      parsed = mod.normalizeMemory(JSON.parse(text));
+    } catch {
+      parsed = null;
+    }
+  }
+  cachedMemory = { vaultKey, rev: mem.rev, blob: mem.blob, memory: parsed };
+  return parsed;
+}
 
 /** This device's vault identity, created on first use. */
 export function deviceIdentity(): Promise<DeviceIdentity> {
@@ -62,6 +126,8 @@ export function deviceIdentity(): Promise<DeviceIdentity> {
 export function resetDeviceIdentity(): void {
   identity = null;
   identityLoading = null;
+  cachedVault = null;
+  cachedMemory = null;
   learnedThisSession = false;
   for (const l of [...identityListeners]) l();
 }
@@ -83,13 +149,24 @@ function vaultBackend(m: Mutations): VaultBackend {
   return { enroll: m.vaultEnroll, approve: m.vaultApprove, saveMemory: m.vaultSaveMemory };
 }
 
-const todayIn = (tz: string, now: Date) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
+const todayFmtCache = new Map<string, Intl.DateTimeFormat>();
+const todayIn = (tz: string, now: Date) => {
+  let fmt = todayFmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    if (todayFmtCache.size >= 32) {
+      const oldest = todayFmtCache.keys().next().value;
+      if (oldest !== undefined) todayFmtCache.delete(oldest);
+    }
+    todayFmtCache.set(tz, fmt);
+  }
+  return fmt.format(now);
+};
 
 /** Up to 12 of the user's own sent messages newer than `after`, newest first. */
 export async function collectSentSamples(
@@ -98,17 +175,25 @@ export async function collectSentSamples(
   sentIds: readonly ThreadId[],
   after: number,
 ): Promise<SentSample[]> {
-  const samples: SentSample[] = [];
-  for (const id of sentIds.slice(0, 12)) {
-    const t = await backend.fetchThread(id);
-    const mine = t && [...t.messages].reverse().find((x) => x.isOutbound && !x.isDraft);
-    if (!mine || mine.date <= after) continue;
-    const body =
-      loader.cache.peek(mine._id) ?? (await backend.worker.getMessage(mine._id).catch(() => undefined));
-    const text = visibleText(body, mine).trim();
-    if (text) samples.push({ to: [...mine.to, ...mine.cc].map((a) => a.email), date: mine.date, text });
+  const ids = sentIds.slice(0, 12);
+  const results: (SentSample | null)[] = new Array(ids.length).fill(null);
+  const concurrency = 5;
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < ids.length) {
+      const i = nextIdx++;
+      const id = ids[i]!;
+      const t = await backend.fetchThread(id);
+      const mine = t && [...t.messages].reverse().find((x) => x.isOutbound && !x.isDraft);
+      if (!mine || mine.date <= after) continue;
+      const body =
+        loader.cache.peek(mine._id) ?? (await backend.worker.getMessage(mine._id).catch(() => undefined));
+      const text = visibleText(body, mine).trim();
+      if (text) results[i] = { to: [...mine.to, ...mine.cc].map((a) => a.email), date: mine.date, text };
+    }
   }
-  return samples;
+  await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, worker));
+  return results.filter((s): s is SentSample => s !== null);
 }
 
 /** One background learning run per session (the vault's `learnedAt` paces it across sessions). */
@@ -131,17 +216,11 @@ export function useMemory(ai: UseAi) {
     if (!id) void deviceIdentity().catch(() => undefined);
   }, [id]);
 
-  const vault = useMemo(() => (state && id ? vaultStatus(state, id) : null), [state, id]);
+  const vault = useMemo(() => (state && id ? memoizedVaultStatus(state, id) : null), [state, id]);
   const mod = ai.ai;
   const memory: Memory | null = useMemo(() => {
     if (!mod || !state || vault?.kind !== "ready") return null;
-    const text = readMemory(state, vault.vaultKey);
-    if (!text) return null;
-    try {
-      return mod.normalizeMemory(JSON.parse(text));
-    } catch {
-      return null;
-    }
+    return memoizedReadMemory(mod, state, vault.vaultKey);
   }, [mod, state, vault]);
   const rev = state?.memory?.rev ?? 0;
   const status: MemoryStatus = !vault ? "loading" : vault.kind;
@@ -158,7 +237,7 @@ export function useMemory(ai: UseAi) {
 
   /** Encrypts and saves; creates the vault when the account has none. One reload-and-retry on a stale write. */
   const save = useCallback(
-    async (next: Memory): Promise<boolean> => {
+    async (next: Memory, retryOnConflict = true): Promise<boolean> => {
       const who = id ?? (await deviceIdentity());
       const api = vaultBackend(m);
       const text = JSON.stringify(next);
@@ -171,6 +250,7 @@ export function useMemory(ai: UseAi) {
       } else return false;
       const first = await writeMemory(api, who, key, text, base);
       if (first.ok) return true;
+      if (!retryOnConflict) return false;
       return (await writeMemory(api, who, key, text, first.rev)).ok;
     },
     [id, m, vault, rev],
@@ -181,7 +261,7 @@ export function useMemory(ai: UseAi) {
   const newestSentAt = sent.rows[0]?.lastMessageAt ?? 0;
   const [learning, setLearning] = useState(false);
   const tz = me?.profile.timezone ?? "UTC";
-  const userName = me?.name ?? me?.email ?? "";
+  const userName = senderName(me?.name);
 
   /** Reads new sent mail and updates the memory. Returns what happened, for the settings button. */
   const learnNow = useCallback(
@@ -216,7 +296,8 @@ export function useMemory(ai: UseAi) {
           learnedAt: now.getTime(),
           seenUntil,
         };
-        return (await save(next)) ? "updated" : "unavailable";
+        // Never overwrite a manual edit that landed while the provider was learning.
+        return (await save(next, false)) ? "updated" : "unavailable";
       } finally {
         setLearning(false);
       }
@@ -246,34 +327,70 @@ export function useMemory(ai: UseAi) {
     return { name: userName, addresses };
   }, [userName, me?.email, accounts, identities]);
 
-  return {
-    status,
-    memory,
-    learning,
-    person,
-    save,
-    learnNow,
-    /** The code shown on this device while it waits for approval. */
-    fingerprint: vault?.kind === "waiting" ? vault.fingerprint : null,
-    /** Other devices waiting for the key (only a device that holds it can approve). */
-    waiting: useMemo(
-      () => (state && vault?.kind === "ready" ? waitingDevices(state, deviceId()) : []),
-      [state, vault],
-    ),
-    recoveryCode: () => (vault?.kind === "ready" ? recoveryCode(vault.vaultKey) : null),
-    approve: async (target: { deviceId: string; publicKey: string }) => {
+  const waiting = useMemo(
+    () => (state && vault?.kind === "ready" ? waitingDevices(state, deviceId()) : []),
+    [state, vault],
+  );
+  const fingerprint = vault?.kind === "waiting" ? vault.fingerprint : null;
+  const getRecoveryCode = useCallback(
+    () => (vault?.kind === "ready" ? recoveryCode(vault.vaultKey) : null),
+    [vault],
+  );
+  const approve = useCallback(
+    async (target: { deviceId: string; publicKey: string }) => {
       if (vault?.kind !== "ready" || !id) return;
       await approveDevice(vaultBackend(m), id, vault.vaultKey, target);
     },
-    join: async (code: string) => {
+    [vault, id, m],
+  );
+  const join = useCallback(
+    async (code: string) => {
       await joinWithRecoveryCode(vaultBackend(m), id ?? (await deviceIdentity()), code);
     },
-    startOver: async () => {
-      await createVault(vaultBackend(m), id ?? (await deviceIdentity()), { reset: true });
-    },
-    forget: () => m.vaultForget(),
-    dismissDevice: (target: string) => m.vaultRemoveDevice({ deviceId: target }),
-  };
+    [id, m],
+  );
+  const startOver = useCallback(async () => {
+    await createVault(vaultBackend(m), id ?? (await deviceIdentity()), { reset: true });
+  }, [id, m]);
+  const forget = useCallback(() => m.vaultForget(), [m]);
+  const dismissDevice = useCallback((target: string) => m.vaultRemoveDevice({ deviceId: target }), [m]);
+
+  return useMemo(
+    () => ({
+      status,
+      memory,
+      learning,
+      person,
+      save,
+      learnNow,
+      /** The code shown on this device while it waits for approval. */
+      fingerprint,
+      /** Other devices waiting for the key (only a device that holds it can approve). */
+      waiting,
+      recoveryCode: getRecoveryCode,
+      approve,
+      join,
+      startOver,
+      forget,
+      dismissDevice,
+    }),
+    [
+      status,
+      memory,
+      learning,
+      person,
+      save,
+      learnNow,
+      fingerprint,
+      waiting,
+      getRecoveryCode,
+      approve,
+      join,
+      startOver,
+      forget,
+      dismissDevice,
+    ],
+  );
 }
 
 export type UseMemory = ReturnType<typeof useMemory>;

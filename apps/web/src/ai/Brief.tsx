@@ -5,6 +5,7 @@
 // Without the newer consent (or with "Prepare conversations as I open them" off) the same brief runs on
 // request: the Prepare button, Shift+S or Shift+R.
 import type { BriefState, BriefStore } from "@akatsuki/ai";
+import { finishSignOff } from "@akatsuki/ai/sender";
 import { Button, Crumb, Kbd, useToast } from "@akatsuki/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app/router.tsx";
@@ -143,7 +144,11 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
             triage,
           });
       if (!plan.run) return;
-      const s = mod.briefStamp({ lastMessageId: lastId, messageCount: count }, plan.replies);
+      const s = mod.briefStamp(
+        { lastMessageId: lastId, messageCount: count },
+        plan.replies,
+        now.mem.person.name,
+      );
       setStamp(s);
       briefStore(mod).ensure(threadId, s, (signal) => {
         const at = latest.current;
@@ -160,7 +165,18 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
     return () => {
       alive = false;
     };
-  }, [ready, mod, threadId, lastId, count, proactive, asked, triageKey, known !== undefined]);
+  }, [
+    ready,
+    mod,
+    threadId,
+    lastId,
+    count,
+    proactive,
+    asked,
+    triageKey,
+    mem.person.name,
+    known !== undefined,
+  ]);
 
   const briefs = mod ? briefStore(mod) : null;
   const state = useSyncExternalStore(
@@ -213,7 +229,10 @@ export function ThreadBrief({ detail }: { detail: ThreadDetail }) {
   }, [mod, stamp, loader, threadId]);
 
   const brief = state.status === "running" || state.status === "done" ? state.brief : null;
-  const replies = state.status === "done" ? state.brief.replies : [];
+  const replies =
+    state.status === "done"
+      ? state.brief.replies.map((r) => ({ ...r, body: finishSignOff(r.body, mem.person.name) }))
+      : [];
   // 1, 2, 3 put a suggested reply in the draft while the pills are on screen (no field or dialog has the keys).
   useEffect(() => {
     if (replies.length === 0) return;

@@ -2,6 +2,7 @@
 // are. One small document, built on the device by the `learn` feature from the user's own sent mail, edited by
 // the user in Settings, and synced between their devices only as ciphertext (packages/vault). Every feature that
 // writes or reads for the user gets it through `renderContext`.
+import { senderName } from "./sender.ts";
 import { type Addr, charLength, formatAddr } from "./transcript.ts";
 
 export interface MemoryPerson {
@@ -14,6 +15,9 @@ export interface Memory {
   v: 1;
   about: string;
   voice: string;
+  /** User-entered descriptions take precedence over later inferences from sent mail. */
+  manualAbout?: boolean;
+  manualVoice?: boolean;
   people: MemoryPerson[];
   facts: string[];
   /** ms; when `learn` last ran. */
@@ -75,13 +79,23 @@ export function normalizeMemory(value: unknown, base: Memory = EMPTY_MEMORY): Me
   }
   return {
     v: 1,
-    about: cut(str(o.about, base.about), MEMORY_LIMITS.about),
-    voice: cut(str(o.voice, base.voice), MEMORY_LIMITS.voice),
+    about: base.manualAbout ? base.about : cut(str(o.about, base.about), MEMORY_LIMITS.about),
+    voice: base.manualVoice ? base.voice : cut(str(o.voice, base.voice), MEMORY_LIMITS.voice),
+    ...((base.manualAbout || o.manualAbout === true) && { manualAbout: true }),
+    ...((base.manualVoice || o.manualVoice === true) && { manualVoice: true }),
     people,
     facts,
     learnedAt: num(o.learnedAt, base.learnedAt),
     seenUntil: num(o.seenUntil, base.seenUntil),
   };
+}
+
+/** Clearing a field lets Akatsuki learn it again. Unchanged fields retain their source. */
+export function editMemory(memory: Memory, patch: { about?: string; voice?: string }): Memory {
+  const next = normalizeMemory({ ...memory, ...patch });
+  if (next.about !== memory.about) next.manualAbout = !!next.about;
+  if (next.voice !== memory.voice) next.manualVoice = !!next.voice;
+  return next;
 }
 
 export function isEmptyMemory(m: Memory | null | undefined): boolean {
@@ -133,7 +147,7 @@ export function renderContext(input: {
   const { person } = input;
   const mem = input.memory ?? EMPTY_MEMORY;
   const own = new Set(person.addresses.map((a) => a.toLowerCase()));
-  const lines: string[] = [`Name: ${oneLine(person.name) || "unknown"}`];
+  const lines: string[] = [`Name: ${senderName(person.name) || "unknown"}`];
   if (person.addresses.length > 0) lines.push(`Addresses: ${person.addresses.join(", ")}`);
   if (mem.about) lines.push(`About: ${oneLine(mem.about)}`);
   if (mem.voice) lines.push(`Writing style: ${oneLine(mem.voice)}`);

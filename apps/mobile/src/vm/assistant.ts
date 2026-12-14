@@ -199,10 +199,7 @@ export function parseMemory(text: string | null): Memory | null {
   }
 }
 
-/** A user's edit of the two free-text fields, clamped. */
-export function editMemory(memory: Memory, patch: { about?: string; voice?: string }): Memory {
-  return normalizeMemory({ ...memory, ...patch });
-}
+export { editMemory } from "@akatsuki/ai";
 
 export function removePerson(memory: Memory, email: string): Memory {
   return { ...memory, people: memory.people.filter((p) => p.email !== email) };
@@ -220,8 +217,10 @@ export function mergeMemory(remote: Memory | null, local: Memory): Memory {
   if (!remote) return local;
   return {
     ...normalizeMemory({
-      about: local.about || remote.about,
-      voice: local.voice || remote.voice,
+      about: remote.manualAbout && !local.manualAbout ? remote.about : local.about || remote.about,
+      voice: remote.manualVoice && !local.manualVoice ? remote.voice : local.voice || remote.voice,
+      manualAbout: local.manualAbout || remote.manualAbout,
+      manualVoice: local.manualVoice || remote.manualVoice,
       people: [...local.people, ...remote.people],
       facts: [...local.facts, ...remote.facts],
     }),

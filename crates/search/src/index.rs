@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS search_docs (
 );
 CREATE INDEX IF NOT EXISTS search_docs_thread ON search_docs(thread_id);
 CREATE INDEX IF NOT EXISTS search_docs_date ON search_docs(date);
+CREATE INDEX IF NOT EXISTS search_docs_account ON search_docs(account_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     subject, from_, to_, body, filenames,
     content='', contentless_delete=1,
@@ -147,7 +148,11 @@ impl SearchIndex {
     }
 
     fn init(conn: Connection) -> Result<Self, IndexError> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL").ok();
+        conn.pragma_update(None, "synchronous", "NORMAL").ok();
+        conn.pragma_update(None, "temp_store", "MEMORY").ok();
+        conn.pragma_update(None, "cache_size", -16384).ok();
         conn.execute_batch(SCHEMA).map_err(|e| {
             if e.to_string().contains("contentless_delete") {
                 IndexError::Unsupported("FTS5 contentless_delete (SQLite >= 3.43)".into())
@@ -158,15 +163,14 @@ impl SearchIndex {
         Ok(Self { conn })
     }
 
-    /// Inserts or replaces a message.
-    pub fn upsert(&mut self, doc: &IndexDoc) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
-        let existing: Option<i64> = tx
-            .query_row("SELECT rowid FROM search_docs WHERE message_id = ?1", [&doc.message_id], |r| r.get(0))
-            .optional()?;
+    fn upsert_in_tx(tx: &rusqlite::Transaction<'_>, doc: &IndexDoc) -> Result<(), IndexError> {
+        let existing: Option<i64> = {
+            let mut stmt = tx.prepare_cached("SELECT rowid FROM search_docs WHERE message_id = ?1")?;
+            stmt.query_row([&doc.message_id], |r| r.get(0)).optional()?
+        };
         if let Some(rowid) = existing {
-            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [rowid])?;
-            tx.execute("DELETE FROM search_docs WHERE rowid = ?1", [rowid])?;
+            tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?.execute([rowid])?;
+            tx.prepare_cached("DELETE FROM search_docs WHERE rowid = ?1")?.execute([rowid])?;
         }
         let label_keys = format!(" {} ", doc.label_keys.join(" "));
         let label_names = {
@@ -177,32 +181,52 @@ impl SearchIndex {
             }
             s
         };
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO search_docs (message_id, thread_id, account_id, account_email, date, label_keys, label_names,
                 split_name, is_unread, has_attachments, is_outbound, triage_category, needs_reply, list_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                doc.message_id,
-                doc.thread_id,
-                doc.account_id,
-                doc.account_email.to_lowercase(),
-                doc.date,
-                label_keys,
-                label_names,
-                doc.split_name.as_deref().map(str::to_lowercase),
-                doc.is_unread,
-                doc.has_attachments,
-                doc.is_outbound,
-                doc.triage_category,
-                doc.needs_reply,
-                doc.list_id.as_deref().map(str::to_lowercase),
-            ],
-        )?;
+        )?
+        .execute(params![
+            doc.message_id,
+            doc.thread_id,
+            doc.account_id,
+            doc.account_email.to_lowercase(),
+            doc.date,
+            label_keys,
+            label_names,
+            doc.split_name.as_deref().map(str::to_lowercase),
+            doc.is_unread,
+            doc.has_attachments,
+            doc.is_outbound,
+            doc.triage_category,
+            doc.needs_reply,
+            doc.list_id.as_deref().map(str::to_lowercase),
+        ])?;
         let rowid = tx.last_insert_rowid();
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO messages_fts (rowid, subject, from_, to_, body, filenames) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![rowid, doc.subject, doc.from, doc.to, doc.body, doc.filenames],
-        )?;
+        )?
+        .execute(params![rowid, doc.subject, doc.from, doc.to, doc.body, doc.filenames])?;
+        Ok(())
+    }
+
+    /// Inserts or replaces a message.
+    pub fn upsert(&mut self, doc: &IndexDoc) -> Result<(), IndexError> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_in_tx(&tx, doc)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts or replaces a batch of messages in a single transaction.
+    pub fn upsert_batch(&mut self, docs: &[IndexDoc]) -> Result<(), IndexError> {
+        if docs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for doc in docs {
+            Self::upsert_in_tx(&tx, doc)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -210,12 +234,13 @@ impl SearchIndex {
     /// Removes a message. Returns `true` if it was indexed.
     pub fn remove(&mut self, message_id: &str) -> Result<bool, IndexError> {
         let tx = self.conn.transaction()?;
-        let rowid: Option<i64> = tx
-            .query_row("SELECT rowid FROM search_docs WHERE message_id = ?1", [message_id], |r| r.get(0))
-            .optional()?;
+        let rowid: Option<i64> = {
+            let mut stmt = tx.prepare_cached("SELECT rowid FROM search_docs WHERE message_id = ?1")?;
+            stmt.query_row([message_id], |r| r.get(0)).optional()?
+        };
         if let Some(rowid) = rowid {
-            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [rowid])?;
-            tx.execute("DELETE FROM search_docs WHERE rowid = ?1", [rowid])?;
+            tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?.execute([rowid])?;
+            tx.prepare_cached("DELETE FROM search_docs WHERE rowid = ?1")?.execute([rowid])?;
         }
         tx.commit()?;
         Ok(rowid.is_some())
@@ -247,24 +272,79 @@ impl SearchIndex {
     /// Runs a query and returns matching threads, best first (bm25 when the query has free text,
     /// otherwise newest first).
     pub fn search(&self, ast: &QueryAst, ctx: SearchContext) -> Result<Vec<ThreadHit>, IndexError> {
-        let mut params: Vec<SqlValue> = Vec::new();
-        let where_sql = compile(ast, ctx.now_at, &mut params);
-        let mut positive = Vec::new();
-        collect_positive_text(ast, false, &mut positive);
+        let mut conjuncts = Vec::new();
+        split_top_conjuncts(ast, &mut conjuncts);
+        let mut fts_parts = Vec::new();
+        let mut rest_parts = Vec::new();
+        for item in conjuncts {
+            if let Some(expr) = try_fts_expr(item) {
+                fts_parts.push(expr);
+            } else {
+                rest_parts.push(item);
+            }
+        }
+        let mut rest_positive = Vec::new();
+        for item in &rest_parts {
+            collect_positive_text(item, false, &mut rest_positive);
+        }
 
-        let sql = if positive.is_empty() {
+        let mut params: Vec<SqlValue> = Vec::new();
+        let sql = if !fts_parts.is_empty() && rest_positive.is_empty() {
+            // Fast path: drive directly from FTS5 inverted index + BM25 in a single scan.
+            let fts_param = param(&mut params, fts_parts.join(" AND "));
+            let where_clause = if rest_parts.is_empty() {
+                String::new()
+            } else {
+                let conds: Vec<String> = rest_parts.iter().map(|i| compile(i, ctx.now_at, &mut params)).collect();
+                format!("WHERE {}", conds.join(" AND "))
+            };
             format!(
-                "SELECT d.thread_id, d.message_id, d.date, NULL FROM search_docs d WHERE {where_sql} ORDER BY d.date DESC"
+                "SELECT d.thread_id, d.message_id, d.date, r.score
+                 FROM (SELECT rowid, bm25(messages_fts, 5.0, 3.0, 2.0, 1.0, 2.0) AS score
+                       FROM messages_fts WHERE messages_fts MATCH {fts_param}) r
+                 JOIN search_docs d ON d.rowid = r.rowid
+                 {where_clause}
+                 ORDER BY r.score, d.date DESC"
             )
-        } else {
-            let rank_param = params.len() + 1;
-            params.push(SqlValue::Text(positive.join(" OR ")));
+        } else if !fts_parts.is_empty() {
+            // Conjunction has mandatory FTS5 terms plus positive text inside an OR branch.
+            let fts_param = param(&mut params, fts_parts.join(" AND "));
+            let mut positive = Vec::new();
+            collect_positive_text(ast, false, &mut positive);
+            let rank_param = param(&mut params, positive.join(" OR "));
+            let conds: Vec<String> = rest_parts.iter().map(|i| compile(i, ctx.now_at, &mut params)).collect();
+            let where_sql = conds.join(" AND ");
             format!(
-                "SELECT d.thread_id, d.message_id, d.date, r.score FROM search_docs d
-                 LEFT JOIN (SELECT rowid, bm25(messages_fts, 5.0, 3.0, 2.0, 1.0, 2.0) AS score
-                            FROM messages_fts WHERE messages_fts MATCH ?{rank_param}) r ON r.rowid = d.rowid
+                "WITH r AS MATERIALIZED (
+                     SELECT rowid, bm25(messages_fts, 5.0, 3.0, 2.0, 1.0, 2.0) AS score
+                     FROM messages_fts WHERE messages_fts MATCH {rank_param}
+                 )
+                 SELECT d.thread_id, d.message_id, d.date, r.score
+                 FROM (SELECT rowid FROM messages_fts WHERE messages_fts MATCH {fts_param}) f
+                 JOIN search_docs d ON d.rowid = f.rowid
+                 LEFT JOIN r ON r.rowid = d.rowid
                  WHERE {where_sql}
                  ORDER BY (r.score IS NULL), r.score, d.date DESC"
+            )
+        } else if !rest_positive.is_empty() {
+            // Top-level OR mixing text with non-text filters: materialize BM25 scores once.
+            let where_sql = compile(ast, ctx.now_at, &mut params);
+            let rank_param = param(&mut params, rest_positive.join(" OR "));
+            format!(
+                "WITH r AS MATERIALIZED (
+                     SELECT rowid, bm25(messages_fts, 5.0, 3.0, 2.0, 1.0, 2.0) AS score
+                     FROM messages_fts WHERE messages_fts MATCH {rank_param}
+                 )
+                 SELECT d.thread_id, d.message_id, d.date, r.score
+                 FROM search_docs d
+                 LEFT JOIN r ON r.rowid = d.rowid
+                 WHERE {where_sql}
+                 ORDER BY (r.score IS NULL), r.score, d.date DESC"
+            )
+        } else {
+            let where_sql = compile(ast, ctx.now_at, &mut params);
+            format!(
+                "SELECT d.thread_id, d.message_id, d.date, NULL FROM search_docs d WHERE {where_sql} ORDER BY d.date DESC"
             )
         };
         let mut stmt = self.conn.prepare(&sql)?;
@@ -419,6 +499,46 @@ fn compile_field(field: Field, value: &str, params: &mut Vec<SqlValue>) -> Strin
             let p = param(params, lower);
             format!("d.triage_category = {p}")
         }
+    }
+}
+
+/// Flattens top-level `And` nodes into their conjuncts.
+fn split_top_conjuncts<'a>(ast: &'a QueryAst, out: &mut Vec<&'a QueryAst>) {
+    match ast {
+        QueryAst::And(items) => {
+            for item in items {
+                split_top_conjuncts(item, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+/// Compiles a pure positive FTS5 subtree into a single FTS5 MATCH expression.
+/// Returns `None` if the subtree contains negations, metadata predicates, empty groups, or
+/// tokenless text (which evaluates to `TRUE`).
+fn try_fts_expr(ast: &QueryAst) -> Option<String> {
+    match ast {
+        QueryAst::Text { text, phrase } => text_match(text, *phrase),
+        QueryAst::Field { field, value } => {
+            let col = match field {
+                Field::From => "from_",
+                Field::To | Field::Cc => "to_",
+                Field::Subject => "subject",
+                Field::Filename => "filenames",
+                _ => return None,
+            };
+            column_match(col, value)
+        }
+        QueryAst::And(items) if !items.is_empty() => {
+            let exprs: Option<Vec<String>> = items.iter().map(try_fts_expr).collect();
+            exprs.map(|v| if v.len() == 1 { v.into_iter().next().unwrap() } else { format!("({})", v.join(" AND ")) })
+        }
+        QueryAst::Or(items) if !items.is_empty() => {
+            let exprs: Option<Vec<String>> = items.iter().map(try_fts_expr).collect();
+            exprs.map(|v| if v.len() == 1 { v.into_iter().next().unwrap() } else { format!("({})", v.join(" OR ")) })
+        }
+        _ => None,
     }
 }
 
@@ -601,5 +721,39 @@ mod tests {
         }
         let idx = SearchIndex::open(&path).unwrap();
         assert_eq!(threads(&idx, "persisted"), vec!["t1"]);
+    }
+
+    #[test]
+    fn upsert_batch_and_complex_fts_queries() {
+        let mut idx = SearchIndex::open_in_memory().unwrap();
+        let mut m2 = doc("m2", "t2", "Lunch?", "Bob <bob@lunch.io>", "Café at noon, then the report review", 10);
+        m2.is_unread = true;
+        let mut m3 = doc("m3", "t1", "Re: Quarterly report", "Me <me@example.com>", "Thanks!", 0);
+        m3.has_attachments = true;
+        m3.filenames = "q3-numbers.xlsx".into();
+        let docs = vec![
+            doc("m1", "t1", "Quarterly report", "Ada Lovelace <ada@example.com>", "Numbers attached for Q3.", 1),
+            m2,
+            m3,
+            doc("m4", "t3", "Newsletter", "News <news@list.example>", "Weekly digest", 40),
+        ];
+        idx.upsert_batch(&docs).unwrap();
+        assert_eq!(idx.len().unwrap(), 4);
+
+        // Multi-term conjunction + column filters + prefixes
+        assert_eq!(threads(&idx, "from:ada subject:report"), vec!["t1"]);
+        assert_eq!(threads(&idx, "quart* report"), vec!["t1"]);
+        assert_eq!(threads(&idx, "(lunch OR newsletter) -weekly"), vec!["t2"]);
+        // Conjunction with mixed OR branch (positive text + metadata filter): t2 matches both report & lunch
+        assert_eq!(threads(&idx, "report (lunch OR has:attachment)"), vec!["t2", "t1"]);
+        // Top-level OR mixing text with metadata filter (scored hit ranks before metadata-only hit)
+        let mixed = threads(&idx, "newsletter OR is:unread");
+        assert_eq!(mixed, vec!["t3", "t2"]);
+        // Re-upserting via batch replaces existing docs cleanly
+        let updated = vec![doc("m4", "t3", "Updated digest", "News <news@list.example>", "Fresh news", 40)];
+        idx.upsert_batch(&updated).unwrap();
+        assert_eq!(idx.len().unwrap(), 4);
+        assert!(threads(&idx, "newsletter").is_empty());
+        assert_eq!(threads(&idx, "updated"), vec!["t3"]);
     }
 }

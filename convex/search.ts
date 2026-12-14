@@ -62,28 +62,47 @@ interface Resolved {
   accountIdByEmail: Map<string, Id<"mailAccounts">>;
 }
 
-async function resolveNames(ctx: Pick<QueryCtx, "db">, userId: string): Promise<Resolved> {
-  const accounts = await ctx.db
-    .query("mailAccounts")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .take(100);
+async function resolveNames(
+  ctx: Pick<QueryCtx, "db">,
+  userId: string,
+  needs: { accounts: boolean; labels: boolean; splits: boolean },
+): Promise<Resolved> {
   const labelKeyByName = new Map<string, string>();
-  for (const a of accounts) {
-    const labels = await ctx.db
-      .query("labels")
-      .withIndex("by_account", (q) => q.eq("accountId", a._id))
-      .take(2000);
-    for (const l of labels) labelKeyByName.set(l.name.toLowerCase(), labelKeyOf(l));
+  const splitKeyByName = new Map<string, string>();
+  const accountIdByEmail = new Map<string, Id<"mailAccounts">>();
+  if (!needs.accounts && !needs.labels && !needs.splits) {
+    return { labelKeyByName, splitKeyByName, accountIdByEmail };
   }
-  const splits = await ctx.db
-    .query("splits")
-    .withIndex("by_user_order", (q) => q.eq("userId", userId))
-    .take(50);
-  return {
-    labelKeyByName,
-    splitKeyByName: new Map(splits.map((s) => [s.name.toLowerCase(), `split:${s._id}`])),
-    accountIdByEmail: new Map(accounts.map((a) => [a.email.toLowerCase(), a._id])),
-  };
+  const [accounts, splits] = await Promise.all([
+    needs.accounts || needs.labels
+      ? ctx.db
+          .query("mailAccounts")
+          .withIndex("by_user", (q) => q.eq("userId", userId))
+          .take(100)
+      : Promise.resolve([] as Doc<"mailAccounts">[]),
+    needs.splits
+      ? ctx.db
+          .query("splits")
+          .withIndex("by_user_order", (q) => q.eq("userId", userId))
+          .take(50)
+      : Promise.resolve([] as Doc<"splits">[]),
+  ]);
+  for (const a of accounts) accountIdByEmail.set(a.email.toLowerCase(), a._id);
+  for (const s of splits) splitKeyByName.set(s.name.toLowerCase(), `split:${s._id}`);
+  if (needs.labels && accounts.length > 0) {
+    const labelGroups = await Promise.all(
+      accounts.map((a) =>
+        ctx.db
+          .query("labels")
+          .withIndex("by_account", (q) => q.eq("accountId", a._id))
+          .take(2000),
+      ),
+    );
+    for (const labels of labelGroups) {
+      for (const l of labels) labelKeyByName.set(l.name.toLowerCase(), labelKeyOf(l));
+    }
+  }
+  return { labelKeyByName, splitKeyByName, accountIdByEmail };
 }
 
 const includesCI = (hay: string | undefined, needle: string): boolean =>
@@ -186,7 +205,26 @@ export const threads = entitledQuery({
     const { ast } = parseQuery(q, { nowAt, timezone: profile?.timezone ?? "UTC" });
     const unsupported = new Set<string>();
     const clauses = clausesOf(ast, unsupported);
-    const resolved = await resolveNames(ctx, ctx.userId);
+    let needsLabels = false;
+    let needsAccounts = false;
+    let needsSplits = false;
+    for (const c of clauses) {
+      if (!("value" in c.leaf)) continue;
+      const f = c.leaf.field;
+      if (f === "label") needsLabels = true;
+      else if (f === "account") needsAccounts = true;
+      else if (f === "in") {
+        const val = c.leaf.value.toLowerCase();
+        if (val !== "anywhere" && val !== "archive" && !IN_KEYS[val]) needsSplits = true;
+      } else if (f === "filename") {
+        unsupported.add("filename:");
+      }
+    }
+    const resolved = await resolveNames(ctx, ctx.userId, {
+      accounts: needsAccounts,
+      labels: needsLabels,
+      splits: needsSplits,
+    });
 
     // Positive free text plus from/to/subject values feed the search index.
     const terms: string[] = [];
@@ -204,15 +242,27 @@ export const threads = entitledQuery({
       isOutbound: undefined as boolean | undefined,
     };
     let scopedAccount = accountId;
+    let minTime: number | undefined;
+    let maxTime: number | undefined;
     for (const c of clauses) {
-      if (c.neg || !("value" in c.leaf)) continue;
-      const value = c.leaf.value.toLowerCase();
-      if (c.leaf.field === "in" && value === "inbox") eqFilters.inInbox = true;
-      if (c.leaf.field === "in" && value === "sent") eqFilters.isOutbound = true;
-      if (c.leaf.field === "is" && value === "unread") eqFilters.isUnread = true;
-      if (c.leaf.field === "is" && value === "starred") eqFilters.isStarred = true;
-      if (c.leaf.field === "has" && value === "attachment") eqFilters.hasAttachments = true;
-      if (c.leaf.field === "account") scopedAccount = resolved.accountIdByEmail.get(value) ?? scopedAccount;
+      if (c.neg) continue;
+      if ("at" in c.leaf) {
+        if (c.leaf.field === "after")
+          minTime = minTime === undefined ? c.leaf.at : Math.max(minTime, c.leaf.at);
+        else maxTime = maxTime === undefined ? c.leaf.at : Math.min(maxTime, c.leaf.at);
+      } else if ("days" in c.leaf) {
+        const edge = nowAt - c.leaf.days * DAY;
+        if (c.leaf.field === "newer_than") minTime = minTime === undefined ? edge : Math.max(minTime, edge);
+        else maxTime = maxTime === undefined ? edge : Math.min(maxTime, edge);
+      } else if ("value" in c.leaf) {
+        const value = c.leaf.value.toLowerCase();
+        if (c.leaf.field === "in" && value === "inbox") eqFilters.inInbox = true;
+        if (c.leaf.field === "in" && value === "sent") eqFilters.isOutbound = true;
+        if (c.leaf.field === "is" && value === "unread") eqFilters.isUnread = true;
+        if (c.leaf.field === "is" && value === "starred") eqFilters.isStarred = true;
+        if (c.leaf.field === "has" && value === "attachment") eqFilters.hasAttachments = true;
+        if (c.leaf.field === "account") scopedAccount = resolved.accountIdByEmail.get(value) ?? scopedAccount;
+      }
     }
 
     const keep = (t: Doc<"threads"> | null, text?: string): t is Doc<"threads"> =>
@@ -233,10 +283,11 @@ export const threads = entitledQuery({
           return b;
         })
         .paginate(paginationOpts);
+      const fetched = await Promise.all(result.page.map((hit) => ctx.db.get(hit.threadId)));
       const page: Doc<"threads">[] = [];
-      for (const hit of result.page) {
-        const t = await ctx.db.get(hit.threadId);
-        if (keep(t, hit.text)) page.push(t);
+      for (let i = 0; i < result.page.length; i++) {
+        const t = fetched[i] ?? null;
+        if (keep(t, result.page[i]!.text)) page.push(t);
       }
       return {
         page: page.map(toThreadRow),
@@ -247,21 +298,56 @@ export const threads = entitledQuery({
       };
     }
 
+    if (minTime !== undefined && maxTime !== undefined && minTime >= maxTime) {
+      return {
+        page: [],
+        isDone: true,
+        continueCursor: "",
+        unsupported: [...unsupported],
+        ast,
+      };
+    }
+
     // No free text: serve from a list index with post-filters (≤ 2,000 docs scanned per page).
-    const baseKey = (() => {
-      for (const c of clauses) {
-        if (c.neg || !("value" in c.leaf)) continue;
-        const value = c.leaf.value.toLowerCase();
-        if (c.leaf.field === "in" && (IN_KEYS[value] || resolved.splitKeyByName.has(value))) {
-          return IN_KEYS[value] ?? resolved.splitKeyByName.get(value)!;
-        }
-        if (c.leaf.field === "label" && resolved.labelKeyByName.has(value))
-          return resolved.labelKeyByName.get(value)!;
+    let baseKey: string | null = null;
+    let baseClause: Clause | null = null;
+    for (const c of clauses) {
+      if (c.neg || !("value" in c.leaf)) continue;
+      const value = c.leaf.value.toLowerCase();
+      if (c.leaf.field === "in" && (IN_KEYS[value] || resolved.splitKeyByName.has(value))) {
+        baseKey = IN_KEYS[value] ?? resolved.splitKeyByName.get(value)!;
+        baseClause = c;
+        break;
       }
-      return null;
-    })();
-    const numItems = Math.min(paginationOpts.numItems, 100);
-    const scan = { ...paginationOpts, numItems: Math.min(MAX_SCAN, numItems * 20) };
+      if (c.leaf.field === "label" && resolved.labelKeyByName.has(value)) {
+        baseKey = resolved.labelKeyByName.get(value)!;
+        baseClause = c;
+        break;
+      }
+    }
+    const numItems = Math.max(1, Math.min(paginationOpts.numItems, 100));
+    const hasPostFilter = clauses.some((c) => {
+      if (c.neg) return true;
+      if (baseKey) {
+        if (c === baseClause) return false;
+        if ("value" in c.leaf) {
+          const val = c.leaf.value.toLowerCase();
+          if (eqFilters.isUnread === true && c.leaf.field === "is" && val === "unread") return false;
+          if (c.leaf.field === "account" && resolved.accountIdByEmail.get(val) === scopedAccount)
+            return false;
+        }
+        return true;
+      }
+      if ("at" in c.leaf || "days" in c.leaf) return false;
+      if ("value" in c.leaf && c.leaf.field === "account") {
+        return resolved.accountIdByEmail.get(c.leaf.value.toLowerCase()) !== scopedAccount;
+      }
+      return true;
+    });
+    const scan = {
+      ...paginationOpts,
+      numItems: hasPostFilter ? Math.min(MAX_SCAN, numItems * 4) : numItems,
+    };
     let rows: Doc<"threads">[];
     let isDone: boolean;
     let continueCursor: string;
@@ -298,8 +384,22 @@ export const threads = entitledQuery({
       continueCursor = r.continueCursor;
     } else {
       const r = await (scopedAccount
-        ? ctx.db.query("threads").withIndex("by_account_time", (x) => x.eq("accountId", scopedAccount))
-        : ctx.db.query("threads").withIndex("by_user_time", (x) => x.eq("userId", ctx.userId))
+        ? ctx.db.query("threads").withIndex("by_account_time", (x) => {
+            const q = x.eq("accountId", scopedAccount);
+            if (minTime !== undefined && maxTime !== undefined)
+              return q.gte("lastMessageAt", minTime).lt("lastMessageAt", maxTime);
+            if (minTime !== undefined) return q.gte("lastMessageAt", minTime);
+            if (maxTime !== undefined) return q.lt("lastMessageAt", maxTime);
+            return q;
+          })
+        : ctx.db.query("threads").withIndex("by_user_time", (x) => {
+            const q = x.eq("userId", ctx.userId);
+            if (minTime !== undefined && maxTime !== undefined)
+              return q.gte("lastMessageAt", minTime).lt("lastMessageAt", maxTime);
+            if (minTime !== undefined) return q.gte("lastMessageAt", minTime);
+            if (maxTime !== undefined) return q.lt("lastMessageAt", maxTime);
+            return q;
+          })
       )
         .order("desc")
         .paginate(scan);

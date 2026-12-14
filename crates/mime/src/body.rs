@@ -6,7 +6,9 @@ use akatsuki_core::wire::worker::{MessageBody, MessageBodyHeaders, QuotedOffsets
 use crate::MimeError;
 use crate::parse::{ParsedMessage, parse_message};
 use crate::quote::text_quote_start;
-use crate::sanitize::{RemoteImagePolicy, SANITIZER_VERSION, SanitizeOptions, html_to_text, sanitize_html};
+use crate::sanitize::{
+    RemoteImagePolicy, SANITIZER_VERSION, SanitizeOptions, html_to_text, sanitize_html, tree_to_text,
+};
 
 /// Builds a `MessageBody` from a parsed message.
 pub fn message_body(
@@ -17,7 +19,7 @@ pub fn message_body(
 ) -> MessageBody {
     let opts = SanitizeOptions { remote_images, cid_map: parsed.cid_map.clone() };
     let sanitized = parsed.html.as_deref().map(|h| sanitize_html(h, &opts));
-    let text = parsed.text.clone().or_else(|| parsed.html.as_deref().map(html_to_text));
+    let text = parsed.text.clone().or_else(|| sanitized.as_ref().map(|s| tree_to_text(&s.tree)));
     let quoted = QuotedOffsets {
         html_start: sanitized.as_ref().and_then(|s| s.quote_html_start).map(|o| o as u64),
         text_start: text.as_deref().and_then(text_quote_start).map(|o| o as u64),

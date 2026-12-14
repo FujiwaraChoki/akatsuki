@@ -22,18 +22,27 @@ import { useMail } from "../../../src/state/mail";
 import { useHideTabBar } from "../../../src/state/tabBar";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import { planStatus } from "../../../src/vm/plan";
-import { countKeys, cycleTab, mailboxById, splitTabs, type ThreadRowLike } from "../../../src/vm/threadList";
+import {
+  countKeys,
+  cycleTab,
+  mailboxForRoute,
+  splitTabs,
+  type ThreadRowLike,
+} from "../../../src/vm/threadList";
 
 const PAGE = 30; // mobile page size (§1.5)
 
 function useCachedFirstPage(key: string, live: readonly ThreadRowLike[], liveReady: boolean) {
-  const [cached, setCached] = useState<ThreadRowLike[] | null>(null);
+  const [cached, setCached] = useState<{ key: string; rows: ThreadRowLike[] } | null>(null);
   useEffect(() => {
     let alive = true;
-    setCached(null);
-    kvGet<ThreadRowLike[]>(`list:${key}`).then((rows) => {
-      if (alive) setCached(rows);
-    });
+    kvGet<ThreadRowLike[]>(`list:${key}`)
+      .then((rows) => {
+        if (alive) setCached(rows ? { key, rows } : null);
+      })
+      .catch(() => {
+        if (alive) setCached(null);
+      });
     return () => {
       alive = false;
     };
@@ -43,7 +52,8 @@ function useCachedFirstPage(key: string, live: readonly ThreadRowLike[], liveRea
     const id = setTimeout(() => kvSet(`list:${key}`, live.slice(0, PAGE)).catch(() => {}), 1500);
     return () => clearTimeout(id);
   }, [key, live, liveReady]);
-  return liveReady ? live : (cached ?? []);
+  // The previous mailbox's cache can still be in state during the first render after a switch.
+  return liveReady ? live : cached?.key === key ? cached.rows : [];
 }
 
 function NotEntitled() {
@@ -70,8 +80,8 @@ export default function Inbox() {
   const t = useTheme();
   const mail = useMail();
   const params = useLocalSearchParams<{ mailbox?: string; labelKey?: string; title?: string }>();
-  const mailbox = mailboxById(params.mailbox);
-  const isInbox = !params.labelKey && mailbox.id === "inbox";
+  const mailbox = mailboxForRoute(params, mail.labelsReady ? mail.labels : undefined);
+  const isInbox = mailbox.current === "inbox";
   const splits = useQuery(api.splits.list, mail.entitled && isInbox ? {} : "skip");
   const baseTabs = useMemo(() => (isInbox ? splitTabs(splits, undefined) : []), [isInbox, splits]);
   const counts = useQuery(
@@ -80,9 +90,11 @@ export default function Inbox() {
   );
   const tabs = useMemo(() => (isInbox ? splitTabs(splits, counts) : []), [isInbox, splits, counts]);
   const [tab, setTab] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isInbox) setTab(null);
+  }, [isInbox]);
   const activeTab = tabs.find((x) => x.key === tab)?.key ?? tabs[0]?.key ?? SYS.inbox;
-  const labelKey = params.labelKey ?? (isInbox ? activeTab : mailbox.labelKey);
-  const title = params.title ?? mailbox.title;
+  const labelKey = isInbox ? activeTab : mailbox.labelKey;
 
   const list = usePaginatedQuery(api.mail.listThreads, mail.entitled ? { view: { labelKey } } : "skip", {
     initialNumItems: PAGE,
@@ -112,7 +124,7 @@ export default function Inbox() {
   }, [list]);
 
   const order = useMemo(() => rows.map((r) => r._id as string), [rows]);
-  useHideTabBar(selecting);
+  useHideTabBar(mail.entitled && selecting);
   const bottomInset = useMailInset();
 
   if (mail.me === undefined)
@@ -190,12 +202,10 @@ export default function Inbox() {
       <EmptyState title="No mailboxes yet">
         <Button title="Connect a mailbox" variant="primary" onPress={() => router.navigate("/settings")} />
       </EmptyState>
+    ) : isInbox && labelKey !== SYS.inbox ? (
+      <EmptyState title="Empty split" body="No conversations match this split." />
     ) : (
-      <EmptyState
-        title={mailbox.emptyTitle}
-        body={mailbox.emptyBody}
-        zero={mailbox.id === "inbox" && labelKey === SYS.inbox}
-      />
+      <EmptyState title={mailbox.emptyTitle} body={mailbox.emptyBody} zero={isInbox} />
     );
 
   return (
@@ -203,12 +213,13 @@ export default function Inbox() {
       <Screen>
         {!selecting ? (
           <View style={{ paddingHorizontal: 22 }}>
-            <MailHeading current={params.labelKey ?? mailbox.id} title={title} />
+            <MailHeading current={mailbox.current} title={mailbox.title} />
           </View>
         ) : null}
         {!selecting ? splitBar : null}
         <View style={{ flex: 1 }}>
           <ThreadList
+            key={labelKey}
             rows={rows}
             bottomInset={bottomInset}
             viewLabelKey={labelKey}

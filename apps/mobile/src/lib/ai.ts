@@ -13,6 +13,7 @@ import {
   resolveFeature,
   runFeature,
 } from "@akatsuki/ai";
+import { senderName } from "@akatsuki/ai/sender";
 import { api as convexApi } from "@akatsuki/convex";
 import { getAccessToken } from "@akatsuki/wire";
 import { useQuery } from "convex/react";
@@ -124,7 +125,7 @@ export function useAiEnv() {
     [settings, loadKeys],
   );
 
-  const userName = mail.me?.name ?? mail.me?.email ?? "";
+  const userName = senderName(mail.me?.name);
 
   return {
     settings,

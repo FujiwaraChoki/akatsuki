@@ -1,6 +1,6 @@
 {
   "id": "write",
-  "version": 1,
+  "version": 2,
   "tier": "default",
   "mode": "text",
   "stream": true,

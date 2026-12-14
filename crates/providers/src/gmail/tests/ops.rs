@@ -339,3 +339,63 @@ async fn delete_draft_op() {
     assert_eq!(r[0].1, Ok(OpEffect::Applied { post: None, created: None }));
     assert_eq!(r[1].1, Ok(OpEffect::Moot));
 }
+
+#[tokio::test]
+async fn bulk_trash_batches_post_state_reads_and_two_modify_uses_batch() {
+    let (server, p, _) = setup().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{USER}/messages/batchModify")))
+        .and(body_json(serde_json::json!({
+            "ids": ["m1", "m2"],
+            "addLabelIds": ["STARRED"],
+            "removeLabelIds": []
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for t in ["t3", "t4"] {
+        Mock::given(method("POST"))
+            .and(path(format!("{USER}/threads/{t}/trash")))
+            .respond_with(json(&format!(r#"{{"id":"{t}"}}"#)))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let t1 = small_thread("t1");
+    let t2 = small_thread("t2");
+    let t3 = small_thread("t3");
+    let t4 = small_thread("t4");
+    Mock::given(method("POST"))
+        .and(path("/batch/gmail/v1"))
+        .respond_with(batch_response(&[(200, &t1), (200, &t2)]))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/batch/gmail/v1"))
+        .respond_with(batch_response(&[(200, &t3), (200, &t4)]))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let star = |t: &str, m: &str| ProviderOp::Modify {
+        thread: thread(t, &[m]),
+        add: vec![LabelTarget::Sys(SysLabel::Starred)],
+        remove: vec![],
+    };
+    let r = p
+        .apply(&[
+            ("o1".into(), star("t1", "m1")),
+            ("o2".into(), star("t2", "m2")),
+            ("o3".into(), ProviderOp::Trash { thread: thread("t3", &["m3"]) }),
+            ("o4".into(), ProviderOp::Trash { thread: thread("t4", &["m4"]) }),
+        ])
+        .await;
+    assert_eq!(r.len(), 4);
+    assert_eq!(post_id(&r[0].1), "t1");
+    assert_eq!(post_id(&r[1].1), "t2");
+    assert_eq!(post_id(&r[2].1), "t3");
+    assert_eq!(post_id(&r[3].1), "t4");
+}

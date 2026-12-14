@@ -74,7 +74,9 @@ export function useThreadBrief(input: ThreadBriefInput) {
   const peopleReady = emails.length === 0 || rows !== undefined;
 
   const last = messages[messages.length - 1];
-  const stamp = last ? briefStamp({ lastMessageId: last.id, messageCount: messages.length }, replies) : "";
+  const stamp = last
+    ? briefStamp({ lastMessageId: last.id, messageCount: messages.length }, replies, ai.userName)
+    : "";
   const state = useSyncExternalStore(
     briefStore.subscribe,
     () => (stamp ? briefStore.get(threadId, stamp) : IDLE),

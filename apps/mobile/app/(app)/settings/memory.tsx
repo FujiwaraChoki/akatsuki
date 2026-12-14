@@ -2,6 +2,9 @@
 // from the user's own sent mail and stored end-to-end encrypted; this screen is also where a device gets the key:
 // approved from a device that has it (the user compares a short code), or with the recovery code.
 import { EMPTY_MEMORY } from "@akatsuki/ai";
+import { senderName } from "@akatsuki/ai/sender";
+import { api } from "@akatsuki/convex";
+import { useMutation } from "convex/react";
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
@@ -10,6 +13,7 @@ import { Button, Field, Row, Screen, Section, Spinner, Txt } from "../../../src/
 import { errorText } from "../../../src/lib/errors";
 import { useMemory, type WaitingDevice } from "../../../src/lib/memory";
 import { useShortcuts } from "../../../src/state/keyboard";
+import { useMail } from "../../../src/state/mail";
 import { showToast } from "../../../src/state/toasts";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import {
@@ -25,6 +29,9 @@ const fail = (id: string) => (err: unknown) => showToast({ id, text: errorText(e
 export default function MemoryScreen() {
   const t = useTheme();
   const m = useMemory();
+  const savedName = senderName(useMail().me?.name);
+  const updateProfile = useMutation(api.me.updateProfile);
+  const [name, setName] = useState<string>();
   const [about, setAbout] = useState("");
   const [voice, setVoice] = useState("");
   const [code, setCode] = useState("");
@@ -80,7 +87,12 @@ export default function MemoryScreen() {
   return (
     <Screen>
       <Header title="Memory" onBack={() => router.back()} />
-      <ScrollView contentContainerStyle={{ paddingBottom: t.space[8] }} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
+        contentContainerStyle={{ paddingBottom: t.space[8] }}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={{ paddingHorizontal: t.space[2], gap: t.space[1] }}>
           <Txt variant="body" tone="secondary">
             Akatsuki learns how you write and who you write to from your sent mail, so summaries and drafts
@@ -89,6 +101,33 @@ export default function MemoryScreen() {
           <Txt variant="meta" tone="muted" accessibilityLiveRegion="polite">
             {vaultStatusText(m.status)}
           </Txt>
+        </View>
+
+        <View style={{ paddingHorizontal: t.space[2], marginTop: t.space[3], gap: t.space[1] }}>
+          <Field
+            label="Your name"
+            autoComplete="name"
+            maxLength={200}
+            value={name ?? savedName}
+            onChangeText={setName}
+            placeholder="The name you sign emails with"
+          />
+          <Txt variant="meta" tone="secondary">
+            Your name is saved to your account profile.
+          </Txt>
+          {senderName(name) && senderName(name) !== savedName ? (
+            <Button
+              title="Save name"
+              variant="primary"
+              busy={busy === "name"}
+              onPress={() =>
+                run("name", async () => {
+                  await updateProfile({ name: senderName(name) });
+                  setName(undefined);
+                })
+              }
+            />
+          ) : null}
         </View>
 
         {m.status === "loading" ? (

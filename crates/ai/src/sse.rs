@@ -9,52 +9,13 @@ pub struct SseEvent {
     pub data: String,
 }
 
-/// Feed bytes in any chunking; complete events come out.
 #[derive(Debug, Default)]
-pub struct SseParser {
-    buf: Vec<u8>,
+struct SseState {
     event: Option<String>,
     data: Vec<String>,
 }
 
-impl SseParser {
-    /// A new parser.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feeds a chunk.
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n' || *b == b'\r') {
-            if self.buf[pos] == b'\r' && pos + 1 == self.buf.len() {
-                break; // maybe the first half of \r\n
-            }
-            let line: Vec<u8> = self.buf.drain(..pos).collect();
-            let t = self.buf.remove(0);
-            if t == b'\r' && self.buf.first() == Some(&b'\n') {
-                self.buf.remove(0);
-            }
-            let line = String::from_utf8_lossy(&line).into_owned();
-            if let Some(e) = self.line(&line) {
-                out.push(e);
-            }
-        }
-        out
-    }
-
-    /// Flushes a final unterminated event.
-    pub fn finish(&mut self) -> Option<SseEvent> {
-        if !self.buf.is_empty() {
-            let rest = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned();
-            if let Some(e) = self.line(&rest) {
-                return Some(e);
-            }
-        }
-        self.dispatch()
-    }
-
+impl SseState {
     fn line(&mut self, line: &str) -> Option<SseEvent> {
         if line.is_empty() {
             return self.dispatch();
@@ -80,6 +41,73 @@ impl SseParser {
             return None;
         }
         Some(SseEvent { event: self.event.take(), data: std::mem::take(&mut self.data).join("\n") })
+    }
+}
+
+/// Feed bytes in any chunking; complete events come out.
+#[derive(Debug, Default)]
+pub struct SseParser {
+    buf: Vec<u8>,
+    pos: usize,
+    state: SseState,
+}
+
+impl SseParser {
+    /// A new parser.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds a chunk.
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        if self.pos == self.buf.len() && self.pos > 0 {
+            self.buf.clear();
+            self.pos = 0;
+        }
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(rel) = self.buf[self.pos..].iter().position(|b| *b == b'\n' || *b == b'\r') {
+            let line_start = self.pos;
+            let line_end = self.pos + rel;
+            if self.buf[line_end] == b'\r' && line_end + 1 == self.buf.len() {
+                break; // maybe the first half of \r\n
+            }
+            let t = self.buf[line_end];
+            self.pos = line_end + 1;
+            if t == b'\r' && self.buf.get(self.pos) == Some(&b'\n') {
+                self.pos += 1;
+            }
+            let line = String::from_utf8_lossy(&self.buf[line_start..line_end]);
+            if let Some(e) = self.state.line(&line) {
+                out.push(e);
+            }
+        }
+        if self.pos == self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
+        } else if self.pos >= 4096 && self.pos * 2 >= self.buf.len() {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        out
+    }
+
+    /// Flushes a final unterminated event.
+    pub fn finish(&mut self) -> Option<SseEvent> {
+        if self.pos < self.buf.len() {
+            let start = self.pos;
+            self.pos = self.buf.len();
+            let res = {
+                let rest = String::from_utf8_lossy(&self.buf[start..]);
+                self.state.line(&rest)
+            };
+            self.buf.clear();
+            self.pos = 0;
+            if let Some(e) = res {
+                return Some(e);
+            }
+        }
+        self.state.dispatch()
     }
 }
 

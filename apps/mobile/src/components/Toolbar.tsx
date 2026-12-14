@@ -1,14 +1,55 @@
 // One grouped action surface, with the primary action named for clarity.
+import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Keyboard, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider";
-import { Glass } from "./Glass";
+import { Glass, GlassGroup } from "./Glass";
 import { Icon, type IconName } from "./Icon";
 import { Txt } from "./ui";
 
-export function Toolbar({ children, label }: { children: ReactNode; label?: string }) {
+export function Toolbar({
+  children,
+  label,
+  aboveKeyboard = false,
+}: {
+  children: ReactNode;
+  label?: string;
+  aboveKeyboard?: boolean;
+}) {
   const insets = useSafeAreaInsets();
+  const t = useTheme();
+  if (aboveKeyboard) {
+    return (
+      <View style={{ paddingHorizontal: 16, paddingTop: 6, paddingBottom: 10, alignItems: "center" }}>
+        <GlassGroup style={{ width: "100%", maxWidth: 390, flexDirection: "row", gap: 12 }}>
+          <Glass
+            accessibilityRole="toolbar"
+            accessibilityLabel={label}
+            style={{ flex: 1, flexDirection: "row", padding: 2, borderRadius: 24 }}
+          >
+            {children}
+          </Glass>
+          <Glass interactive style={{ borderRadius: 24 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Hide keyboard"
+              onPress={Keyboard.dismiss}
+              style={({ pressed }) => ({
+                width: 48,
+                height: 48,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.5 : 1,
+              })}
+            >
+              <SymbolView name="keyboard.chevron.compact.down" size={22} tintColor={t.colors.text} />
+            </Pressable>
+          </Glass>
+        </GlassGroup>
+      </View>
+    );
+  }
   return (
     <View
       style={{

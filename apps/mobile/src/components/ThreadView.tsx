@@ -2,6 +2,7 @@
 // Shown full screen by the thread route, or in the reading pane beside the list on wide windows (iPhone Duo open,
 // iPad): there it has no back button, and an action that takes it out of the list moves the pane to the next one.
 
+import { finishSignOff } from "@akatsuki/ai/sender";
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { SYS } from "@akatsuki/mail-model";
@@ -526,7 +527,11 @@ export function ThreadView({ threadId, pane }: { threadId: string; pane?: Thread
         replies={brief.panel.replies}
         egress={brief.egress}
         onPick={(body) =>
-          threadId && router.push({ pathname: "/compose", params: { kind: "reply", threadId, body } })
+          threadId &&
+          router.push({
+            pathname: "/compose",
+            params: { kind: "reply", threadId, body: finishSignOff(body, mail.me?.name ?? "") },
+          })
         }
       />
       <Toolbar label="Conversation">

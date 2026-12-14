@@ -407,6 +407,7 @@ struct DemoState {
     sent: HashSet<String>,
     ai: Option<AiSettings>,
     seq: u64,
+    profile_name: String,
     prefs: Prefs,
     snippets: Vec<SnippetView>,
     /// Revision at which each label last changed (the feed sends labels newer than `sinceRev`).
@@ -484,6 +485,7 @@ impl DemoState {
             sent: HashSet::new(),
             ai: None,
             seq: 0,
+            profile_name: "Demo".into(),
             prefs: default_prefs(),
             snippets: demo_snippets(),
             label_rev: HashMap::new(),
@@ -1146,15 +1148,16 @@ impl ClientApi for DemoApi {
     }
 
     async fn me(&self) -> Result<Option<MeView>, ConvexApiError> {
-        let prefs = self.lock().prefs.clone();
+        let s = self.lock();
+        let prefs = s.prefs.clone();
         let timezone = crate::vm::time::tz_name(&crate::vm::time::local_tz());
         Ok(Some(MeView {
             user_id: "demo-user".into(),
             email: ME.into(),
-            name: Some("Demo".into()),
+            name: Some(s.profile_name.clone()),
             profile: ProfileView {
                 email: ME.into(),
-                name: Some("Demo".into()),
+                name: Some(s.profile_name.clone()),
                 timezone,
                 onboarding: Onboarding::Done,
                 prefs,
@@ -1166,6 +1169,11 @@ impl ClientApi for DemoApi {
                 until: 0,
             },
         }))
+    }
+
+    async fn update_name(&self, name: &str) -> Result<(), ConvexApiError> {
+        self.lock().profile_name = name.to_owned();
+        Ok(())
     }
 
     async fn update_prefs(&self, args: &UpdatePrefsArgs) -> Result<(), ConvexApiError> {

@@ -127,6 +127,13 @@ export interface TextStyleSpec {
   letterSpacing: number;
 }
 
+/** A UITextField needs the font's own metrics for its placeholder, caret and
+ * typed text to share a baseline. Never mutate the theme's paragraph style. */
+export function singleLineInputStyle<T extends { lineHeight?: number }>(style: T) {
+  const { lineHeight: _lineHeight, ...field } = style;
+  return field;
+}
+
 type AppStyle = keyof typeof textTokens.app;
 
 /** A token text style as an RN style: `tracking` (em) becomes letterSpacing in points. */

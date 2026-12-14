@@ -7,4 +7,4 @@ export {
   normalizeEmail,
 } from "./cache.ts";
 export { SenderAvatar, type SenderAvatarProps } from "./SenderAvatar.tsx";
-export { useAvatarCache, useAvatars } from "./useAvatars.ts";
+export { useAvatar, useAvatarCache, useAvatars } from "./useAvatars.ts";

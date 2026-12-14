@@ -4,6 +4,7 @@
 // memory for the session, or IndexedDB under a non-extractable WebCrypto key with "Remember on this browser"
 // (D-009); `keyOnDevices` only lists device ids. Then one route per feature (or the default) with an optional
 // model override, and the egress label under each row. Test connection runs from this device.
+import { senderName } from "@akatsuki/ai/sender";
 import { Button, errorMessage, useToast } from "@akatsuki/ui";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { keyStore } from "../../ai/keyStore.ts";
@@ -90,7 +91,54 @@ const FEATURES: { id: AiFeatureId | "dictation"; label: string }[] = [
   { id: "dictation", label: "Dictation" },
 ];
 
-export function AiSection(_props: { me: MeView }) {
+function ProfileName({ me }: { me: MeView }) {
+  const m = useBackend().useMutations();
+  const { toast } = useToast();
+  const saved = senderName(me.name);
+  const [name, setName] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await m.updateProfile({ name: senderName(name) });
+      toast({ title: "Name saved." });
+    } catch (e) {
+      toast({ title: errorMessage(e), tone: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section title="Profile" description="AI uses your profile name to sign drafts and suggested replies.">
+      <label className="ak-settings__row-label" htmlFor="profile-name">
+        Your name
+      </label>
+      <input
+        id="profile-name"
+        className="ak-input"
+        autoComplete="name"
+        maxLength={200}
+        value={name}
+        disabled={busy}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <div className="ak-settings__actions">
+        <Button
+          size="sm"
+          variant="primary"
+          loading={busy}
+          disabled={!senderName(name) || senderName(name) === saved}
+          onClick={() => void save()}
+        >
+          Save name
+        </Button>
+      </div>
+    </Section>
+  );
+}
+
+export function AiSection({ me }: { me: MeView }) {
   const backend = useBackend();
   const m = backend.useMutations();
   const ai = useAi();
@@ -289,7 +337,8 @@ export function AiSection(_props: { me: MeView }) {
 
       {s.profiles.length > 0 && <RoutesTable onSave={(routes) => void save({ routes })} />}
 
-      {consented && <MemorySection ai={ai} />}
+      <ProfileName key={me.name} me={me} />
+      <MemorySection ai={ai} />
     </>
   );
 }

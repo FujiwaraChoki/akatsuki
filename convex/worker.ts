@@ -13,7 +13,7 @@ import { parseLabelKey, type ThreadActionLike } from "./lib/model";
 import { tombstone } from "./lib/revs";
 import { project, vFolderCursor, vTriageInput } from "./lib/rows";
 import { shardCount } from "./lib/shards";
-import { isSysRole, recomputeThread } from "./lib/threads";
+import { isSysRole, type RecomputeBatchCtx, recomputeThread } from "./lib/threads";
 import {
   vAddr,
   vAppError,
@@ -44,10 +44,12 @@ const accountFields = schema.tables.mailAccounts.validator.fields;
 const vCaps = accountFields.caps;
 const vImap = accountFields.imap; // optional object
 const vSecretKind = v.union(v.literal("oauth"), v.literal("imap"));
-const vSyncState = schema.tables.syncState.validator.extend({
-  _id: v.id("syncState"),
-  _creationTime: v.number(),
-});
+const vSyncState = schema.tables.syncState.validator
+  .omit("syncPhase", "progress", "oldestSyncedAt", "lastSyncAt", "reauthReminderFnId")
+  .extend({
+    _id: v.id("syncState"),
+    _creationTime: v.number(),
+  });
 
 const vRemoteLabelIn = v.object({
   providerLabelId: v.string(),
@@ -229,32 +231,39 @@ export const assignedAccounts = workerQuery({
     }),
   ),
   handler: async (ctx, { shard }) => {
-    const rows: Doc<"mailAccounts">[] = [];
-    for (const status of accountFields.status.members.map((m) => m.value)) {
-      rows.push(
-        ...(await ctx.db
+    const statuses = accountFields.status.members.map((m) => m.value);
+    const chunks = await Promise.all(
+      statuses.map((status) =>
+        ctx.db
           .query("mailAccounts")
           .withIndex("by_shard_status", (q) => q.eq("shard", shard).eq("status", status))
-          .take(5000)),
-      );
-    }
-    const out = [];
-    const perUser = new Map<string, { entitled: boolean; serverTriage: boolean }>();
-    for (const a of rows) {
-      let facts = perUser.get(a.userId);
-      if (!facts) {
-        const ent = await loadEntitlement(ctx, a.userId);
-        const ai = await ctx.db
-          .query("aiSettings")
-          .withIndex("by_user", (q) => q.eq("userId", a.userId))
-          .unique();
-        facts = {
-          entitled: ent.hostedSync,
-          serverTriage: ent.managedAi && triageRouteKind(ai) === "akatsuki",
-        };
-        perUser.set(a.userId, facts);
-      }
-      out.push({
+          .take(5000),
+      ),
+    );
+    const rows = chunks.flat();
+    const uniqueUsers = [...new Set(rows.map((a) => a.userId))];
+    const userFacts = await Promise.all(
+      uniqueUsers.map(async (userId) => {
+        const [ent, ai] = await Promise.all([
+          loadEntitlement(ctx, userId),
+          ctx.db
+            .query("aiSettings")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .unique(),
+        ]);
+        return [
+          userId,
+          {
+            entitled: ent.hostedSync,
+            serverTriage: ent.managedAi && triageRouteKind(ai) === "akatsuki",
+          },
+        ] as const;
+      }),
+    );
+    const perUser = new Map(userFacts);
+    return rows.map((a) => {
+      const facts = perUser.get(a.userId)!;
+      return {
         accountId: a._id,
         userId: a.userId,
         provider: a.provider,
@@ -265,9 +274,8 @@ export const assignedAccounts = workerQuery({
         serverTriage: facts.serverTriage,
         imap: a.imap,
         caps: a.caps,
-      });
-    }
-    return out;
+      };
+    });
   },
 });
 
@@ -306,7 +314,7 @@ export const claimAccount = workerMutation({
       .collect();
     return {
       ok: true as const,
-      syncState: state,
+      syncState: project(vSyncState, state),
       folderCursors: cursors.map((c) => project(vFolderCursor, c)),
     };
   },
@@ -318,15 +326,19 @@ export const heartbeat = workerMutation({
   handler: async (ctx, { workerId, accountIds, leaseMs }) => {
     checkLeaseMs(leaseMs);
     const now = Date.now();
+    const states = await Promise.all(accountIds.map((accountId) => syncStateOf(ctx, accountId)));
     const lost: Id<"mailAccounts">[] = [];
-    for (const accountId of accountIds) {
-      const state = await syncStateOf(ctx, accountId);
+    const patches: Promise<void>[] = [];
+    for (let i = 0; i < accountIds.length; i++) {
+      const accountId = accountIds[i]!;
+      const state = states[i];
       if (!state || state.leaseOwner !== workerId) {
         lost.push(accountId);
         continue;
       }
-      await ctx.db.patch(state._id, { leaseExpiresAt: now + leaseMs, updatedAt: now });
+      patches.push(ctx.db.patch(state._id, { leaseExpiresAt: now + leaseMs, updatedAt: now }));
     }
+    await Promise.all(patches);
     return { lost };
   },
 });
@@ -561,18 +573,48 @@ export const setAccountStatus = workerMutation({
     lastSyncAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { accountId, workerId, statusDetail, ...rest }) => {
-    const { account } = await requireLease(ctx, accountId, workerId);
+  handler: async (
+    ctx,
+    { accountId, workerId, status, statusDetail, syncPhase, progress, oldestSyncedAt, lastSyncAt },
+  ) => {
+    const { account, state } = await requireLease(ctx, accountId, workerId);
     if (statusDetail !== undefined && statusDetail !== null && !/^[a-z_]{1,64}$/.test(statusDetail)) {
       throw appError("invalid_argument", "statusDetail must be an error code.");
     }
-    const patch: Partial<Doc<"mailAccounts">> = {};
-    for (const [k, val] of Object.entries(rest))
-      if (val !== undefined) (patch as Record<string, unknown>)[k] = val;
-    if (statusDetail !== undefined) patch.statusDetail = statusDetail ?? undefined;
-    if (account.status === "removing" && patch.status && patch.status !== "removing") delete patch.status;
-    await ctx.db.patch(accountId, patch);
-    if (patch.status === "reauth_required" && account.status !== "reauth_required")
+    // Volatile sync telemetry goes on syncState so mailAccounts (watched shard-wide by assignedAccounts
+    // and user-wide by mail.home/listThreads) is only patched on actual status transitions.
+    const statePatch: Partial<Doc<"syncState">> = {};
+    if (syncPhase !== undefined) statePatch.syncPhase = syncPhase;
+    if (progress !== undefined) statePatch.progress = progress;
+    if (oldestSyncedAt !== undefined) statePatch.oldestSyncedAt = oldestSyncedAt;
+    if (lastSyncAt !== undefined) statePatch.lastSyncAt = lastSyncAt;
+
+    const accountPatch: Partial<Doc<"mailAccounts">> = {};
+    let nextStatus = status;
+    if (account.status === "removing" && nextStatus && nextStatus !== "removing") nextStatus = undefined;
+    if (nextStatus !== undefined && nextStatus !== account.status) accountPatch.status = nextStatus;
+    if (statusDetail !== undefined) {
+      const normalizedDetail = statusDetail ?? undefined;
+      if (normalizedDetail !== account.statusDetail) accountPatch.statusDetail = normalizedDetail;
+    }
+
+    if (accountPatch.status && accountPatch.status !== "reauth_required" && state.reauthReminderFnId) {
+      try {
+        await ctx.scheduler.cancel(state.reauthReminderFnId);
+      } catch {
+        // Already executed or cancelled.
+      }
+      statePatch.reauthReminderFnId = undefined;
+    }
+
+    if (Object.keys(statePatch).length > 0) {
+      statePatch.updatedAt = Date.now();
+      await ctx.db.patch(state._id, statePatch);
+    }
+    if (Object.keys(accountPatch).length > 0) {
+      await ctx.db.patch(accountId, accountPatch);
+    }
+    if (accountPatch.status === "reauth_required" && account.status !== "reauth_required")
       await scheduleReauthReminder(ctx, accountId);
     return null;
   },
@@ -736,27 +778,30 @@ export const claimOps = workerMutation({
     const now = Date.now();
 
     // Everything already inflight blocks its thread/label (FIFO per thread and per label, D-036).
-    const inflight = await ctx.db
-      .query("ops")
-      .withIndex("by_account_state", (q) => q.eq("accountId", accountId).eq("state", "inflight"))
-      .take(500);
+    const [inflight, queued, allLabels] = await Promise.all([
+      ctx.db
+        .query("ops")
+        .withIndex("by_account_state", (q) => q.eq("accountId", accountId).eq("state", "inflight"))
+        .take(500),
+      ctx.db
+        .query("ops")
+        .withIndex("by_account_state", (q) => q.eq("accountId", accountId).eq("state", "queued"))
+        .take(500),
+      ctx.db
+        .query("labels")
+        .withIndex("by_account", (q) => q.eq("accountId", accountId))
+        .collect(),
+    ]);
     const blockedThreads = new Set<string>(inflight.flatMap((o) => (o.threadId ? [o.threadId] : [])));
     const blockedLabels = new Set<string>(
       inflight.flatMap((o) => (o.labelId && o.payload.kind !== "thread" ? [o.labelId] : [])),
     );
 
-    const queued = await ctx.db
-      .query("ops")
-      .withIndex("by_account_state", (q) => q.eq("accountId", accountId).eq("state", "queued"))
-      .take(500);
-
     const labelsByKey = new Map<string, Doc<"labels">>();
-    const allLabels = await ctx.db
-      .query("labels")
-      .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .collect();
+    const labelsById = new Map<Id<"labels">, Doc<"labels">>();
     for (const l of allLabels) {
       labelsByKey.set(isSysRole(l.role) ? `sys:${l.role}` : `l:${l._id}`, l);
+      labelsById.set(l._id, l);
     }
     const info = (l: Doc<"labels">): LabelInfo => ({
       providerLabelId: l.providerLabelId,
@@ -779,7 +824,7 @@ export const claimOps = workerMutation({
         (labelKey !== undefined && blockedLabels.has(labelKey));
       let skip = blocked || op.availableAt > now;
       if (!skip && op.payload.kind === "thread" && op.labelId) {
-        const label = await ctx.db.get(op.labelId);
+        const label = labelsById.get(op.labelId);
         if (label && label.providerLabelId === undefined) skip = true; // waits for its label_create
       }
       if (skip) {
@@ -790,84 +835,87 @@ export const claimOps = workerMutation({
       claimed.push(op);
     }
 
-    const out = [];
-    for (const op of claimed) {
-      await ctx.db.patch(op._id, {
-        state: "inflight",
-        leaseOwner: workerId,
-        leaseExpiresAt: now + leaseMs,
-        attempt: op.attempt + 1,
-      });
-      const labels: Record<string, LabelInfo> = { ...baseLabels };
-      let thread: Infer<typeof vClaimedOp>["thread"];
-      if (op.payload.kind === "thread" && op.threadId) {
-        const t = await ctx.db.get(op.threadId);
-        if (t) {
-          const msgs = await ctx.db
-            .query("messages")
-            .withIndex("by_thread_date", (q) => q.eq("threadId", t._id))
-            .take(500);
-          thread = {
-            providerThreadId: t.providerThreadId,
-            syncedLabelKeys: t.syncedLabelKeys,
-            messages: msgs.map((m) => ({
-              providerMessageId: m.providerMessageId,
-              labelKeys: m.labelKeys,
-              imapLocations: m.imapLocations,
-            })),
-          };
-          for (const key of [...actionKeys(op.payload.action as ThreadActionLike), ...t.syncedLabelKeys]) {
-            const l = labelsByKey.get(key);
-            if (l && parseLabelKey(key)) labels[key] = info(l);
+    const out = await Promise.all(
+      claimed.map(async (op) => {
+        await ctx.db.patch(op._id, {
+          state: "inflight",
+          leaseOwner: workerId,
+          leaseExpiresAt: now + leaseMs,
+          attempt: op.attempt + 1,
+        });
+        const labels: Record<string, LabelInfo> = { ...baseLabels };
+        let thread: Infer<typeof vClaimedOp>["thread"];
+        if (op.payload.kind === "thread" && op.threadId) {
+          const [t, msgs] = await Promise.all([
+            ctx.db.get(op.threadId),
+            ctx.db
+              .query("messages")
+              .withIndex("by_thread_date", (q) => q.eq("threadId", op.threadId!))
+              .take(500),
+          ]);
+          if (t) {
+            thread = {
+              providerThreadId: t.providerThreadId,
+              syncedLabelKeys: t.syncedLabelKeys,
+              messages: msgs.map((m) => ({
+                providerMessageId: m.providerMessageId,
+                labelKeys: m.labelKeys,
+                imapLocations: m.imapLocations,
+              })),
+            };
+            for (const key of [...actionKeys(op.payload.action as ThreadActionLike), ...t.syncedLabelKeys]) {
+              const l = labelsByKey.get(key);
+              if (l && parseLabelKey(key)) labels[key] = info(l);
+            }
           }
         }
-      }
-      if (
-        op.payload.kind === "label_create" ||
-        op.payload.kind === "label_rename" ||
-        op.payload.kind === "label_delete"
-      ) {
-        const l = await ctx.db.get(op.payload.labelId);
-        if (l) labels[`l:${l._id}`] = info(l);
-      }
-      let send: Infer<typeof vClaimedOp>["send"];
-      if (op.payload.kind === "send") {
-        const s = await ctx.db.get(op.payload.scheduledSendId);
-        const d = s?.draftId ? await ctx.db.get(s.draftId) : null;
-        if (s && d?.providerDraftId) {
-          send = {
-            draft: {
-              providerDraftId: d.providerDraftId,
-              providerMessageId: d.providerMessageId,
-              rfcMessageId: d.rfcMessageId,
-            },
-            kind: s.kind,
-            sendAt: s.sendAt,
-          };
+        if (
+          op.payload.kind === "label_create" ||
+          op.payload.kind === "label_rename" ||
+          op.payload.kind === "label_delete"
+        ) {
+          const l = labelsById.get(op.payload.labelId) ?? (await ctx.db.get(op.payload.labelId));
+          if (l) labels[`l:${l._id}`] = info(l);
         }
-      }
-      let draft: Infer<typeof vClaimedOp>["draft"];
-      if (op.payload.kind === "delete_draft") {
-        const d = await ctx.db.get(op.payload.draftId);
-        if (d) draft = { providerDraftId: d.providerDraftId, providerMessageId: d.providerMessageId };
-      }
-      out.push({
-        op: {
-          _id: op._id,
-          clientOpId: op.clientOpId,
-          payload: op.payload,
-          attempt: op.attempt + 1,
-          verifyOnly: op.verifyOnly ?? false,
-          // Verification of an ambiguous send is timed from the send start, on Convex's clock, so a worker
-          // restart or a skewed worker clock keeps the schedule (§5.6).
-          sendElapsedMs: op.sendStartedAt !== undefined ? Math.max(0, now - op.sendStartedAt) : undefined,
-        },
-        thread,
-        labels,
-        send,
-        draft,
-      });
-    }
+        let send: Infer<typeof vClaimedOp>["send"];
+        if (op.payload.kind === "send") {
+          const s = await ctx.db.get(op.payload.scheduledSendId);
+          const d = s?.draftId ? await ctx.db.get(s.draftId) : null;
+          if (s && d?.providerDraftId) {
+            send = {
+              draft: {
+                providerDraftId: d.providerDraftId,
+                providerMessageId: d.providerMessageId,
+                rfcMessageId: d.rfcMessageId,
+              },
+              kind: s.kind,
+              sendAt: s.sendAt,
+            };
+          }
+        }
+        let draft: Infer<typeof vClaimedOp>["draft"];
+        if (op.payload.kind === "delete_draft") {
+          const d = await ctx.db.get(op.payload.draftId);
+          if (d) draft = { providerDraftId: d.providerDraftId, providerMessageId: d.providerMessageId };
+        }
+        return {
+          op: {
+            _id: op._id,
+            clientOpId: op.clientOpId,
+            payload: op.payload,
+            attempt: op.attempt + 1,
+            verifyOnly: op.verifyOnly ?? false,
+            // Verification of an ambiguous send is timed from the send start, on Convex's clock, so a worker
+            // restart or a skewed worker clock keeps the schedule (§5.6).
+            sendElapsedMs: op.sendStartedAt !== undefined ? Math.max(0, now - op.sendStartedAt) : undefined,
+          },
+          thread,
+          labels,
+          send,
+          draft,
+        };
+      }),
+    );
     return out;
   },
 });
@@ -1033,8 +1081,15 @@ export const completeOps = workerMutation({
       }
     }
     // Post-op provider state (and fresh truth after a permanent failure, D-011) in the same transaction.
-    if (threads && threads.length > 0) await upsertThreadsImpl(ctx, account, threads);
-    for (const t of touched) await recomputeThread(ctx, t);
+    const recomputed = new Set<Id<"threads">>();
+    const batch: RecomputeBatchCtx = { account };
+    if (threads && threads.length > 0) {
+      await upsertThreadsImpl(ctx, account, threads, [], [], { recomputed, batch });
+    }
+    for (const t of touched) {
+      if (recomputed.has(t)) continue;
+      await recomputeThread(ctx, t, { batch });
+    }
     return null;
   },
 });
@@ -1227,12 +1282,15 @@ export const resolveMessages = workerQuery({
   ),
   handler: async (ctx, { userId, messageIds }) => {
     if (messageIds.length > 100) throw appError("invalid_argument", "At most 100 message ids.");
+    const msgs = await Promise.all(messageIds.map((id) => ctx.db.get(id)));
+    const owned = msgs.filter((m): m is Doc<"messages"> => m !== null && m.userId === userId);
+    const uniqueThreadIds = [...new Set(owned.map((m) => m.threadId))];
+    const threadDocs = await Promise.all(uniqueThreadIds.map((id) => ctx.db.get(id)));
+    const threads = new Map<string, Doc<"threads"> | null>(
+      uniqueThreadIds.map((id, i) => [id, threadDocs[i] ?? null]),
+    );
     const out = [];
-    const threads = new Map<string, Doc<"threads"> | null>();
-    for (const id of messageIds) {
-      const m = await ctx.db.get(id);
-      if (!m || m.userId !== userId) continue; // ids the user does not own are omitted
-      if (!threads.has(m.threadId)) threads.set(m.threadId, await ctx.db.get(m.threadId));
+    for (const m of owned) {
       const t = threads.get(m.threadId);
       if (!t) continue;
       out.push({
@@ -1305,16 +1363,19 @@ export const userContext = workerQuery({
     timezone: v.string(),
   }),
   handler: async (ctx, { userId }) => {
-    const profile = await ctx.db
-      .query("profiles")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .unique();
-    const accounts = await ctx.db
-      .query("mailAccounts")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .take(100);
+    const [profile, accounts, entitlement] = await Promise.all([
+      ctx.db
+        .query("profiles")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .unique(),
+      ctx.db
+        .query("mailAccounts")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .take(100),
+      loadEntitlement(ctx, userId),
+    ]);
     return {
-      entitlement: await loadEntitlement(ctx, userId),
+      entitlement,
       prefs: {
         remoteImages: profile?.prefs.remoteImages ?? "block",
         readReceipts: profile?.prefs.readReceipts ?? { enabled: false },
@@ -1394,22 +1455,43 @@ export const applyTriage = workerMutation({
   handler: async (ctx, { results }) => {
     if (results.length > 50) throw appError("invalid_argument", "At most 50 results.");
     const now = Date.now();
-    for (const r of results) {
-      const t = await ctx.db.get(r.threadId);
+    const loaded = await Promise.all(results.map((r) => ctx.db.get(r.threadId)));
+    const batch: RecomputeBatchCtx = {
+      accountsById: new Map(),
+      applyCtxByAccount: new Map(),
+      batchRevByAccount: new Map(),
+      vipCache: new Map(),
+    };
+    const splitsByUser = new Map<string, Doc<"splits">[]>();
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i]!;
+      const t = loaded[i];
       if (!t) continue;
+      let splits = splitsByUser.get(t.userId);
+      if (!splits) {
+        splits = await ctx.db
+          .query("splits")
+          .withIndex("by_user_order", (q) => q.eq("userId", t.userId))
+          .take(50);
+        splitsByUser.set(t.userId, splits);
+      }
+      const triage = {
+        category: r.category,
+        needsReply: r.needsReply,
+        source: "managed" as const,
+        model: r.model.slice(0, 200),
+        promptVersion: r.promptVersion,
+        at: now,
+      };
       await ctx.db.patch(t._id, {
-        triage: {
-          category: r.category,
-          needsReply: r.needsReply,
-          source: "managed",
-          model: r.model.slice(0, 200),
-          promptVersion: r.promptVersion,
-          at: now,
-        },
+        triage,
         triageState: "done",
         triageLeaseUntil: undefined,
       });
-      await recomputeThread(ctx, t._id);
+      await recomputeThread(ctx, t._id, {
+        batch: { ...batch, splits },
+        thread: { ...t, triage, triageState: "done", triageLeaseUntil: undefined },
+      });
     }
     return null;
   },
@@ -1451,15 +1533,20 @@ export const threadIdsByProvider = workerQuery({
   returns: v.array(v.object({ providerThreadId: v.string(), threadId: v.id("threads") })),
   handler: async (ctx, { accountId, providerThreadIds }) => {
     if (providerThreadIds.length > 100) throw appError("invalid_argument", "At most 100 ids.");
+    const found = await Promise.all(
+      providerThreadIds.map((providerThreadId) =>
+        ctx.db
+          .query("threads")
+          .withIndex("by_account_provider", (q) =>
+            q.eq("accountId", accountId).eq("providerThreadId", providerThreadId),
+          )
+          .unique(),
+      ),
+    );
     const out: { providerThreadId: string; threadId: Id<"threads"> }[] = [];
-    for (const providerThreadId of providerThreadIds) {
-      const t = await ctx.db
-        .query("threads")
-        .withIndex("by_account_provider", (q) =>
-          q.eq("accountId", accountId).eq("providerThreadId", providerThreadId),
-        )
-        .unique();
-      if (t) out.push({ providerThreadId, threadId: t._id });
+    for (let i = 0; i < providerThreadIds.length; i++) {
+      const t = found[i];
+      if (t) out.push({ providerThreadId: providerThreadIds[i]!, threadId: t._id });
     }
     return out;
   },

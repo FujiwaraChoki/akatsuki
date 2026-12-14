@@ -26,7 +26,10 @@ function setup(
   });
   if (opts.trialUsed) backend.store.extras.billing.billing.trialUsedAt = 1;
   window.history.replaceState(null, "", path);
-  localStorage.setItem("ak:onboarding:mock-user", JSON.stringify({ welcomed: true, keys: true }));
+  localStorage.setItem(
+    "ak:onboarding:mock-user",
+    JSON.stringify({ welcomed: true, profile: true, keys: true }),
+  );
   const user = userEvent.setup();
   render(<App backend={backend} syncOrigin={null} />);
   return { backend, user };

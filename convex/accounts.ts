@@ -17,7 +17,15 @@ export const list = userQuery({
       .query("mailAccounts")
       .withIndex("by_user", (q) => q.eq("userId", ctx.userId))
       .take(100);
-    return rows.map(toMailAccountView);
+    const states = await Promise.all(
+      rows.map((a) =>
+        ctx.db
+          .query("syncState")
+          .withIndex("by_account", (q) => q.eq("accountId", a._id))
+          .unique(),
+      ),
+    );
+    return rows.map((a, i) => toMailAccountView(a, states[i]));
   },
 });
 
@@ -175,6 +183,16 @@ export const purge = internalMutation({
       const docs = await batchFor(ctx, t, accountId, take);
       for (const d of docs) {
         if (t === "threads") await deleteThreadDependents(ctx, d._id as Id<"threads">);
+        if (t === "syncState") {
+          const fnId = (d as { reauthReminderFnId?: Id<"_scheduled_functions"> }).reauthReminderFnId;
+          if (fnId) {
+            try {
+              await ctx.scheduler.cancel(fnId);
+            } catch {
+              // Already executed or cancelled.
+            }
+          }
+        }
         await ctx.db.delete(d._id);
       }
       budget -= docs.length;
@@ -191,21 +209,20 @@ export const purge = internalMutation({
     }
     const account = await ctx.db.get(accountId);
     if (account) {
-      // Drafts and scheduled sends reference the account but are indexed by user.
-      for (const d of await ctx.db
-        .query("drafts")
-        .withIndex("by_user_updated", (q) => q.eq("userId", account.userId))
-        .collect()) {
-        if (d.accountId === accountId) await ctx.db.delete(d._id);
-      }
-      for (const s of await ctx.db
-        .query("scheduledSends")
-        .withIndex("by_user_client", (q) => q.eq("userId", account.userId))
-        .collect()) {
-        if (s.accountId === accountId) {
-          if (s.scheduledFnId) await ctx.scheduler.cancel(s.scheduledFnId);
-          await ctx.db.delete(s._id);
-        }
+      const [accountDrafts, accountSends] = await Promise.all([
+        ctx.db
+          .query("drafts")
+          .withIndex("by_account", (q) => q.eq("accountId", accountId))
+          .collect(),
+        ctx.db
+          .query("scheduledSends")
+          .withIndex("by_account", (q) => q.eq("accountId", accountId))
+          .collect(),
+      ]);
+      for (const d of accountDrafts) await ctx.db.delete(d._id);
+      for (const s of accountSends) {
+        if (s.scheduledFnId) await ctx.scheduler.cancel(s.scheduledFnId);
+        await ctx.db.delete(s._id);
       }
       await ctx.db.delete(accountId);
     }
@@ -380,16 +397,23 @@ export const REAUTH_EMAIL_AFTER_MS = 24 * 60 * 60 * 1000;
  * same account is replaced, so a flapping account gets one email.
  */
 export async function scheduleReauthReminder(ctx: MutationCtx, accountId: Id<"mailAccounts">): Promise<void> {
-  const pending = await ctx.db.system
-    .query("_scheduled_functions")
-    .filter((q) => q.eq(q.field("state.kind"), "pending"))
-    .collect();
-  for (const job of pending) {
-    if (!/^accounts(\.js)?:reauthReminder$/.test(job.name)) continue;
-    if ((job.args[0] as { accountId?: string } | undefined)?.accountId === accountId)
-      await ctx.scheduler.cancel(job._id);
+  const state = await ctx.db
+    .query("syncState")
+    .withIndex("by_account", (q) => q.eq("accountId", accountId))
+    .unique();
+  if (state?.reauthReminderFnId) {
+    try {
+      await ctx.scheduler.cancel(state.reauthReminderFnId);
+    } catch {
+      // Already executed or cancelled.
+    }
   }
-  await ctx.scheduler.runAfter(REAUTH_EMAIL_AFTER_MS, internal.accounts.reauthReminder, { accountId });
+  const fnId = await ctx.scheduler.runAfter(REAUTH_EMAIL_AFTER_MS, internal.accounts.reauthReminder, {
+    accountId,
+  });
+  if (state) {
+    await ctx.db.patch(state._id, { reauthReminderFnId: fnId });
+  }
 }
 
 export const reauthReminder = internalMutation({

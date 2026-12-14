@@ -51,6 +51,8 @@ pub mod functions {
     pub const AI_SAVE_SETTINGS: &str = "ai:saveSettings";
     /// `mail.setReminder`
     pub const MAIL_SET_REMINDER: &str = "mail:setReminder";
+    /// `me.updateProfile` (profile name)
+    pub const ME_UPDATE_PROFILE: &str = "me:updateProfile";
     /// `me.updatePrefs` (desktop settings sync)
     pub const ME_UPDATE_PREFS: &str = "me:updatePrefs";
     /// `labels.create`

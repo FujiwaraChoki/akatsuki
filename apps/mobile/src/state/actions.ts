@@ -14,7 +14,7 @@ import {
 } from "@akatsuki/mail-model";
 import { applyOptimisticUpdate, snoozeOptimisticUpdate } from "@akatsuki/mail-model/optimistic";
 import { useMutation } from "convex/react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { sqliteOutboxStorage } from "../lib/db";
 import { errorText } from "../lib/errors";
 import * as haptics from "../lib/haptics";
@@ -78,22 +78,45 @@ export function useThreadActions() {
     const undo = undoOptimisticUpdate({ contextFor: mail.contextFor, isFolderAccount });
     return { apply, snooze, undo };
   }, [mail.contextFor, snoozeActionFor, isFolderAccount]);
+  const updatesRef = useRef(updates);
+  updatesRef.current = updates;
+  const snoozeActionForRef = useRef(snoozeActionFor);
+  snoozeActionForRef.current = snoozeActionFor;
 
-  const applyMutation = useMutation(api.mail.apply).withOptimisticUpdate((store, args) => {
-    rememberForUndo(store, args.clientOpId, args.threadIds, args.action);
-    updates.apply(store, args);
-  });
-  const snoozeMutation = useMutation(api.mail.snooze).withOptimisticUpdate((store, args) => {
-    rememberForUndo(store, args.clientOpId, args.threadIds, (row) => snoozeActionFor(row.accountId));
-    updates.snooze(store, args);
-  });
-  const undoMutation = useMutation(api.mail.undo).withOptimisticUpdate((store, args) =>
-    updates.undo(store, args),
+  const applyBase = useMutation(api.mail.apply);
+  const applyMutation = useMemo(
+    () =>
+      applyBase.withOptimisticUpdate((store, args) => {
+        rememberForUndo(store, args.clientOpId, args.threadIds, args.action);
+        updatesRef.current.apply(store, args);
+      }),
+    [applyBase],
   );
-  const unsnoozeMutation = useMutation(api.mail.unsnooze).withOptimisticUpdate((store, args) => {
-    const of = unsnoozeOf.get(args.clientOpId);
-    if (of) updates.undo(store, { undoClientOpId: of });
-  });
+  const snoozeBase = useMutation(api.mail.snooze);
+  const snoozeMutation = useMemo(
+    () =>
+      snoozeBase.withOptimisticUpdate((store, args) => {
+        rememberForUndo(store, args.clientOpId, args.threadIds, (row) =>
+          snoozeActionForRef.current(row.accountId),
+        );
+        updatesRef.current.snooze(store, args);
+      }),
+    [snoozeBase],
+  );
+  const undoBase = useMutation(api.mail.undo);
+  const undoMutation = useMemo(
+    () => undoBase.withOptimisticUpdate((store, args) => updatesRef.current.undo(store, args)),
+    [undoBase],
+  );
+  const unsnoozeBase = useMutation(api.mail.unsnooze);
+  const unsnoozeMutation = useMemo(
+    () =>
+      unsnoozeBase.withOptimisticUpdate((store, args) => {
+        const of = unsnoozeOf.get(args.clientOpId);
+        if (of) updatesRef.current.undo(store, { undoClientOpId: of });
+      }),
+    [unsnoozeBase],
+  );
   const reminderMutation = useMutation(api.mail.setReminder);
 
   const fail = useCallback((key: string) => {
@@ -150,7 +173,14 @@ export function useThreadActions() {
     ): Promise<(() => void) | null> => {
       const spec: ActionSpec = ACTIONS[name];
       const byAccount = new Map<string, string[]>();
-      for (const t of threads) byAccount.set(t.accountId, [...(byAccount.get(t.accountId) ?? []), t._id]);
+      for (const t of threads) {
+        let arr = byAccount.get(t.accountId);
+        if (!arr) {
+          arr = [];
+          byAccount.set(t.accountId, arr);
+        }
+        arr.push(t._id);
+      }
       const clientOpIds: string[] = [];
       for (const [accountId, ids] of byAccount) {
         const helpers = mail.actionsFor(accountId);
@@ -272,7 +302,14 @@ export function useThreadActions() {
       done: string,
     ) => {
       const byAccount = new Map<string, string[]>();
-      for (const t of threads) byAccount.set(t.accountId, [...(byAccount.get(t.accountId) ?? []), t._id]);
+      for (const t of threads) {
+        let arr = byAccount.get(t.accountId);
+        if (!arr) {
+          arr = [];
+          byAccount.set(t.accountId, arr);
+        }
+        arr.push(t._id);
+      }
       const clientOpIds: string[] = [];
       for (const [accountId, ids] of byAccount) {
         const helpers = mail.actionsFor(accountId);
@@ -329,5 +366,8 @@ export function useThreadActions() {
     return true;
   }, []);
 
-  return { run, snooze, remind, labelAction, moveTo, labelMany, moveMany, unsubscribe, undoLast };
+  return useMemo(
+    () => ({ run, snooze, remind, labelAction, moveTo, labelMany, moveMany, unsubscribe, undoLast }),
+    [run, snooze, remind, labelAction, moveTo, labelMany, moveMany, unsubscribe, undoLast],
+  );
 }

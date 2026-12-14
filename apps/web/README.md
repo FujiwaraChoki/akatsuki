@@ -47,7 +47,7 @@ repo root, whose `.env` holds the owner's keys).
 | `src/app/` | `App` (providers, auth gate, onboarding gate, routes), `router.tsx` (history API), `routes.ts` (URL scheme, pure), `extensions.ts` (part-2 slots). |
 | `src/backend/` | `types.ts` (the data contract the UI uses), `convex.tsx` (production), `mock/` (in-memory, deterministic synthetic mailbox). |
 | `src/auth/SignIn.tsx` | Email code, magic link, social buttons. |
-| `src/onboarding/` | Connect Gmail / Outlook (worker OAuth) / IMAP with host autodetect (`imapDiscovery.ts`). |
+| `src/onboarding/` | Set up the profile and optional writing preferences. Connect Gmail / Outlook (worker OAuth) / IMAP with host autodetect (`imapDiscovery.ts`). |
 | `src/mail/` | `MailApp` (shell, keyboard, palette, actions), `Sidebar`, `ThreadList` (virtualized), `ThreadView`, `MessageFrame` + `bodyHtml.ts` (sandboxed rendering), `bodyCache.ts`, `useMailActions.ts` (optimistic apply, undo, outbox, failure toasts), `undoSnapshots.ts`, `SearchBar` + `searchSuggest.ts`, `TimePicker` + `snoozeTimes.ts`, `ListPicker`, `HelpDialog`, `Banners`, `EmptyStates`. |
 | `src/lib/` | ids (UUIDv7, deviceId), theme, outbox, IndexedDB key-value store, formatting. |
 | `src/features/index.ts` | Registers the part-2 extensions once at start-up. |
@@ -94,6 +94,8 @@ repo root, whose `.env` holds the owner's keys).
   another device offers to load that copy or keep this one. Attachments upload to the worker's encrypted spool
   (25 MB per message), by picker, drag and drop or paste. Ctrl/⌘ Enter sends with Undo (`z`), Ctrl/⌘ Shift L
   sends later; "Show scheduled messages" in the palette changes or cancels them.
+- **Profile** asks for a name during setup. The optional background and writing style sync in encrypted
+  Memory. Edit these in Settings → AI. Learning from sent mail preserves your entries until you clear them.
 - **AI** is off until consent. Settings → AI adds providers (Akatsuki AI on Pro, OpenRouter, Anthropic, OpenAI,
   Google, AI Gateway, Ollama, any OpenAI-compatible endpoint), keys stay in this browser (memory, or encrypted
   with "Remember on this browser"), and Settings shows which provider handles each feature.

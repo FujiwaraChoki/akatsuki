@@ -7,7 +7,7 @@
 // its signature. Entries are scoped by user and by the "Show contact photos" setting, so turning photos off
 // (or signing in as someone else) never shows a cached photo.
 import type { Avatar } from "@akatsuki/wire";
-import { defaultStore, type KvStore } from "../lib/kv.ts";
+import { defaultStore, type KvStore, kvDeleteMany, kvGetMany, kvPutMany } from "../lib/kv.ts";
 
 export type { Avatar };
 
@@ -53,6 +53,7 @@ export class AvatarCache {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private controller = new AbortController();
   private listeners = new Set<() => void>();
+  private keyListeners = new Map<string, Set<() => void>>();
   private pruned = false;
   private readonly store: KvStore<AvatarEntry>;
   private readonly now: () => number;
@@ -74,11 +75,63 @@ export class AvatarCache {
     return () => this.listeners.delete(l);
   };
 
+  /** Subscribes to updates for a single `(scope, normalizedEmail)` key. */
+  subscribeKey(scope: string, email: string, l: () => void): () => void {
+    const key = keyOf(scope, email);
+    let set = this.keyListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.keyListeners.set(key, set);
+    }
+    set.add(l);
+    return () => {
+      const cur = this.keyListeners.get(key);
+      if (!cur) return;
+      cur.delete(l);
+      if (cur.size === 0) this.keyListeners.delete(key);
+    };
+  }
+
+  /** Subscribes to updates for a set of `(scope, normalizedEmails)` keys. */
+  subscribeKeys(scope: string, emails: readonly string[], l: () => void): () => void {
+    const keys = emails.map((e) => keyOf(scope, e));
+    for (const key of keys) {
+      let set = this.keyListeners.get(key);
+      if (!set) {
+        set = new Set();
+        this.keyListeners.set(key, set);
+      }
+      set.add(l);
+    }
+    return () => {
+      for (const key of keys) {
+        const cur = this.keyListeners.get(key);
+        if (!cur) continue;
+        cur.delete(l);
+        if (cur.size === 0) this.keyListeners.delete(key);
+      }
+    };
+  }
+
   getVersion = (): number => this.version;
 
-  private emit() {
+  private emit(keys?: Iterable<string>) {
     this.version++;
     for (const l of [...this.listeners]) l();
+    if (!keys) {
+      const notified = new Set<() => void>();
+      for (const set of this.keyListeners.values()) {
+        for (const l of set) notified.add(l);
+      }
+      for (const l of notified) l();
+      return;
+    }
+    const notified = new Set<() => void>();
+    for (const key of keys) {
+      const set = this.keyListeners.get(key);
+      if (set) for (const l of set) notified.add(l);
+    }
+    for (const l of notified) l();
   }
 
   private fresh(key: string): AvatarEntry | undefined {
@@ -112,11 +165,11 @@ export class AvatarCache {
     if (added && !this.timer) this.timer = setTimeout(() => void this.flush(), this.batchDelayMs);
   }
 
-  private set(scope: string, email: string, entry: AvatarEntry, persist: boolean) {
+  private setMemOnly(scope: string, email: string, entry: AvatarEntry): string {
     const key = keyOf(scope, email);
     this.mem.set(key, entry);
     this.pending.delete(key);
-    if (persist) void this.store.put(key, entry).catch(() => undefined);
+    return key;
   }
 
   /** Sends everything queued: IndexedDB first, then the worker in batches of ≤ 50. */
@@ -134,35 +187,42 @@ export class AvatarCache {
       work.map(async ([scope, set]) => {
         const emails = [...set];
         const now = this.now();
-        const stored = await Promise.all(
-          emails.map((e) => this.store.get(keyOf(scope, e)).catch(() => undefined)),
-        );
+        const keys = emails.map((e) => keyOf(scope, e));
+        const stored = await kvGetMany(this.store, keys).catch(() => [] as (AvatarEntry | undefined)[]);
         if (signal.aborted) return;
         const missing: string[] = [];
+        const loadedKeys: string[] = [];
         emails.forEach((e, i) => {
           const s = stored[i];
-          if (s && s.until > now) this.set(scope, e, s, false);
+          if (s && s.until > now) loadedKeys.push(this.setMemOnly(scope, e, s));
           else missing.push(e);
         });
-        if (missing.length < emails.length) this.emit();
+        if (loadedKeys.length > 0) this.emit(loadedKeys);
         for (let i = 0; i < missing.length; i += AVATAR_BATCH) {
           if (signal.aborted) return;
           const batch = missing.slice(i, i + AVATAR_BATCH);
+          const changedKeys: string[] = [];
           try {
             const got = await this.fetchAvatars(batch, signal);
             if (signal.aborted) return;
             const at = this.now();
+            const toPersist: [string, AvatarEntry][] = [];
             for (const e of batch) {
               const v = got[e] ?? null;
-              this.set(scope, e, { v, until: at + (v ? FOUND_TTL_MS : NONE_TTL_MS) }, true);
+              const entry: AvatarEntry = { v, until: at + (v ? FOUND_TTL_MS : NONE_TTL_MS) };
+              const k = this.setMemOnly(scope, e, entry);
+              changedKeys.push(k);
+              toPersist.push([k, entry]);
             }
+            if (toPersist.length > 0) void kvPutMany(this.store, toPersist).catch(() => undefined);
           } catch {
             if (signal.aborted) return;
             // Offline, rate limited, worker down: initials for now, ask again in a few minutes.
             const at = this.now();
-            for (const e of batch) this.set(scope, e, { v: null, until: at + ERROR_TTL_MS }, false);
+            for (const e of batch)
+              changedKeys.push(this.setMemOnly(scope, e, { v: null, until: at + ERROR_TTL_MS }));
           }
-          this.emit();
+          this.emit(changedKeys);
         }
       }),
     );
@@ -182,7 +242,9 @@ export class AvatarCache {
   private async prune(): Promise<void> {
     try {
       const now = this.now();
-      for (const [k, e] of await this.store.entries()) if (!(e.until > now)) await this.store.delete(k);
+      const toDelete: string[] = [];
+      for (const [k, e] of await this.store.entries()) if (!(e.until > now)) toDelete.push(k);
+      if (toDelete.length > 0) await kvDeleteMany(this.store, toDelete);
     } catch {
       /* best effort */
     }
@@ -191,13 +253,20 @@ export class AvatarCache {
   /** Forgets every cached photo (contact photos turned off). Logos stay. */
   async forgetPhotos(): Promise<void> {
     this.cancelPending();
-    for (const [k, e] of this.mem) if (e.v?.kind === "photo") this.mem.delete(k);
+    const removed: string[] = [];
+    for (const [k, e] of this.mem)
+      if (e.v?.kind === "photo") {
+        this.mem.delete(k);
+        removed.push(k);
+      }
     try {
-      for (const [k, e] of await this.store.entries()) if (e.v?.kind === "photo") await this.store.delete(k);
+      const toDelete: string[] = [];
+      for (const [k, e] of await this.store.entries()) if (e.v?.kind === "photo") toDelete.push(k);
+      if (toDelete.length > 0) await kvDeleteMany(this.store, toDelete);
     } catch {
       /* best effort */
     }
-    this.emit();
+    this.emit(removed.length > 0 ? removed : undefined);
   }
 
   /** Forgets everything (a new grant: addresses without a photo may have one now). */

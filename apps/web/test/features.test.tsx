@@ -207,6 +207,49 @@ describe("compose with AI", () => {
       });
     });
 
+  it("uses saved details after learning and repairs a model's placeholder before saving the draft", async () => {
+    const { user, backend } = setup("/settings/ai");
+    await user.type(await screen.findByLabelText("Your name"), "Sam");
+    await user.click(screen.getByRole("button", { name: "Save name" }));
+    await screen.findByText("Name saved.");
+    await user.type(await screen.findByLabelText("About you"), "I run a studio.");
+    await user.type(screen.getByLabelText("Writing style"), "Keep it warm.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Memory saved.");
+    expect(backend.store.extras.aiRequests).toHaveLength(0);
+    withAi(backend);
+    await waitFor(() => expect(backend.store.extras.vaultMemory?.rev).toBe(2));
+    key("Escape");
+    await screen.findByRole("listbox", { name: /Inbox conversations/ });
+    const stream = backend.api.streamFeature;
+    let context = "";
+    backend.api.streamFeature = async function* (feature, request, signal) {
+      if (feature !== "write") return yield* stream(feature, request, signal);
+      context = String(request.vars.context);
+      yield {
+        event: "done",
+        data: {
+          text: "Sounds good.\n\nThanks,\n[Name]",
+          object: null,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          finishReason: "stop",
+        },
+      };
+    };
+    key("c");
+    const dialog = within(await screen.findByRole("dialog", { name: "New message" }));
+    keyIn(dialog.getByRole("combobox", { name: "To" }), "j", { ctrlKey: true });
+    await user.type(await dialog.findByRole("textbox", { name: "Write with AI" }), "say yes{Enter}");
+    await waitFor(() =>
+      expect(dialog.getByLabelText<HTMLTextAreaElement>("Message").value).toBe(
+        "Sounds good.\n\nThanks,\nSam",
+      ),
+    );
+    expect(context).toContain("Name: Sam");
+    expect(context).toContain("About: I run a studio.");
+    expect(context).toContain("Writing style: Keep it warm.");
+  });
+
   it("Ctrl+J opens a single instruction field, with undo after writing", async () => {
     const { user, backend } = setup();
     withAi(backend);
@@ -468,7 +511,7 @@ describe("settings", () => {
     expect(await screen.findByRole("heading", { name: "Start your trial." })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start 14-day free trial" })).toBeTruthy();
     expect(screen.getByRole("list", { name: "Setup" }).textContent).toMatch(
-      /Welcome.*Trial.*Keys.*Mailbox.*Ready/,
+      /Welcome.*Trial.*Profile.*Keys.*Mailbox.*Ready/,
     );
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   });

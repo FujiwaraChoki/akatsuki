@@ -133,6 +133,10 @@ async fn prefs_and_snippets_load_and_prefs_sync_only_changes() {
     let r = b.remote().unwrap();
     assert_eq!(r.api.me().await.unwrap().unwrap().profile.prefs.undo_send_seconds, 30, "stored on the account");
 
+    b.save_name("Sam".into());
+    next(&mut rx, |e| matches!(e, Event::Me(m) if m.name.as_deref() == Some("Sam"))).await;
+    assert_eq!(b.me_view().unwrap().profile.name.as_deref(), Some("Sam"));
+
     b.save_snippet(None, "Sign-off".into(), Some(";bye".into()), None, "Best,\n{{name}}".into());
     let Event::Snippets(s) = next(&mut rx, |e| matches!(e, Event::Snippets(l) if l.len() == 4)).await else {
         unreachable!()

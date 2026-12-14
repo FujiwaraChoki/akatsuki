@@ -7,7 +7,7 @@ import { entitledMutation, entitledQuery, getOwned } from "./lib/auth";
 import { appError } from "./lib/errors";
 import { isLabelKey, isSplitKey } from "./lib/model";
 import { toSplitView, vSplitView } from "./lib/rows";
-import { recomputeThread } from "./lib/threads";
+import { loadVipSet, type RecomputeBatchCtx, recomputeThread } from "./lib/threads";
 import { type Rule, vRule } from "./lib/validators";
 
 export const MAX_SPLITS = 20;
@@ -109,11 +109,27 @@ export const recompute = internalMutation({
   args: { userId: v.string(), cursor: v.union(v.string(), v.null()) },
   returns: v.null(),
   handler: async (ctx, { userId, cursor }) => {
-    const page = await ctx.db
-      .query("threadLabels")
-      .withIndex("by_user_label_sort", (q) => q.eq("userId", userId).eq("labelKey", "sys:inbox"))
-      .paginate({ numItems: 200, cursor });
-    for (const row of page.page) await recomputeThread(ctx, row.threadId);
+    const [page, splits, vipSet] = await Promise.all([
+      ctx.db
+        .query("threadLabels")
+        .withIndex("by_user_label_sort", (q) => q.eq("userId", userId).eq("labelKey", "sys:inbox"))
+        .paginate({ numItems: 200, cursor }),
+      ctx.db
+        .query("splits")
+        .withIndex("by_user_order", (q) => q.eq("userId", userId))
+        .take(50),
+      loadVipSet(ctx, userId),
+    ]);
+    const batch: RecomputeBatchCtx = {
+      splits,
+      vipSet,
+      accountsById: new Map(),
+      applyCtxByAccount: new Map(),
+      batchRevByAccount: new Map(),
+    };
+    for (const row of page.page) {
+      await recomputeThread(ctx, row.threadId, { batch, skipIfUnchanged: true });
+    }
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.splits.recompute, { userId, cursor: page.continueCursor });
     }

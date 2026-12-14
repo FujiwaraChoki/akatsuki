@@ -15,10 +15,10 @@ import {
 import { useMutation, useQuery } from "convex/react";
 import { router } from "expo-router";
 import { useState } from "react";
-import { ScrollView, TextInput, View } from "react-native";
+import { ScrollView, View } from "react-native";
 import { Header, HeaderButton } from "../../../src/components/Header";
-import { SheetModal } from "../../../src/components/SheetModal";
-import { Button, Field, Label, Row, Screen, Section, Txt } from "../../../src/components/ui";
+import { SettingsSheet } from "../../../src/components/SettingsSheet";
+import { AppTextInput, Button, Field, Label, Row, Screen, Section, Txt } from "../../../src/components/ui";
 import { confirmAction } from "../../../src/lib/confirm";
 import { errorText } from "../../../src/lib/errors";
 import { useShortcuts } from "../../../src/state/keyboard";
@@ -83,68 +83,60 @@ function SnippetEditor({ snippet, onClose }: { snippet: SnippetView | null; onCl
   };
 
   return (
-    <SheetModal visible presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView
-        style={{ backgroundColor: t.colors.background }}
-        contentContainerStyle={{ padding: t.space[2], gap: t.space[2], paddingBottom: t.space[6] }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Txt variant="title">{snippet ? "Edit snippet" : "New snippet"}</Txt>
-        <Field label="Name" value={name} onChangeText={setName} maxLength={100} autoFocus={!snippet} />
-        <Field
-          label="Shortcut (optional)"
-          value={shortcut}
-          onChangeText={setShortcut}
-          placeholder=";thanks"
-          autoCapitalize="none"
-          autoCorrect={false}
+    <SettingsSheet title={snippet ? "Edit snippet" : "New snippet"} onClose={onClose}>
+      <Field label="Name" value={name} onChangeText={setName} maxLength={100} autoFocus={!snippet} />
+      <Field
+        label="Shortcut (optional)"
+        value={shortcut}
+        onChangeText={setShortcut}
+        placeholder=";thanks"
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Txt variant="meta" tone="muted">
+        Type ;{shortcut.replace(/^;/, "") || "shortcut"} in a message to insert it.
+      </Txt>
+      <Field label="Subject (optional)" value={subject} onChangeText={setSubject} maxLength={998} />
+      <View style={{ gap: t.space["0_5"] }}>
+        <Label>Text</Label>
+        <AppTextInput
+          accessibilityLabel="Snippet text"
+          value={text}
+          onChangeText={setText}
+          multiline
+          textAlignVertical="top"
+          placeholder="Hi {{first_name}}, thanks for …"
+          placeholderTextColor={t.colors.muted}
+          selectionColor={t.colors.dawn}
+          style={[
+            t.text.reading,
+            {
+              color: t.colors.text,
+              minHeight: 160,
+              padding: t.space["1_5"],
+              borderRadius: t.radius.md,
+              borderWidth: 1,
+              borderColor: t.colors.border,
+            },
+          ]}
         />
         <Txt variant="meta" tone="muted">
-          Type ;{shortcut.replace(/^;/, "") || "shortcut"} in a message to insert it.
+          {
+            "{{first_name}}, {{name}}, {{email}}, {{day}} and {{date}} fill in from the first recipient and today."
+          }
+          {custom.length > 0
+            ? ` You will be asked to fill in ${custom.map((v) => `{{${v}}}`).join(", ")}.`
+            : ""}
         </Txt>
-        <Field label="Subject (optional)" value={subject} onChangeText={setSubject} maxLength={998} />
-        <View style={{ gap: t.space["0_5"] }}>
-          <Label>Text</Label>
-          <TextInput
-            accessibilityLabel="Snippet text"
-            value={text}
-            onChangeText={setText}
-            multiline
-            textAlignVertical="top"
-            placeholder="Hi {{first_name}}, thanks for …"
-            placeholderTextColor={t.colors.muted}
-            selectionColor={t.colors.dawn}
-            style={[
-              t.text.reading,
-              {
-                color: t.colors.text,
-                minHeight: 160,
-                padding: t.space["1_5"],
-                borderRadius: t.radius.md,
-                borderWidth: 1,
-                borderColor: t.colors.border,
-              },
-            ]}
-          />
-          <Txt variant="meta" tone="muted">
-            {
-              "{{first_name}}, {{name}}, {{email}}, {{day}} and {{date}} fill in from the first recipient and today."
-            }
-            {custom.length > 0
-              ? ` You will be asked to fill in ${custom.map((v) => `{{${v}}}`).join(", ")}.`
-              : ""}
-          </Txt>
-        </View>
-        {problems.map((p) => (
-          <Txt key={p} variant="meta" tone="error" accessibilityLiveRegion="polite">
-            {p}
-          </Txt>
-        ))}
-        <Button title="Save" variant="primary" busy={busy} onPress={() => void submit()} />
-        {snippet ? <Button title="Delete snippet" variant="ghost" onPress={del} /> : null}
-        <Button title="Cancel" variant="ghost" onPress={onClose} />
-      </ScrollView>
-    </SheetModal>
+      </View>
+      {problems.map((p) => (
+        <Txt key={p} variant="meta" tone="error" accessibilityLiveRegion="polite">
+          {p}
+        </Txt>
+      ))}
+      <Button title="Save" variant="primary" busy={busy} onPress={() => void submit()} />
+      {snippet ? <Button title="Delete snippet" variant="ghost" onPress={del} /> : null}
+    </SettingsSheet>
   );
 }
 
@@ -164,14 +156,18 @@ export default function SnippetsSettings() {
       <Header
         title="Snippets"
         onBack={() => router.back()}
-        right={<HeaderButton label="New" accent onPress={() => setEditing("new")} />}
+        right={mail.entitled ? <HeaderButton label="New" accent onPress={() => setEditing("new")} /> : null}
       />
       <ScrollView contentContainerStyle={{ paddingBottom: t.space[8] }}>
         <Section
           title="Your snippets"
           footer="Reusable text for the composer. Insert one from Snippets in the composer, or type its ;shortcut."
         >
-          {snippets === undefined ? <Row title="Loading…" /> : null}
+          {mail.me && !mail.entitled ? (
+            <Row title="Snippets require an active plan." />
+          ) : snippets === undefined ? (
+            <Row title="Loading…" />
+          ) : null}
           {snippets && rows.length === 0 ? (
             <Row title="No snippets yet" detail="Tap New to make one." />
           ) : null}

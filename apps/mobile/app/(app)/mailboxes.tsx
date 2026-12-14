@@ -52,10 +52,7 @@ export default function Mailboxes() {
       title={m.title}
       selected={m.id === current}
       right={m.id === current ? check : hint(m.shortcut)}
-      onPress={() => {
-        router.back();
-        router.navigate({ pathname: "/inbox", params: { mailbox: m.id } });
-      }}
+      onPress={() => router.dismissTo({ pathname: "/inbox", params: { mailbox: m.id } })}
     />
   );
 
@@ -70,10 +67,7 @@ export default function Mailboxes() {
           title="Home"
           selected={current === "home"}
           right={current === "home" ? check : hint("go.home")}
-          onPress={() => {
-            router.back();
-            router.navigate("/home");
-          }}
+          onPress={() => router.dismissTo("/home")}
         />
         {MAILBOXES.filter((m) => !additional.has(m.id)).map(mailboxRow)}
         <Row
@@ -89,20 +83,14 @@ export default function Mailboxes() {
             icon={<Icon name="bell" color={t.colors.muted} />}
             title="Reminders"
             right={hint("go.reminders")}
-            onPress={() => {
-              router.back();
-              router.push("/reminders");
-            }}
+            onPress={() => router.replace("/reminders")}
           />
         ) : null}
         {more ? (
           <Row
             icon={<Icon name="clock" color={t.colors.muted} />}
             title="Scheduled"
-            onPress={() => {
-              router.back();
-              router.push("/scheduled");
-            }}
+            onPress={() => router.replace("/scheduled")}
           />
         ) : null}
       </Section>
@@ -111,10 +99,7 @@ export default function Mailboxes() {
           icon={<Icon name="settings" color={t.colors.muted} />}
           title="Settings"
           right={hint("settings.open") ?? <Icon name="chevron-right" color={t.colors.muted} size={14} />}
-          onPress={() => {
-            router.back();
-            router.navigate("/settings");
-          }}
+          onPress={() => router.dismissTo("/settings")}
         />
       </Section>
       {userLabels.length > 0 ? (
@@ -127,10 +112,9 @@ export default function Mailboxes() {
               right={l.labelKey === current ? check : null}
               title={l.name}
               detail={multi ? (mail.accountById.get(l.accountId)?.email ?? null) : null}
-              onPress={() => {
-                router.back();
-                router.navigate({ pathname: "/inbox", params: { labelKey: l.labelKey, title: l.name } });
-              }}
+              onPress={() =>
+                router.dismissTo({ pathname: "/inbox", params: { labelKey: l.labelKey, title: l.name } })
+              }
             />
           ))}
         </Section>

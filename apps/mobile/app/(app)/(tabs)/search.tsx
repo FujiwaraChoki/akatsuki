@@ -7,27 +7,41 @@ import { AiFeatureError, nlSearchToQuery } from "@akatsuki/ai";
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
-import { ScrollView, TextInput, View } from "react-native";
+import { useFocusEffect } from "expo-router";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { EgressLine } from "../../../src/components/Egress";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { Glass, GlassGroup } from "../../../src/components/Glass";
 import { HeaderButton } from "../../../src/components/Header";
 import { Icon } from "../../../src/components/Icon";
+import { useTabBottom } from "../../../src/components/MailNavigation";
 import { ReadingSplit } from "../../../src/components/ReadingSplit";
 import { ThreadList } from "../../../src/components/ThreadList";
-import { Button, Chip, NO_OUTLINE, Row, Screen, Section, Spinner, Txt } from "../../../src/components/ui";
+import {
+  AppTextInput,
+  Button,
+  Chip,
+  NO_OUTLINE,
+  Row,
+  Screen,
+  Section,
+  Spinner,
+  Txt,
+} from "../../../src/components/ui";
 import { aiStatusText, useAiEnv } from "../../../src/lib/ai";
 import { worker } from "../../../src/lib/clients";
 import { errorText } from "../../../src/lib/errors";
 import { useShortcuts } from "../../../src/state/keyboard";
 import { useMail } from "../../../src/state/mail";
 import { useReading } from "../../../src/state/reading";
-import { leaveMailTab, useHideTabBar, useMailDock } from "../../../src/state/tabBar";
+import { leaveMailTab, useHideTabBar } from "../../../src/state/tabBar";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import { displayName } from "../../../src/vm/format";
 import {
+  additionalHits,
   insertOperator,
+  MAX_QUERY_LENGTH,
   OPERATOR_HINTS,
   SEARCH_DEBOUNCE_MS,
   searchModel,
@@ -52,7 +66,11 @@ function ProviderHit({ threadId }: { threadId: string }) {
 export default function Search() {
   const t = useTheme();
   const mail = useMail();
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const input = useRef<ComponentRef<typeof AppTextInput>>(null);
+  const revision = useRef(0);
+  const focusOnEntry = useRef(true);
+  const bottomInset = useTabBottom() + 16;
+  const [selecting, setSelecting] = useState(false);
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [nowAt, setNowAt] = useState(() => searchNow(Date.now()));
@@ -67,22 +85,51 @@ export default function Search() {
   const [nl, setNl] = useState<{ state: "idle" | "busy" | "done" | "error"; text?: string; from?: string }>({
     state: "idle",
   });
+  // Native tabs can mount Search in the background. Only show the keyboard on
+  // entry, and leave existing results readable when returning from a thread.
+  useFocusEffect(
+    useCallback(() => {
+      const frame = requestAnimationFrame(() => {
+        if (focusOnEntry.current) input.current?.focus();
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        input.current?.blur();
+      };
+    }, []),
+  );
+
+  const edit = (value: string) => {
+    // An edit supersedes both asynchronous searches, even when the user retypes a previous query.
+    revision.current++;
+    setText(value);
+    setProvider({ state: "idle", ids: [] });
+    setNl({ state: "idle" });
+    focusOnEntry.current = !value.trim();
+    if (!value.trim()) {
+      setQuery("");
+      setSelecting(false);
+    }
+  };
+  const submit = () => {
+    setQuery(text);
+    setNowAt(searchNow(Date.now()));
+    input.current?.blur();
+  };
   const askAi = async () => {
     const sentence = text.trim();
-    if (!sentence) return;
-    let status: Awaited<ReturnType<typeof ai.check>>;
-    try {
-      status = await ai.check("nl_search");
-    } catch (e) {
-      setNl({ state: "error", text: errorText(e) });
-      return;
-    }
-    if (status !== "ready") {
-      setNl({ state: "error", text: aiStatusText(status) });
-      return;
-    }
+    if (!sentence || nl.state === "busy") return;
+    const version = revision.current;
     setNl({ state: "busy" });
     try {
+      const status = await ai.check("nl_search");
+      if (version !== revision.current) return;
+      if (status !== "ready") {
+        setNl({ state: "error", text: aiStatusText(status) });
+        return;
+      }
+      const context = await ai.context();
+      if (version !== revision.current) return;
       const out = await nlSearchToQuery(
         {
           query: sentence,
@@ -90,11 +137,13 @@ export default function Search() {
           labels: [...new Set(mail.labels.filter((l) => l.labelKey.startsWith("l:")).map((l) => l.name))],
           splits: (splits ?? []).map((sp) => sp.name),
         },
-        await ai.context(),
+        context,
       );
-      setText(out.query);
+      if (version !== revision.current) return;
+      edit(out.query);
       setNl({ state: "done", text: out.explanation, from: sentence });
     } catch (e) {
+      if (version !== revision.current) return;
       setNl({ state: "error", text: e instanceof AiFeatureError ? e.message : errorText(e) });
     }
   };
@@ -103,7 +152,6 @@ export default function Search() {
     const id = setTimeout(() => {
       setQuery(text);
       setNowAt(searchNow(Date.now()));
-      setProvider({ state: "idle", ids: [] });
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(id);
   }, [text]);
@@ -115,15 +163,15 @@ export default function Search() {
     { initialNumItems: 30 },
   );
 
-  const order = useMemo(
-    () => [...results.results.map((r) => r._id as string), ...provider.ids],
-    [results.results, provider.ids],
-  );
-  const dock = useMailDock();
-  const [selecting, setSelecting] = useState(false);
-  useHideTabBar(selecting);
+  const { more, order } = useMemo(() => {
+    const local = results.results.map((r) => r._id as string);
+    const more = additionalHits(local, provider.ids);
+    return { more, order: [...more, ...local] };
+  }, [results.results, provider.ids]);
+  useHideTabBar(selecting && !model.empty);
   const close = () => {
     input.current?.blur();
+    edit("");
     leaveMailTab();
   };
 
@@ -137,35 +185,39 @@ export default function Search() {
     )?.unsupported ?? [];
 
   const searchFullMailbox = async () => {
-    if (!worker) return;
+    const q = text.trim();
+    if (!worker || !mail.entitled || !q || q.length > MAX_QUERY_LENGTH || provider.state === "busy") return;
+    const version = revision.current;
+    submit();
     setProvider({ state: "busy", ids: [] });
     try {
       const accounts = mail.accounts.filter((a) => a.caps.serverSearch);
       const all = await Promise.all(
-        accounts.map((a) => worker!.search({ accountId: a._id as Id<"mailAccounts">, q: model.query })),
+        accounts.map((a) => worker!.search({ accountId: a._id as Id<"mailAccounts">, q })),
       );
-      const known = new Set(results.results.map((r) => r._id as string));
-      setProvider({
-        state: "done",
-        ids: [...new Set(all.flatMap((r) => r.threadIds as string[]))]
-          .filter((id) => !known.has(id))
-          .slice(0, 30),
-      });
+      if (version !== revision.current) return;
+      setProvider({ state: "done", ids: all.flatMap((r) => r.threadIds as string[]) });
     } catch (err) {
+      if (version !== revision.current) return;
       setProvider({ state: "error", ids: [], error: errorText(err) });
     }
   };
 
   useShortcuts("search", {
+    "search.open": () => input.current?.focus(),
     "search.ai": () => void askAi(),
     "search.fullMailbox": () => void searchFullMailbox(),
     "search.close": close,
-    "search.submit": () => {
-      setQuery(text);
-      input.current?.blur();
-    },
+    "search.submit": submit,
   });
 
+  const uniqueChips = useMemo(
+    () => [...new Map(model.chips.map((c) => [`${c.negated ? "-" : ""}${c.label}`, c])).entries()],
+    [model.chips],
+  );
+  const onEndReached = useCallback(() => {
+    if (results.status === "CanLoadMore") results.loadMore(30);
+  }, [results.status, results.loadMore]);
   const notice = unsupportedNotice(unsupported);
   const nlEgress = ai.egress("nl_search");
   const aiRow =
@@ -195,17 +247,15 @@ export default function Search() {
   const header = (
     <View style={{ gap: t.space[1], paddingBottom: t.space[1] }}>
       {aiRow}
-      {model.chips.length > 0 ? (
+      {uniqueChips.length > 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: t.space["0_5"], paddingHorizontal: t.space[2] }}
         >
-          {[...new Map(model.chips.map((c) => [`${c.negated ? "-" : ""}${c.label}`, c])).entries()].map(
-            ([k, c]) => (
-              <Chip key={k} label={c.negated ? `not ${c.label}` : c.label} />
-            ),
-          )}
+          {uniqueChips.map(([k, c]) => (
+            <Chip key={k} label={c.negated ? `not ${c.label}` : c.label} />
+          ))}
         </ScrollView>
       ) : null}
       {model.errors.map((e) => (
@@ -223,12 +273,12 @@ export default function Search() {
           {notice}
         </Txt>
       ) : null}
-      {!model.empty && mail.accounts.some((a) => a.caps.serverSearch) ? (
+      {!model.empty && !model.tooLong && mail.accounts.some((a) => a.caps.serverSearch) ? (
         <View style={{ paddingHorizontal: t.space[2] }}>
           <Button
             title={
               provider.state === "done"
-                ? `${provider.ids.length} more from the full mailbox`
+                ? `${more.length} more from the full mailbox`
                 : "Search the full mailbox"
             }
             variant="ghost"
@@ -244,7 +294,7 @@ export default function Search() {
           ) : null}
         </View>
       ) : null}
-      {provider.ids.map((id) => (
+      {more.map((id) => (
         <ProviderHit key={id} threadId={id} />
       ))}
     </View>
@@ -252,107 +302,104 @@ export default function Search() {
 
   return (
     <ReadingSplit owner="search" order={order}>
-      <Screen>
-        <GlassGroup
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 12,
-            paddingHorizontal: 20,
-            paddingVertical: 8,
-          }}
-        >
-          <Glass
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <Screen>
+          <GlassGroup
             style={{
-              flex: 1,
               flexDirection: "row",
               alignItems: "center",
-              gap: 10,
-              paddingLeft: 15,
-              paddingRight: 6,
-              borderRadius: 24,
+              gap: 12,
+              paddingHorizontal: 20,
+              paddingVertical: 8,
             }}
           >
-            <Icon name="search" color={t.colors.muted} size={20} />
-            <TextInput
-              ref={input}
-              accessibilityLabel="Search mail"
-              value={text}
-              onChangeText={(v) => {
-                setText(v);
-                if (nl.state !== "busy") setNl({ state: "idle" });
+            <Glass
+              style={{
+                flex: 1,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 10,
+                paddingLeft: 15,
+                paddingRight: 6,
+                borderRadius: 24,
               }}
-              onSubmitEditing={() => setQuery(text)}
-              placeholder="Search mail"
-              placeholderTextColor={t.colors.muted}
-              selectionColor={t.colors.dawn}
-              autoFocus={dock}
-              autoCapitalize="none"
-              autoCorrect={false}
-              returnKeyType="search"
-              clearButtonMode="while-editing"
-              maxLength={600}
-              style={[
-                t.text.reading,
-                {
-                  flex: 1,
-                  minHeight: 44,
-                  color: t.colors.text,
-                  paddingRight: 8,
-                },
-                NO_OUTLINE,
-              ]}
-            />
-          </Glass>
-          <Glass interactive style={{ borderRadius: 22 }}>
-            <HeaderButton icon="close" label="Cancel" onPress={close} />
-          </Glass>
-        </GlassGroup>
-        {model.empty ? (
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            automaticallyAdjustKeyboardInsets
-            keyboardDismissMode="on-drag"
-            contentContainerStyle={{ paddingBottom: 44 }}
-          >
-            <Section title="Filters">
-              {OPERATOR_HINTS.map((h) => (
-                <Row
-                  key={h.insert}
-                  title={h.label}
-                  icon={<Icon name={h.icon} color={t.colors.tertiary} />}
-                  onPress={() => {
-                    setText((q) => insertOperator(q, h.insert));
-                    if (h.insert.endsWith(":")) input.current?.focus();
-                    else input.current?.blur();
-                  }}
-                />
-              ))}
-            </Section>
-          </ScrollView>
-        ) : (
-          <View style={{ flex: 1 }}>
-            <ThreadList
-              onSelectingChange={setSelecting}
-              rows={results.results as ThreadRowLike[]}
-              viewLabelKey="all"
-              header={header}
-              onEndReached={() => {
-                if (results.status === "CanLoadMore") results.loadMore(30);
-              }}
-              empty={
-                results.status === "LoadingFirstPage" ? (
-                  <View style={{ padding: t.space[4], alignItems: "center" }}>
-                    <Spinner />
-                  </View>
-                ) : (
-                  <EmptyState title="No results" body="Try fewer words, or search the full mailbox." />
-                )
-              }
-            />
-          </View>
-        )}
-      </Screen>
+            >
+              <Icon name="search" color={t.colors.muted} size={20} />
+              <AppTextInput
+                ref={input}
+                accessibilityLabel="Search mail"
+                value={text}
+                onChangeText={edit}
+                onSubmitEditing={submit}
+                placeholder="Search mail"
+                placeholderTextColor={t.colors.muted}
+                selectionColor={t.colors.dawn}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                clearButtonMode="while-editing"
+                maxLength={600}
+                style={[
+                  t.text.reading,
+                  {
+                    flex: 1,
+                    minHeight: 44,
+                    color: t.colors.text,
+                    paddingRight: 8,
+                  },
+                  NO_OUTLINE,
+                ]}
+              />
+            </Glass>
+            <Glass interactive style={{ borderRadius: 22 }}>
+              <HeaderButton icon="close" label="Cancel" onPress={close} />
+            </Glass>
+          </GlassGroup>
+          {model.empty ? (
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              contentContainerStyle={{ paddingBottom: bottomInset }}
+            >
+              <Section title="Filters">
+                {OPERATOR_HINTS.map((h) => (
+                  <Row
+                    key={h.insert}
+                    title={h.label}
+                    icon={<Icon name={h.icon} color={t.colors.tertiary} />}
+                    onPress={() => {
+                      edit(insertOperator(text, h.insert));
+                      if (h.insert.endsWith(":")) input.current?.focus();
+                      else input.current?.blur();
+                    }}
+                  />
+                ))}
+              </Section>
+            </ScrollView>
+          ) : (
+            <View style={{ flex: 1 }}>
+              <ThreadList
+                onSelectingChange={setSelecting}
+                bottomInset={bottomInset}
+                rows={results.results as ThreadRowLike[]}
+                viewLabelKey="all"
+                header={header}
+                onEndReached={onEndReached}
+                empty={
+                  model.tooLong || more.length > 0 ? null : results.status === "LoadingFirstPage" ||
+                    provider.state === "busy" ? (
+                    <View style={{ padding: t.space[4], alignItems: "center" }}>
+                      <Spinner />
+                    </View>
+                  ) : (
+                    <EmptyState title="No results" body="Try fewer words, or search the full mailbox." />
+                  )
+                }
+              />
+            </View>
+          )}
+        </Screen>
+      </KeyboardAvoidingView>
     </ReadingSplit>
   );
 }

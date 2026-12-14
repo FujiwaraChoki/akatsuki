@@ -43,6 +43,17 @@ use akatsuki_core::wire::ErrorCode;
 /// A stream of raw bytes (message source or attachment part).
 pub type ByteStream = BoxStream<'static, Result<Bytes, ProviderError>>;
 
+/// One decoded MIME part together with its MIME type and optional filename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedPart {
+    /// `type/subtype` (e.g. `application/pdf`, `image/png`).
+    pub mime_type: String,
+    /// Attachment file name, if present.
+    pub filename: Option<String>,
+    /// Decoded part bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// Which provider an adapter talks to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -739,6 +750,15 @@ pub trait MailProvider: Send + Sync {
     async fn fetch_raw(&self, msg: &RemoteMessageRef) -> Result<ByteStream, ProviderError>;
     /// Streams one MIME part.
     async fn fetch_part(&self, msg: &RemoteMessageRef, part_id: &str) -> Result<ByteStream, ProviderError>;
+    /// Fetches one decoded MIME part with its MIME type and filename, avoiding a full-message
+    /// download when supported. Returns `Ok(None)` to fall back to [`Self::fetch_raw`].
+    async fn fetch_part_content(
+        &self,
+        _msg: &RemoteMessageRef,
+        _part_id: &str,
+    ) -> Result<Option<FetchedPart>, ProviderError> {
+        Ok(None)
+    }
     /// Applies ops; one result per op, in order.
     async fn apply(&self, ops: &[(OpId, ProviderOp)]) -> Vec<(OpId, Result<OpEffect, ProviderError>)>;
     /// Creates or replaces a provider draft.

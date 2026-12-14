@@ -113,11 +113,10 @@ const INLINE_TAGS: &[&str] =
 /// `text` is preferred; `html` is read only when `text` is missing or blank.
 pub fn find_verification_code(subject: Option<&str>, text: Option<&str>, html: Option<&str>) -> Option<String> {
     let body = match (text, html) {
-        (Some(t), _) if !t.trim().is_empty() => t.to_owned(),
-        (_, Some(h)) => html_to_text(h),
+        (Some(t), _) if !t.trim().is_empty() => t.chars().take(MAX_BODY_CHARS).collect(),
+        (_, Some(h)) => html_to_text_limited(h, Some(MAX_BODY_CHARS)),
         _ => String::new(),
     };
-    let body: String = body.chars().take(MAX_BODY_CHARS).collect();
     let all = format!("{}\n{}", subject.unwrap_or(""), body);
     let lower = all.to_lowercase();
     if !INTENT.iter().any(|w| lower.contains(w)) {
@@ -239,42 +238,54 @@ fn strip_punctuation(word: &str) -> &str {
 
 /// Sanitized HTML to text, just enough for finding codes: no layout, entities decoded, cells kept apart.
 pub fn html_to_text(html: &str) -> String {
-    // ASCII-only lowering keeps every byte offset of `lower` pointing at the same character of `html`.
-    let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
+    html_to_text_limited(html, None)
+}
+
+fn html_to_text_limited(html: &str, max_chars: Option<usize>) -> String {
+    let cap = max_chars.map_or(html.len(), |m| html.len().min(m));
+    let mut out = String::with_capacity(cap);
+    let mut chars_out = 0usize;
+    let bytes = html.as_bytes();
     let mut i = 0;
-    while i < html.len() {
+    while i < bytes.len() {
+        if max_chars.is_some_and(|m| chars_out >= m) {
+            break;
+        }
         let rest = &html[i..];
         if rest.starts_with("<!--") {
-            i = html[i + 4..].find("-->").map_or(html.len(), |e| i + 4 + e + 3);
+            i = html[i + 4..].find("-->").map_or(bytes.len(), |e| i + 4 + e + 3);
             continue;
         }
-        if rest.starts_with('<') {
+        if bytes[i] == b'<' {
             let Some(close) = html[i + 1..].find('>').map(|e| i + 1 + e) else { break };
-            let name = tag_name(&lower[i + 1..]);
-            let closing = lower[i + 1..].starts_with('/');
+            let after_lt = &html[i + 1..close];
+            let closing = after_lt.starts_with('/');
+            let name = tag_name(after_lt);
             i = close + 1;
-            if !closing && SKIPPED_TAGS.contains(&name) {
-                let Some(end) = lower[i..].find(&format!("</{name}")).map(|e| i + e) else { break };
-                i = html[end..].find('>').map_or(html.len(), |e| end + e + 1);
+            if !closing && SKIPPED_TAGS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+                let Some(end) = find_closing_tag(&html[i..], name).map(|e| i + e) else { break };
+                i = html[end..].find('>').map_or(bytes.len(), |e| end + e + 1);
                 continue;
             }
-            if !INLINE_TAGS.contains(&name) {
+            if !INLINE_TAGS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
                 out.push(' ');
+                chars_out += 1;
             }
             continue;
         }
-        if rest.starts_with('&')
+        if bytes[i] == b'&'
             && let Some(semi) = html[i + 1..].find(';').map(|e| i + 1 + e)
             && semi - i <= 10
             && let Some(decoded) = decode_entity(&html[i + 1..semi])
         {
             out.push(decoded);
+            chars_out += 1;
             i = semi + 1;
             continue;
         }
         let c = rest.chars().next().expect("non-empty");
         out.push(c);
+        chars_out += 1;
         i += c.len_utf8();
     }
     out
@@ -282,8 +293,25 @@ pub fn html_to_text(html: &str) -> String {
 
 fn tag_name(after_lt: &str) -> &str {
     let s = after_lt.strip_prefix('/').unwrap_or(after_lt);
-    let end = s.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).unwrap_or(s.len());
+    let end = s.bytes().position(|b| !(b.is_ascii_alphabetic() || b.is_ascii_digit())).unwrap_or(s.len());
     &s[..end]
+}
+
+fn find_closing_tag(haystack: &str, name: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = haystack[pos..].find('<') {
+        let idx = pos + rel;
+        let start = idx + 2;
+        if bytes.get(idx + 1) == Some(&b'/')
+            && let Some(cand) = bytes.get(start..start + name.len())
+            && cand.eq_ignore_ascii_case(name.as_bytes())
+        {
+            return Some(idx);
+        }
+        pos = idx + 1;
+    }
+    None
 }
 
 fn decode_entity(name: &str) -> Option<char> {

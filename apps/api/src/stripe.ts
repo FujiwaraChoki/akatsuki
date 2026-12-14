@@ -126,11 +126,16 @@ export function createStripeBilling(opts: {
   }
   async function expireCheckouts(customer: string) {
     // Old Checkout links must not create another subscription after a retry or account deletion.
+    const openIds: string[] = [];
     for await (const session of stripe.checkout.sessions.list({ customer, status: "open", limit: 100 })) {
-      if (session.mode !== "subscription") continue;
-      const expired = await stripe.checkout.sessions.expire(session.id);
-      if (expired.status !== "expired") throw new Error("Stripe did not confirm checkout expiration");
+      if (session.mode === "subscription") openIds.push(session.id);
     }
+    await Promise.all(
+      openIds.map(async (id) => {
+        const expired = await stripe.checkout.sessions.expire(id);
+        if (expired.status !== "expired") throw new Error("Stripe did not confirm checkout expiration");
+      }),
+    );
   }
 
   return {
@@ -173,15 +178,23 @@ export function createStripeBilling(opts: {
     async cancel(customerId, immediately) {
       if (immediately) await expireCheckouts(customerId);
       let trialUsed = false;
+      const activeSubs: Stripe.Subscription[] = [];
       // The SDK async iterator visits every page, including older still-billable plans.
       for await (const sub of subscriptions(customerId)) {
         if (sub.trial_end != null || sub.status === "trialing" || sub.status === "active") trialUsed = true;
         if (sub.status === "canceled" || sub.status === "incomplete_expired") continue;
-        if (immediately) {
-          const canceled = await stripe.subscriptions.cancel(sub.id);
-          if (canceled.status !== "canceled") throw new Error("Stripe did not confirm cancellation");
-        } else await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true });
+        activeSubs.push(sub);
       }
+      await Promise.all(
+        activeSubs.map(async (sub) => {
+          if (immediately) {
+            const canceled = await stripe.subscriptions.cancel(sub.id);
+            if (canceled.status !== "canceled") throw new Error("Stripe did not confirm cancellation");
+          } else {
+            await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true });
+          }
+        }),
+      );
       return trialUsed;
     },
   };

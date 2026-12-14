@@ -457,7 +457,7 @@ fieldset.ak-ai__replies {
   }
 }
 
-/* ───────────── onboarding (D-142): five steps under a rising dawn ───────────── */
+/* ───────────── onboarding (D-142): setup under a rising dawn ───────────── */
 
 .ak-onboarding {
   --ak-rise: 0;
@@ -490,6 +490,16 @@ fieldset.ak-ai__replies {
 .ak-onboarding__inner {
   width: min(560px, 100%);
   padding: max(var(--space-5), calc(16vh - 72px)) 0 calc(var(--ak-horizon-y) + 22vh);
+}
+.ak-onboarding[data-step="profile"] .ak-textarea {
+  display: block;
+  min-height: 64px;
+}
+.ak-onboarding[data-step="profile"] .ak-onboarding__lede {
+  margin-bottom: var(--space-2);
+}
+.ak-onboarding[data-step="profile"] .ak-onboarding__actions {
+  margin-top: var(--space-2);
 }
 /* Each step arrives: its blocks rise in, one after another. */
 .ak-onboarding__inner > * {

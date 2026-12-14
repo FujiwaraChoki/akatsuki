@@ -51,12 +51,13 @@ export function briefPlan(input: BriefPlanInput): { run: boolean; replies: boole
   return replies || long ? { run: true, replies } : no;
 }
 
-/** Changes when the thread or the prompt does: a brief is valid for exactly one stamp. */
+/** A cached reply signed with an old profile name must be regenerated after a name change. */
 export function briefStamp(
   thread: { lastMessageId: string; messageCount: number },
   replies: boolean,
+  sender = "",
 ): string {
-  return `${promptVersion("thread_brief")}:${thread.messageCount}:${thread.lastMessageId}:${replies ? "r" : "s"}`;
+  return `${promptVersion("thread_brief")}:${thread.messageCount}:${thread.lastMessageId}:${replies ? `${sender}:r` : "s"}`;
 }
 
 /** Clamps a (possibly partial) model answer into a Brief. */

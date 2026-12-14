@@ -1583,6 +1583,7 @@ mod imap_partial {
         }
 
         // An expunge reaches Convex by message id: no thread is touched, nothing is re-fetched.
+        let cursors_before = convex.st().cursors.len();
         let v = server.world().mbox("INBOX").validity;
         server.world().expunge("INBOX", 1);
         actor.queue.delta_due = true;
@@ -1592,5 +1593,6 @@ mod imap_partial {
         let last = st.upserts.last().unwrap();
         assert_eq!(last.deleted_messages, Some(vec![format!("INBOX:{v}:1")]));
         assert!(last.cursor.is_some(), "the cursor commits with the deletion");
+        assert_eq!(st.cursors.len() - cursors_before, 1, "only the changed folder cursor is sent");
     }
 }

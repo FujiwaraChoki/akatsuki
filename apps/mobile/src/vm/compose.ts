@@ -250,6 +250,24 @@ export function removeRecipient(
   return { ...state, [field]: state[field].filter((a) => a.email !== email) };
 }
 
+/** Keep a contact's display name when the address hasn't changed. Never attach
+ * that name to a new address the user typed in its place. */
+export function editRecipient(
+  state: ComposeState,
+  field: "to" | "cc" | "bcc",
+  email: string,
+  replacement: Addr,
+): ComposeState {
+  const next = replacement.email.toLowerCase();
+  if (next === email.toLowerCase() && !replacement.name) return state;
+  if (state[field].some((a) => a.email !== email && a.email.toLowerCase() === next))
+    return removeRecipient(state, field, email);
+  return {
+    ...state,
+    [field]: state[field].map((a) => (a.email === email ? replacement : a)),
+  };
+}
+
 /** A restored draft can have recipients even when its extra fields were collapsed. */
 export function hasCcOrBcc(state: ComposeState): boolean {
   return !!(state.cc.length || state.bcc.length || state.pending.cc || state.pending.bcc);

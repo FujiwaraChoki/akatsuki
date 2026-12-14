@@ -2,8 +2,7 @@
 // their initials on their avatar hue (the shared palette in @akatsuki/tokens, the same on every client). Built on
 // `packages/ui` Avatar; `unread` adds a small ink dot.
 import { Avatar, type AvatarProps } from "@akatsuki/ui";
-import { normalizeEmail } from "./cache.ts";
-import { useAvatars } from "./useAvatars.ts";
+import { useAvatar } from "./useAvatars.ts";
 import "./avatars.css";
 
 export interface SenderAvatarProps {
@@ -17,9 +16,7 @@ export interface SenderAvatarProps {
 }
 
 export function SenderAvatar({ name, email, size = "md", unread, decorative, className }: SenderAvatarProps) {
-  const avatars = useAvatars([email]);
-  const key = normalizeEmail(email);
-  const avatar = key ? avatars.get(key) : null;
+  const avatar = useAvatar(email);
   return (
     <span
       className={className ? `ak-sender-avatar ${className}` : "ak-sender-avatar"}

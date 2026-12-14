@@ -108,9 +108,9 @@ const LEADING = "([{<\"'“‘«*";
 const TRAILING = ".,;:!?)]}>\"'”’»*";
 
 /** Tags whose content is never text. */
-const SKIPPED_TAGS = ["head", "style", "script", "title"];
+const SKIPPED_TAGS = new Set(["head", "style", "script", "title"]);
 /** Tags that do not break a word: `<span>2</span><span>8</span>` reads as "28". */
-const INLINE_TAGS = [
+const INLINE_TAGS = new Set([
   "a",
   "b",
   "strong",
@@ -125,15 +125,36 @@ const INLINE_TAGS = [
   "sub",
   "mark",
   "code",
-];
+]);
+
+function sliceCodePoints(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let count = 0;
+  let i = 0;
+  const len = s.length;
+  while (i < len && count < max) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    i++;
+    count++;
+  }
+  return i >= len ? s : s.slice(0, i);
+}
 
 /**
  * The verification code in a message, as it should be pasted ("282543", "ABC-123"), or `null`.
  * Spaced or dashed digit groups ("282 543", "282-543", "G-282543") are returned as bare digits.
  */
 export function findVerificationCode(source: CodeSource): string | null {
-  const body = source.text?.trim() ? source.text : source.html ? htmlToText(source.html) : "";
-  const text = `${source.subject ?? ""}\n${[...body].slice(0, MAX_BODY_CHARS).join("")}`;
+  const body = source.text?.trim()
+    ? sliceCodePoints(source.text, MAX_BODY_CHARS)
+    : source.html
+      ? htmlToText(source.html, MAX_BODY_CHARS)
+      : "";
+  const text = `${source.subject ?? ""}\n${body}`;
   const lower = text.toLowerCase();
   if (!INTENT.some((w) => lower.includes(w))) return null;
 
@@ -239,57 +260,95 @@ function stripPunctuation(word: string): string {
 }
 
 /** Sanitized HTML to text, just enough for finding codes: no layout, entities decoded, cells kept apart. */
-export function htmlToText(html: string): string {
+export function htmlToText(html: string, maxChars = Number.POSITIVE_INFINITY): string {
   let out = "";
   let i = 0;
-  // ASCII-only lowering keeps every index of `lower` pointing at the same character of `html`.
-  const lower = html.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  while (i < html.length) {
-    if (html.startsWith("<!--", i)) {
-      const end = html.indexOf("-->", i + 4);
-      i = end < 0 ? html.length : end + 3;
-      continue;
-    }
-    if (html[i] === "<") {
-      const close = html.indexOf(">", i + 1);
-      if (close < 0) break;
-      const name = tagName(lower, i + 1);
-      const closing = lower[i + 1] === "/";
-      i = close + 1;
-      if (!closing && SKIPPED_TAGS.includes(name)) {
-        const end = lower.indexOf(`</${name}`, i);
-        if (end < 0) break;
-        const endClose = html.indexOf(">", end);
-        i = endClose < 0 ? html.length : endClose + 1;
+  let chars = 0;
+  const len = html.length;
+  while (i < len && chars < maxChars) {
+    const ch = html.charCodeAt(i);
+    if (ch === 60 /* '<' */) {
+      if (html.startsWith("<!--", i)) {
+        const end = html.indexOf("-->", i + 4);
+        i = end < 0 ? len : end + 3;
         continue;
       }
-      if (!INLINE_TAGS.includes(name)) out += " ";
+      const close = html.indexOf(">", i + 1);
+      if (close < 0) break;
+      const name = tagName(html, i + 1);
+      const closing = html.charCodeAt(i + 1) === 47 /* '/' */;
+      i = close + 1;
+      if (!closing && SKIPPED_TAGS.has(name)) {
+        const end = findClosingTag(html, name, i);
+        if (end < 0) break;
+        const endClose = html.indexOf(">", end);
+        i = endClose < 0 ? len : endClose + 1;
+        continue;
+      }
+      if (!INLINE_TAGS.has(name)) {
+        out += " ";
+        chars++;
+      }
       continue;
     }
-    if (html[i] === "&") {
+    if (ch === 38 /* '&' */) {
       const semi = html.indexOf(";", i + 1);
       if (semi > i && semi - i <= 10) {
         const decoded = decodeEntity(html.slice(i + 1, semi));
         if (decoded !== null) {
           out += decoded;
+          chars++;
           i = semi + 1;
           continue;
         }
       }
     }
+    if (ch >= 0xd800 && ch <= 0xdbff && i + 1 < len) {
+      const next = html.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += html.slice(i, i + 2);
+        chars++;
+        i += 2;
+        continue;
+      }
+    }
     out += html[i];
+    chars++;
     i++;
   }
   return out;
 }
 
-function tagName(lower: string, from: number): string {
+function findClosingTag(html: string, lowerName: string, from: number): number {
+  const nLen = lowerName.length;
+  const len = html.length;
+  let pos = from;
+  for (;;) {
+    const idx = html.indexOf("</", pos);
+    if (idx < 0 || idx + 2 + nLen > len) return -1;
+    let match = true;
+    for (let k = 0; k < nLen; k++) {
+      let c = html.charCodeAt(idx + 2 + k);
+      if (c >= 65 && c <= 90) c += 32;
+      if (c !== lowerName.charCodeAt(k)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return idx;
+    pos = idx + 2;
+  }
+}
+
+function tagName(html: string, from: number): string {
   let i = from;
-  if (lower[i] === "/") i++;
+  const len = html.length;
+  if (i < len && html.charCodeAt(i) === 47 /* '/' */) i++;
   let name = "";
-  while (i < lower.length) {
-    const c = lower[i]!;
-    if ((c >= "a" && c <= "z") || (c >= "0" && c <= "9")) name += c;
+  while (i < len) {
+    let c = html.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) name += String.fromCharCode(c);
     else break;
     i++;
   }

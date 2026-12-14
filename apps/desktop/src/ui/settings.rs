@@ -271,6 +271,17 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
+            .child(group_title("Your name"))
+            .child(div().flex().gap(px(10.)).items_center()
+                .child(div().flex_1().child(field(&form.sender, window, cx)))
+                .child(pill(&t, "save-name", "Save name", Kind::Ink).on_click(cx.listener(|this, _, _, cx| {
+                    let name = crate::vm::ai::sender_name(&this.ai_form.sender.read(cx).content);
+                    if name.is_empty() || name.encode_utf16().count() > 200 {
+                        this.toast("Enter a name of up to 200 characters.", false, cx);
+                    } else {
+                        this.backend.save_name(name);
+                    }
+                }))))
             .child(group_title("Providers"))
             .child(group(&t, provider_rows))
             .child(group_title("Features"))

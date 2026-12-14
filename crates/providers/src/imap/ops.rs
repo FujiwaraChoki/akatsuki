@@ -1,6 +1,6 @@
 //! Ops, drafts and sending (§5.1 helpers for folder providers, §5.6, §10.1, §10.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::folders::{Folder, KEYWORD_PREFIX, mailbox_for_path};
 use super::message::parse_message_id;
@@ -11,7 +11,7 @@ use super::{Conn, ImapProvider, lock_state};
 use crate::labels::SNOOZED_LABEL_NAME;
 use crate::{
     FetchedThread, ImapLocation, LabelRole, LabelTarget, OpEffect, OpId, OutgoingMime, ProviderError, ProviderOp,
-    RemoteDraftRef, RemoteMessageRef, RemoteThreadRef, SentRef, SysLabel, imap_thread,
+    RemoteDraftRef, RemoteMessage, RemoteMessageRef, RemoteThreadRef, SentRef, SysLabel, imap_thread,
 };
 
 /// What a label target means on IMAP.
@@ -24,6 +24,13 @@ enum Target {
         flag: String,
         on_add: bool,
     },
+}
+
+/// Homogeneous action key for batching contiguous bulk ops in `apply_impl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BatchKey {
+    Flags { add: Vec<String>, remove: Vec<String> },
+    Move { dest: String, only_from: Option<String> },
 }
 
 fn group_by_folder(locs: &[ImapLocation]) -> BTreeMap<String, Vec<ImapLocation>> {
@@ -303,8 +310,6 @@ impl ImapProvider {
                         ls.iter().filter(|l| l.uid_validity == sel.uid_validity).map(|l| l.uid).collect();
                     let r = c.s().existing(&uids).await;
                     let uids = c.check(r)?;
-                    let r = c.s().existing(&uids).await;
-                    let uids = c.check(r)?;
                     valid += uids.len();
                     let r = c.s().delete_uids(&uids).await;
                     c.check(r)?;
@@ -405,18 +410,427 @@ impl ImapProvider {
         Ok(OpEffect::Applied { post: self.post_state(c, thread, &locs).await, created: None })
     }
 
+    /// Resolves `t` using only cached folders (no network I/O); returns `None` if a folder refresh
+    /// or creation is needed so the caller falls back to `apply_one`.
+    fn resolve_cached(&self, t: &LabelTarget) -> Option<Target> {
+        match t {
+            LabelTarget::Sys(SysLabel::Unread) => Some(Target::Flag { flag: "\\Seen".into(), on_add: false }),
+            LabelTarget::Sys(SysLabel::Starred) => Some(Target::Flag { flag: "\\Flagged".into(), on_add: true }),
+            LabelTarget::Sys(SysLabel::Important) => Some(Target::Flag { flag: "$Important".into(), on_add: true }),
+            LabelTarget::Sys(s) => {
+                let role = match s {
+                    SysLabel::Inbox => LabelRole::Inbox,
+                    SysLabel::Sent => LabelRole::Sent,
+                    SysLabel::Drafts => LabelRole::Drafts,
+                    SysLabel::Trash => LabelRole::Trash,
+                    SysLabel::Spam => LabelRole::Spam,
+                    _ => LabelRole::Snoozed,
+                };
+                self.folder_by_role(role).map(Target::Folder)
+            }
+            LabelTarget::Label { provider_label_id, .. } => match provider_label_id.strip_prefix(KEYWORD_PREFIX) {
+                Some(kw) => Some(Target::Flag { flag: kw.to_owned(), on_add: true }),
+                None => self.folder(provider_label_id).map(Target::Folder),
+            },
+        }
+    }
+
+    fn batch_classify<'a>(&self, op: &'a ProviderOp) -> Option<(BatchKey, &'a RemoteThreadRef)> {
+        match op {
+            ProviderOp::Modify { thread, add, remove } => {
+                let mut flags_add = Vec::new();
+                let mut flags_remove = Vec::new();
+                let mut folder_add: Vec<Folder> = Vec::new();
+                let mut folder_remove = 0usize;
+                for (t, adding) in add.iter().map(|t| (t, true)).chain(remove.iter().map(|t| (t, false))) {
+                    match self.resolve_cached(t)? {
+                        Target::Flag { flag, on_add } => {
+                            if adding == on_add {
+                                flags_add.push(flag);
+                            } else {
+                                flags_remove.push(flag);
+                            }
+                        }
+                        Target::Folder(f) if adding => folder_add.push(f),
+                        Target::Folder(_) => folder_remove += 1,
+                    }
+                }
+                folder_add.dedup_by(|a, b| a.name == b.name);
+                flags_add.sort();
+                flags_add.dedup();
+                flags_remove.sort();
+                flags_remove.dedup();
+                if folder_add.is_empty() && folder_remove == 0 {
+                    Some((BatchKey::Flags { add: flags_add, remove: flags_remove }, thread))
+                } else if folder_add.len() == 1
+                    && flags_add.is_empty()
+                    && flags_remove.is_empty()
+                    && self.imap_caps().uidplus
+                {
+                    Some((BatchKey::Move { dest: folder_add[0].name.clone(), only_from: None }, thread))
+                } else {
+                    None
+                }
+            }
+            ProviderOp::Trash { thread } if self.imap_caps().uidplus => {
+                let trash = self.folder_by_role(LabelRole::Trash)?;
+                Some((BatchKey::Move { dest: trash.name, only_from: None }, thread))
+            }
+            ProviderOp::Untrash { thread } if self.imap_caps().uidplus => {
+                let inbox = self.folder_by_role(LabelRole::Inbox)?;
+                let trash = self.folder_by_role(LabelRole::Trash)?;
+                Some((BatchKey::Move { dest: inbox.name, only_from: Some(trash.name) }, thread))
+            }
+            ProviderOp::Move { thread, to } if self.imap_caps().uidplus => match self.resolve_cached(to)? {
+                Target::Folder(dest) => Some((BatchKey::Move { dest: dest.name, only_from: None }, thread)),
+                Target::Flag { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    async fn apply_batch_flags(
+        &self,
+        c: &mut Conn<'_>,
+        threads: &[&RemoteThreadRef],
+        add: &[String],
+        remove: &[String],
+    ) -> Vec<Result<OpEffect, ProviderError>> {
+        let fail_all = |e: ProviderError| vec![Err(e); threads.len()];
+        let per_thread: Vec<Vec<ImapLocation>> = threads.iter().map(|t| thread_locations(t)).collect();
+        let all_locs: Vec<ImapLocation> = per_thread.iter().flatten().cloned().collect();
+        let mut valid: HashSet<ImapLocation> = HashSet::new();
+        for (folder, ls) in group_by_folder(&all_locs) {
+            if self.folder(&folder).is_none() {
+                continue;
+            }
+            let sel = match self.ensure_selected(c, &folder).await {
+                Ok(s) => s,
+                Err(ProviderError::NotFound) => continue,
+                Err(e) => return fail_all(e),
+            };
+            let mut uids: Vec<u32> = ls.iter().filter(|l| l.uid_validity == sel.uid_validity).map(|l| l.uid).collect();
+            uids.sort_unstable();
+            uids.dedup();
+            let r = c.s().existing(&uids).await;
+            let uids = match c.check(r) {
+                Ok(u) => u,
+                Err(e) => return fail_all(e),
+            };
+            if uids.is_empty() {
+                continue;
+            }
+            let r = c.s().uid_store(&uids, "+FLAGS.SILENT", add).await;
+            if let Err(e) = c.check(r) {
+                return fail_all(e);
+            }
+            let r = c.s().uid_store(&uids, "-FLAGS.SILENT", remove).await;
+            if let Err(e) = c.check(r) {
+                return fail_all(e);
+            }
+            for uid in uids {
+                valid.insert(ImapLocation { remote_folder_id: folder.clone(), uid_validity: sel.uid_validity, uid });
+            }
+        }
+        let mut post_locs: Vec<ImapLocation> = valid.iter().cloned().collect();
+        post_locs.sort_by(|a, b| (&a.remote_folder_id, a.uid).cmp(&(&b.remote_folder_id, b.uid)));
+        let fetched = if post_locs.is_empty() {
+            Some(HashMap::new())
+        } else {
+            self.fetch_locations(c, &post_locs).await.ok().map(|msgs| {
+                let mut map: HashMap<ImapLocation, RemoteMessage> = HashMap::with_capacity(msgs.len());
+                for m in msgs {
+                    for l in &m.imap {
+                        map.insert(l.clone(), m.clone());
+                    }
+                }
+                map
+            })
+        };
+        threads
+            .iter()
+            .zip(per_thread)
+            .map(|(thread, locs)| {
+                let kept: Vec<ImapLocation> = locs.into_iter().filter(|l| valid.contains(l)).collect();
+                if kept.is_empty() {
+                    return Err(ProviderError::NotFound);
+                }
+                let post = fetched.as_ref().map(|map| {
+                    let mut messages: Vec<RemoteMessage> = kept
+                        .iter()
+                        .filter_map(|l| map.get(l).cloned())
+                        .map(|mut m| {
+                            m.provider_thread_id = thread.provider_thread_id.clone();
+                            m
+                        })
+                        .collect();
+                    messages.sort_by_key(|m| m.date);
+                    FetchedThread {
+                        provider_thread_id: thread.provider_thread_id.clone(),
+                        provider_version: None,
+                        messages,
+                        partial: false,
+                    }
+                });
+                Ok(OpEffect::Applied { post, created: None })
+            })
+            .collect()
+    }
+
+    async fn apply_batch_move(
+        &self,
+        c: &mut Conn<'_>,
+        threads: &[&RemoteThreadRef],
+        dest: &str,
+        only_from: Option<&str>,
+    ) -> Vec<Result<OpEffect, ProviderError>> {
+        let fail_all = |e: ProviderError| vec![Err(e); threads.len()];
+        let caps = self.imap_caps();
+        let parts: Vec<(Vec<ImapLocation>, Vec<ImapLocation>, bool)> = threads
+            .iter()
+            .map(|t| {
+                let all = thread_locations(t);
+                let empty = all.is_empty();
+                let (moving, staying): (Vec<_>, Vec<_>) = match only_from {
+                    Some(src) => all.into_iter().partition(|l| l.remote_folder_id == src),
+                    None => (all, Vec::new()),
+                };
+                (moving, staying, empty)
+            })
+            .collect();
+        let all_moving: Vec<ImapLocation> = parts.iter().flat_map(|(m, _, _)| m.iter().cloned()).collect();
+        let mut moved: HashMap<ImapLocation, Option<ImapLocation>> = HashMap::new();
+        let mut gone = Vec::new();
+        for (folder, ls) in group_by_folder(&all_moving) {
+            if folder == dest {
+                for l in ls {
+                    moved.insert(l.clone(), Some(l));
+                }
+                continue;
+            }
+            if self.folder(&folder).is_none() {
+                continue;
+            }
+            let sel = match self.ensure_selected(c, &folder).await {
+                Ok(s) => s,
+                Err(ProviderError::NotFound) => continue,
+                Err(e) => {
+                    lock_state(&self.state).cache.remove_messages(&gone);
+                    return fail_all(e);
+                }
+            };
+            let mut uids: Vec<u32> = ls.iter().filter(|l| l.uid_validity == sel.uid_validity).map(|l| l.uid).collect();
+            uids.sort_unstable();
+            uids.dedup();
+            let r = c.s().existing(&uids).await;
+            let uids = match c.check(r) {
+                Ok(u) => u,
+                Err(e) => {
+                    lock_state(&self.state).cache.remove_messages(&gone);
+                    return fail_all(e);
+                }
+            };
+            if uids.is_empty() {
+                continue;
+            }
+            let mapping = if caps.uid_move {
+                let r = c.s().uid_move(&uids, dest).await;
+                match c.check(r) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        lock_state(&self.state).cache.remove_messages(&gone);
+                        return fail_all(e);
+                    }
+                }
+            } else {
+                let r = c.s().uid_copy(&uids, dest).await;
+                let m = match c.check(r) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        lock_state(&self.state).cache.remove_messages(&gone);
+                        return fail_all(e);
+                    }
+                };
+                let r = c.s().delete_uids(&uids).await;
+                if let Err(e) = c.check(r) {
+                    lock_state(&self.state).cache.remove_messages(&gone);
+                    return fail_all(e);
+                }
+                m
+            };
+            c.s().selected = None;
+            gone.extend(uids.iter().map(|u| {
+                loc_id(&ImapLocation { remote_folder_id: folder.clone(), uid_validity: sel.uid_validity, uid: *u })
+            }));
+            match mapping {
+                Some((validity, pairs)) => {
+                    for (src, dst) in pairs {
+                        moved.insert(
+                            ImapLocation { remote_folder_id: folder.clone(), uid_validity: sel.uid_validity, uid: src },
+                            Some(ImapLocation { remote_folder_id: dest.to_owned(), uid_validity: validity, uid: dst }),
+                        );
+                    }
+                }
+                None => {
+                    for u in uids {
+                        moved.insert(
+                            ImapLocation { remote_folder_id: folder.clone(), uid_validity: sel.uid_validity, uid: u },
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        lock_state(&self.state).cache.remove_messages(&gone);
+
+        // Compute per-thread post locations and fetch them in one batched call.
+        let mut all_post_locs: Vec<ImapLocation> = Vec::new();
+        let mut plans: Vec<Result<Option<Option<Vec<ImapLocation>>>, ProviderError>> =
+            Vec::with_capacity(threads.len());
+        for (moving, staying, empty) in parts {
+            if empty {
+                plans.push(Err(ProviderError::NotFound));
+                continue;
+            }
+            if moving.is_empty() {
+                plans.push(Ok(None)); // Moot
+                continue;
+            }
+            let mut any_moved = false;
+            let mut unknown_dest = false;
+            let mut new_locs = Vec::new();
+            for l in &moving {
+                if let Some(dst) = moved.get(l) {
+                    any_moved = true;
+                    match dst {
+                        Some(d) => new_locs.push(d.clone()),
+                        None => unknown_dest = true,
+                    }
+                }
+            }
+            if !any_moved {
+                plans.push(Err(ProviderError::NotFound));
+                continue;
+            }
+            if unknown_dest {
+                plans.push(Ok(Some(None))); // Applied, post unavailable without COPYUID
+                continue;
+            }
+            new_locs.extend(staying);
+            all_post_locs.extend(new_locs.iter().cloned());
+            plans.push(Ok(Some(Some(new_locs))));
+        }
+        all_post_locs.sort_by(|a, b| (&a.remote_folder_id, a.uid).cmp(&(&b.remote_folder_id, b.uid)));
+        all_post_locs.dedup();
+        let fetched = if all_post_locs.is_empty() {
+            Some(HashMap::new())
+        } else {
+            self.fetch_locations(c, &all_post_locs).await.ok().map(|msgs| {
+                let mut map: HashMap<ImapLocation, RemoteMessage> = HashMap::with_capacity(msgs.len());
+                for m in msgs {
+                    for l in &m.imap {
+                        map.insert(l.clone(), m.clone());
+                    }
+                }
+                map
+            })
+        };
+        threads
+            .iter()
+            .zip(plans)
+            .map(|(thread, plan)| match plan {
+                Err(e) => Err(e),
+                Ok(None) => Ok(OpEffect::Moot),
+                Ok(Some(None)) => Ok(OpEffect::Applied { post: None, created: None }),
+                Ok(Some(Some(locs))) => {
+                    let post = fetched.as_ref().map(|map| {
+                        let mut messages: Vec<RemoteMessage> = locs
+                            .iter()
+                            .filter_map(|l| map.get(l).cloned())
+                            .map(|mut m| {
+                                m.provider_thread_id = thread.provider_thread_id.clone();
+                                m
+                            })
+                            .collect();
+                        messages.sort_by_key(|m| m.date);
+                        FetchedThread {
+                            provider_thread_id: thread.provider_thread_id.clone(),
+                            provider_version: None,
+                            messages,
+                            partial: false,
+                        }
+                    });
+                    Ok(OpEffect::Applied { post, created: None })
+                }
+            })
+            .collect()
+    }
+
     pub(crate) async fn apply_impl(&self, ops: &[(OpId, ProviderOp)]) -> Vec<(OpId, Result<OpEffect, ProviderError>)> {
         let mut out = Vec::with_capacity(ops.len());
         let mut c = match self.conn().await {
             Ok(c) => c,
             Err(e) => return ops.iter().map(|(id, _)| (id.clone(), Err(e.clone()))).collect(),
         };
-        for (id, op) in ops {
-            let r = match self.revive(&mut c).await {
-                Ok(()) => self.apply_one(&mut c, op).await,
-                Err(e) => Err(e),
-            };
-            out.push((id.clone(), r));
+        let mut i = 0;
+        while i < ops.len() {
+            if let Err(e) = self.revive(&mut c).await {
+                out.push((ops[i].0.clone(), Err(e)));
+                i += 1;
+                continue;
+            }
+            if let Some((key, first_thread)) = self.batch_classify(&ops[i].1) {
+                let mut seen_threads: HashSet<&str> = HashSet::new();
+                let mut seen_locs: HashSet<(String, u32, u32)> = HashSet::new();
+                seen_threads.insert(first_thread.provider_thread_id.as_str());
+                for l in thread_locations(first_thread) {
+                    seen_locs.insert((l.remote_folder_id, l.uid_validity, l.uid));
+                }
+                let mut j = i + 1;
+                while j < ops.len() {
+                    let Some((k2, t2)) = self.batch_classify(&ops[j].1) else { break };
+                    if k2 != key || seen_threads.contains(t2.provider_thread_id.as_str()) {
+                        break;
+                    }
+                    let locs2 = thread_locations(t2);
+                    if locs2.iter().any(|l| seen_locs.contains(&(l.remote_folder_id.clone(), l.uid_validity, l.uid))) {
+                        break;
+                    }
+                    seen_threads.insert(t2.provider_thread_id.as_str());
+                    for l in locs2 {
+                        seen_locs.insert((l.remote_folder_id, l.uid_validity, l.uid));
+                    }
+                    j += 1;
+                }
+                if j - i >= 2 {
+                    let threads: Vec<&RemoteThreadRef> = ops[i..j]
+                        .iter()
+                        .map(|(_, op)| match op {
+                            ProviderOp::Modify { thread, .. }
+                            | ProviderOp::Trash { thread }
+                            | ProviderOp::Untrash { thread }
+                            | ProviderOp::Move { thread, .. } => thread,
+                            _ => unreachable!(),
+                        })
+                        .collect();
+                    let results = match key {
+                        BatchKey::Flags { add, remove } => {
+                            self.apply_batch_flags(&mut c, &threads, &add, &remove).await
+                        }
+                        BatchKey::Move { dest, only_from } => {
+                            self.apply_batch_move(&mut c, &threads, &dest, only_from.as_deref()).await
+                        }
+                    };
+                    for ((id, _), r) in ops[i..j].iter().zip(results) {
+                        out.push((id.clone(), r));
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            let r = self.apply_one(&mut c, &ops[i].1).await;
+            out.push((ops[i].0.clone(), r));
+            i += 1;
         }
         out
     }

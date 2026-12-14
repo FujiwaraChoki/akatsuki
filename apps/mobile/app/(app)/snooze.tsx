@@ -2,6 +2,7 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
+import { HeaderButton } from "../../src/components/Header";
 import { TimePicker } from "../../src/components/TimePicker";
 import { Txt } from "../../src/components/ui";
 import { useThreadActions } from "../../src/state/actions";
@@ -49,16 +50,20 @@ export default function SnoozeSheet() {
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: t.colors.background }}
+      contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingVertical: t.space[2] }}
     >
       <View style={{ paddingHorizontal: t.space[2], paddingBottom: t.space[1] }}>
-        <Txt variant="title">
-          {remind
-            ? "Remind me"
-            : targets.length > 1
-              ? `Snooze ${targets.length} conversations until`
-              : "Snooze until"}
-        </Txt>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: t.space[1] }}>
+          <Txt variant="title" style={{ flex: 1 }}>
+            {remind
+              ? "Remind me"
+              : targets.length > 1
+                ? `Snooze ${targets.length} conversations until`
+                : "Snooze until"}
+          </Txt>
+          <HeaderButton label="Cancel" icon="close" onPress={() => router.back()} />
+        </View>
         {remind ? (
           <Txt variant="meta" tone="muted">
             The conversation comes back to the inbox at that time unless someone replies first.

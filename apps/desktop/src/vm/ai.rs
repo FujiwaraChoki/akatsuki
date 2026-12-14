@@ -26,6 +26,43 @@ pub fn dictated_text(input: &str, selection: Range<usize>, transcript: &str) -> 
     format!("{prefix}{words}{suffix}")
 }
 
+/// An email address or a placeholder is never a sender name.
+pub fn sender_name(value: &str) -> String {
+    let name = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.contains('@')
+        || (name.starts_with('[') && name.ends_with(']'))
+        || matches!(name.to_ascii_lowercase().as_str(), "you" | "unknown")
+    {
+        return String::new();
+    }
+    name
+}
+
+/// Repair only a final sender placeholder, before the reply quote is attached.
+pub fn finish_sign_off(body: &str, name: &str) -> String {
+    let (before, last) = body.trim_end().rsplit_once('\n').unwrap_or(("", body.trim_end()));
+    let last = last.trim().to_ascii_lowercase();
+    if !matches!(
+        last.as_str(),
+        "[name]"
+            | "[your name]"
+            | "[first name]"
+            | "[your first name]"
+            | "[full name]"
+            | "[your full name]"
+            | "[sender name]"
+            | "[sender's name]"
+    ) {
+        return body.to_owned();
+    }
+    let before = before.trim_end();
+    let sender = sender_name(name);
+    if sender.is_empty() {
+        return before.strip_suffix(',').map_or_else(|| before.to_owned(), |text| format!("{text}."));
+    }
+    if before.is_empty() { sender } else { format!("{before}\n{sender}") }
+}
+
 /// Rewrite styles (`rewrite` input `style`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RewriteStyle {
@@ -269,6 +306,14 @@ mod tests {
         assert_eq!(prompt, "Confirm dinner with Zoë. Ask about timing. ");
         assert_eq!(dictated_text("Hi.", 2..2, "Sam"), " Sam");
         assert_eq!(dictated_text("", 0..0, "Ask"), "Ask ");
+    }
+
+    #[test]
+    fn signs_with_the_profile_name_only() {
+        assert_eq!(finish_sign_off("Hi [Name],\nThanks,\n[Your Name]", " Zoë "), "Hi [Name],\nThanks,\nZoë");
+        assert_eq!(finish_sign_off("Thanks,\n[Name]", "me@example.org"), "Thanks.");
+        assert_eq!(finish_sign_off("Thanks,\n[Name]", ""), "Thanks.");
+        assert_eq!(finish_sign_off("Meet on [date]", "Sam"), "Meet on [date]");
     }
 
     #[test]

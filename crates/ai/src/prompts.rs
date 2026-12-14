@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -129,6 +130,23 @@ pub struct Meta {
     pub effort: Option<Effort>,
 }
 
+/// A precompiled JSON Schema validator shared across renders.
+#[derive(Clone)]
+struct CompiledSchema(Arc<jsonschema::Validator>);
+
+impl std::fmt::Debug for CompiledSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<validator>")
+    }
+}
+
+impl PartialEq for CompiledSchema {
+    fn eq(&self, _other: &Self) -> bool {
+        // Equality of `FeaturePrompt` / `RenderedPrompt` is determined by the JSON schema values.
+        true
+    }
+}
+
 /// One loaded feature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeaturePrompt {
@@ -144,6 +162,8 @@ pub struct FeaturePrompt {
     pub input_schema: Value,
     /// `output.schema.json` (object mode).
     pub output_schema: Option<Value>,
+    input_validator: CompiledSchema,
+    output_validator: Option<CompiledSchema>,
 }
 
 /// A rendered prompt, ready to send.
@@ -159,6 +179,20 @@ pub struct RenderedPrompt {
     pub user: String,
     /// Output schema (object mode).
     pub output_schema: Option<Value>,
+    output_validator: Option<CompiledSchema>,
+}
+
+impl RenderedPrompt {
+    /// Validates an object response against this prompt's precompiled output schema.
+    pub fn validate_output(&self, value: &Value) -> Result<(), String> {
+        if let Some(v) = &self.output_validator {
+            validate_with(&v.0, value)
+        } else if let Some(schema) = &self.output_schema {
+            validate(schema, value)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// The loaded prompt pack.
@@ -304,7 +338,7 @@ impl PromptPack {
     pub fn render(&self, feature: AiFeature, vars: &serde_json::Map<String, Value>) -> Result<RenderedPrompt, AiError> {
         let f =
             self.feature(feature).ok_or_else(|| AiError::PromptPack(format!("no prompt for {}", feature.as_str())))?;
-        validate(&f.input_schema, &Value::Object(vars.clone())).map_err(AiError::InvalidVars)?;
+        validate_with(&f.input_validator.0, &Value::Object(vars.clone())).map_err(AiError::InvalidVars)?;
         // The cap is on the sum of all string var lengths before escaping (packages/prompts README,
         // `varsChars` in packages/ai), not on the rendered prompt.
         if vars_chars(vars) > f.meta.max_input_chars {
@@ -317,6 +351,7 @@ impl PromptPack {
             system: f.system.clone(),
             user,
             output_schema: f.output_schema.clone(),
+            output_validator: f.output_validator.clone(),
         })
     }
 
@@ -397,7 +432,25 @@ fn load_feature(
         (Mode::Text, Some(_)) => return Err(fail("text features must not have output.schema.json".into())),
         (Mode::Text, None) => None,
     };
-    Ok(FeaturePrompt { meta, system, user_template, variables, input_schema, output_schema })
+    let input_validator = CompiledSchema(Arc::new(
+        jsonschema::validator_for(&input_schema).map_err(|e| fail(format!("input.schema.json: {e}")))?,
+    ));
+    let output_validator = match &output_schema {
+        Some(schema) => Some(CompiledSchema(Arc::new(
+            jsonschema::validator_for(schema).map_err(|e| fail(format!("output.schema.json: {e}")))?,
+        ))),
+        None => None,
+    };
+    Ok(FeaturePrompt {
+        meta,
+        system,
+        user_template,
+        variables,
+        input_schema,
+        output_schema,
+        input_validator,
+        output_validator,
+    })
 }
 
 const ALLOWED_OUTPUT_KEYS: [&str; 7] =
@@ -469,12 +522,16 @@ pub fn vars_chars(vars: &serde_json::Map<String, Value>) -> usize {
     vars.values().filter_map(Value::as_str).map(|s| s.chars().count()).sum()
 }
 
-/// Validates `value` against a JSON schema; the error lists the first few problems.
-pub fn validate(schema: &Value, value: &Value) -> Result<(), String> {
-    let validator = jsonschema::validator_for(schema).map_err(|e| format!("invalid schema: {e}"))?;
+fn validate_with(validator: &jsonschema::Validator, value: &Value) -> Result<(), String> {
     let errors: Vec<String> =
         validator.iter_errors(value).take(5).map(|e| format!("{e} at {}", e.instance_path())).collect();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+/// Validates `value` against a JSON schema; the error lists the first few problems.
+pub fn validate(schema: &Value, value: &Value) -> Result<(), String> {
+    let validator = jsonschema::validator_for(schema).map_err(|e| format!("invalid schema: {e}"))?;
+    validate_with(&validator, value)
 }
 
 /// Escapes `<` and `>` in a template value.

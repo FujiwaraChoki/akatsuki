@@ -10,6 +10,7 @@
 //
 // A reply starts on one line at the foot of its own thread. New mail and detached drafts
 // use a floating window. Both layouts keep this editor and its one saver mounted.
+import { finishSignOff, senderName } from "@akatsuki/ai/sender";
 import { markdownToHtml } from "@akatsuki/mail-model";
 import {
   type AnchorRect,
@@ -567,6 +568,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     setAiBar(null);
     focusField(bodyRef);
   };
+  const sender = mem.person.name || senderName(identity?.name);
   const runWrite = async () => {
     const text = instruction.trim();
     if (!text || !canWrite || aiBusy || dictating) return;
@@ -584,7 +586,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         instruction: text,
         thread: detail ? threadForAi(detail, loader, tz) : null,
         draft: d.body.trim() ? d.body : null,
-        person: mem.person.name ? mem.person : { ...mem.person, name: me.name ?? me.email },
+        person: { ...mem.person, name: sender },
         memory: mem.memory,
         correspondents: correspondentsFor(recipients, known),
       });
@@ -620,7 +622,10 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   useEffect(() => {
     const t = aiTarget.current;
     if (!t || (stream.state.status !== "running" && stream.state.status !== "done")) return;
-    const out = stream.state.text;
+    const out =
+      t.kind === "write" && stream.state.status === "done"
+        ? finishSignOff(stream.state.text, sender)
+        : stream.state.text;
     const body = t.before.slice(0, t.start) + out + t.before.slice(t.end);
     // Inline prompts preview the stream in place. Only the completed reply enters the draft.
     if (stream.state.status === "running") {
@@ -639,7 +644,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     setAiBar(null);
     setInstruction("");
     focusField(bodyRef, t.start + out.length);
-  }, [stream.state, edit, prompting, instruction]);
+  }, [stream.state, edit, sender, prompting, instruction]);
   // A failed write keeps its instruction field for another try; a failed rewrite returns to the body.
   useEffect(() => {
     if (stream.state.status !== "error") return;

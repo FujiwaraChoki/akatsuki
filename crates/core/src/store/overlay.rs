@@ -4,7 +4,7 @@
 //! thread's server row or to its overlay calls [`recompute`], the only writer of `visible_keys`
 //! and `thread_labels`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -46,44 +46,55 @@ impl Contexts {
 
 /// Gmail has no folder keys; Graph and IMAP folders are exclusive (§5.1).
 fn apply_context(conn: &Connection, account_id: &str) -> Result<ApplyContext> {
-    let provider: Option<String> =
-        conn.query_row("SELECT provider FROM accounts WHERE id = ?1", [account_id], |r| r.get(0)).optional()?;
+    let provider: Option<String> = {
+        let mut stmt = conn.prepare_cached("SELECT provider FROM accounts WHERE id = ?1")?;
+        stmt.query_row([account_id], |r| r.get(0)).optional()?
+    };
     if provider.as_deref().is_none_or(|p| p == "gmail") {
         return Ok(ApplyContext::gmail());
     }
-    let mut stmt = conn.prepare("SELECT label_key FROM labels WHERE account_id = ?1 AND exclusive = 1")?;
+    let mut stmt = conn.prepare_cached("SELECT label_key FROM labels WHERE account_id = ?1 AND exclusive = 1")?;
     let keys: Vec<String> = stmt.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(ApplyContext::folders(keys.iter().filter_map(|k| k.strip_prefix("l:"))))
 }
 
 fn overlay_actions(conn: &Connection, thread_id: &str) -> Result<Vec<ThreadAction>> {
-    let mut stmt = conn.prepare("SELECT action_json FROM pending_overlay WHERE thread_id = ?1 ORDER BY seq")?;
+    let mut stmt = conn.prepare_cached("SELECT action_json FROM pending_overlay WHERE thread_id = ?1 ORDER BY seq")?;
     let rows: Vec<String> = stmt.query_map([thread_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     rows.iter().map(|j| Ok(serde_json::from_str(j)?)).collect()
 }
 
 /// The visible state of a thread before any of this device's pending actions.
 pub(super) fn load_thread(conn: &Connection, thread_id: &str) -> Result<Option<ThreadMirror>> {
-    let doc: Option<String> =
-        conn.query_row("SELECT doc FROM threads WHERE id = ?1", [thread_id], |r| r.get(0)).optional()?;
+    let doc: Option<String> = {
+        let mut stmt = conn.prepare_cached("SELECT doc FROM threads WHERE id = ?1")?;
+        stmt.query_row([thread_id], |r| r.get(0)).optional()?
+    };
     Ok(match doc {
         Some(d) => Some(serde_json::from_str(&d)?),
         None => None,
     })
 }
 
-/// Recomputes one thread's visible keys and list membership.
-pub(super) fn recompute(conn: &Connection, contexts: &mut Contexts, thread_id: &str) -> Result<()> {
-    conn.execute("DELETE FROM thread_labels WHERE thread_id = ?1", [thread_id])?;
-    let Some(thread) = load_thread(conn, thread_id)? else { return Ok(()) };
-    let actions = overlay_actions(conn, thread_id)?;
+fn recompute_loaded(
+    conn: &Connection,
+    contexts: &mut Contexts,
+    thread: &ThreadMirror,
+    has_any_overlay: bool,
+    is_new: bool,
+) -> Result<()> {
+    let thread_id = thread.id.as_str();
+    if !is_new {
+        conn.prepare_cached("DELETE FROM thread_labels WHERE thread_id = ?1")?.execute([thread_id])?;
+    }
+    let actions = if has_any_overlay { overlay_actions(conn, thread_id)? } else { Vec::new() };
     let ctx = contexts.get(conn, thread.account_id.as_str())?;
     let visible = apply_ops(&thread.label_keys, actions.iter(), ctx);
     let deleted = visible.deleted || thread.deleted_pending;
-    conn.execute(
-        "UPDATE threads SET visible_keys = ?2, visible_deleted = ?3 WHERE id = ?1",
-        params![thread_id, serde_json::to_string(&visible.keys)?, deleted],
-    )?;
+    if !is_new || visible.keys != thread.label_keys || deleted != thread.deleted_pending {
+        conn.prepare_cached("UPDATE threads SET visible_keys = ?2, visible_deleted = ?3 WHERE id = ?1")?
+            .execute(params![thread_id, serde_json::to_string(&visible.keys)?, deleted])?;
+    }
     if deleted {
         return Ok(());
     }
@@ -98,10 +109,19 @@ pub(super) fn recompute(conn: &Connection, contexts: &mut Contexts, thread_id: &
         insert.execute(params![thread_id, thread.account_id.as_str(), key, sort_at, unread])?;
     }
     if visible.keys.iter().any(|k| k == "sys:inbox") {
-        let split = thread.split.clone().unwrap_or_else(|| "split:other".to_owned());
+        let split = thread.split.as_deref().unwrap_or("split:other");
         insert.execute(params![thread_id, thread.account_id.as_str(), split, thread.sort_at, unread])?;
     }
     Ok(())
+}
+
+/// Recomputes one thread's visible keys and list membership.
+pub(super) fn recompute(conn: &Connection, contexts: &mut Contexts, thread_id: &str) -> Result<()> {
+    let Some(thread) = load_thread(conn, thread_id)? else {
+        conn.prepare_cached("DELETE FROM thread_labels WHERE thread_id = ?1")?.execute([thread_id])?;
+        return Ok(());
+    };
+    recompute_loaded(conn, contexts, &thread, true, false)
 }
 
 /// Recomputes every listed thread.
@@ -116,6 +136,32 @@ pub(super) fn recompute_all<'a>(
     Ok(())
 }
 
+/// Recomputes every listed thread, using already-parsed `ThreadMirror`s from `known` when
+/// available so `apply_changes` does not re-read and re-parse `doc` JSON from SQLite.
+pub(super) fn recompute_all_with_cache<'a>(
+    conn: &Connection,
+    contexts: &mut Contexts,
+    threads: impl IntoIterator<Item = &'a String>,
+    known: &HashMap<&str, &ThreadMirror>,
+    new_threads: &HashSet<&str>,
+) -> Result<()> {
+    let has_any_overlay: bool = conn
+        .prepare_cached("SELECT 1 FROM pending_overlay LIMIT 1")?
+        .query_row([], |_| Ok(true))
+        .optional()?
+        .unwrap_or(false);
+    for t in threads {
+        if let Some(thread) = known.get(t.as_str()) {
+            recompute_loaded(conn, contexts, thread, has_any_overlay, new_threads.contains(t.as_str()))?;
+        } else if let Some(thread) = load_thread(conn, t)? {
+            recompute_loaded(conn, contexts, &thread, has_any_overlay, false)?;
+        } else {
+            conn.prepare_cached("DELETE FROM thread_labels WHERE thread_id = ?1")?.execute([t.as_str()])?;
+        }
+    }
+    Ok(())
+}
+
 /// How long a resolved row without a revision may wait for the server state to match it.
 pub const CONVERGE_TIMEOUT_MS: i64 = 60_000;
 
@@ -126,7 +172,7 @@ pub const CONVERGE_TIMEOUT_MS: i64 = 60_000;
 pub(super) fn prune(conn: &Connection) -> Result<BTreeSet<String>> {
     let mut threads = BTreeSet::new();
     let by_rev: Vec<(i64, String)> = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT o.seq, o.thread_id FROM pending_overlay o
              LEFT JOIN sync_state s ON s.account_id = o.account_id
              WHERE o.min_rev IS NOT NULL AND o.min_rev <= COALESCE(s.rev, 0)",
@@ -134,11 +180,11 @@ pub(super) fn prune(conn: &Connection) -> Result<BTreeSet<String>> {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
     };
     for (seq, thread) in by_rev {
-        conn.execute("DELETE FROM pending_overlay WHERE seq = ?1", [seq])?;
+        conn.prepare_cached("DELETE FROM pending_overlay WHERE seq = ?1")?.execute([seq])?;
         threads.insert(thread);
     }
     let converging: Vec<(i64, String, String, i64)> = {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT seq, thread_id, action_json, acked_at FROM pending_overlay WHERE min_rev IS NULL AND acked_at IS NOT NULL",
         )?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
@@ -160,7 +206,7 @@ pub(super) fn prune(conn: &Connection) -> Result<BTreeSet<String>> {
             }
         };
         if done {
-            conn.execute("DELETE FROM pending_overlay WHERE seq = ?1", [seq])?;
+            conn.prepare_cached("DELETE FROM pending_overlay WHERE seq = ?1")?.execute([seq])?;
             threads.insert(thread_id);
         }
     }
@@ -323,11 +369,11 @@ impl Store {
 
 /// `(account, visible state)` of a stored thread.
 fn visible_of(conn: &Connection, thread_id: &str) -> Result<Option<(String, Visible)>> {
-    let row: Option<(String, String, bool)> = conn
-        .query_row("SELECT account_id, visible_keys, visible_deleted FROM threads WHERE id = ?1", [thread_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .optional()?;
+    let row: Option<(String, String, bool)> = {
+        let mut stmt =
+            conn.prepare_cached("SELECT account_id, visible_keys, visible_deleted FROM threads WHERE id = ?1")?;
+        stmt.query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+    };
     Ok(match row {
         Some((account, keys, deleted)) => Some((account, Visible { keys: serde_json::from_str(&keys)?, deleted })),
         None => None,

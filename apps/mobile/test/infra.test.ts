@@ -1,7 +1,14 @@
 import { SHORTCUTS } from "@akatsuki/shortcuts";
 import { color, tokens } from "@akatsuki/tokens";
 import { describe, expect, it } from "vitest";
-import { FONT_FILES, fontFamily, makeTheme, resolveMode, textStyle } from "../src/theme/theme.ts";
+import {
+  FONT_FILES,
+  fontFamily,
+  makeTheme,
+  resolveMode,
+  singleLineInputStyle,
+  textStyle,
+} from "../src/theme/theme.ts";
 import { readEnv } from "../src/vm/env.ts";
 import { UUID_RE, uuidv4, uuidv7 } from "../src/vm/ids.ts";
 import {
@@ -22,6 +29,7 @@ import {
   withCreateLabel,
 } from "../src/vm/palette.ts";
 import {
+  additionalHits,
   insertOperator,
   OPERATOR_HINTS,
   searchModel,
@@ -184,6 +192,14 @@ describe("palette", () => {
 });
 
 describe("search", () => {
+  it("reconciles additional hits with each newly loaded page before limiting the list", () => {
+    const hits = ["a", "b", "b", "c"];
+    expect(additionalHits(["a"], hits)).toEqual(["b", "c"]);
+    expect(additionalHits(["a", "b"], hits)).toEqual(["c"]);
+    const many = Array.from({ length: 40 }, (_, i) => String(i));
+    expect(additionalHits(["0"], many)).toEqual(many.slice(1, 31));
+  });
+
   it("rounds now and builds chips", () => {
     expect(searchNow(Date.UTC(2026, 9, 20, 12, 3, 45, 9))).toBe(Date.UTC(2026, 9, 20, 12, 3));
     const m = searchModel(
@@ -338,6 +354,16 @@ describe("theme", () => {
     expect(ios.text.display.fontFamily).toBe("InstrumentSerif");
     expect(ios.text.crumb.fontFamily).toBe("GeistMono-Medium");
     expect(makeTheme("dark").text.body.fontFamily).toBe("Geist");
+  });
+
+  it("lets iOS align single-line text without affecting paragraphs or overriding field sizes", () => {
+    const { reading, title } = makeTheme("light", true).text;
+    for (const style of [reading, { ...reading, fontSize: 22, letterSpacing: 5 }, title]) {
+      const field = singleLineInputStyle(style);
+      expect(field).not.toHaveProperty("lineHeight");
+      expect(style.lineHeight).toBeGreaterThan(0);
+      expect({ ...field, lineHeight: style.lineHeight }).toEqual(style);
+    }
   });
 
   it("keeps native chrome colours in app.config.ts equal to the tokens", async () => {

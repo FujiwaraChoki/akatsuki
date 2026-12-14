@@ -31,8 +31,22 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let t = self.theme;
         let ids: Vec<String> = self.vm.ids.get(range.clone()).map(<[String]>::to_vec).unwrap_or_default();
-        let rows = self.store().summaries(&ids).unwrap_or_default();
-        let accounts = self.store().accounts().unwrap_or_default();
+        let missing: Vec<String> =
+            ids.iter().filter(|id| !self.summaries_cache.contains_key(id.as_str())).cloned().collect();
+        if !missing.is_empty() {
+            let to_fetch = if self.summaries_cache.len() + missing.len() > 512 {
+                self.summaries_cache.clear();
+                &ids
+            } else {
+                &missing
+            };
+            let fetched = self.store().summaries(to_fetch).unwrap_or_default();
+            for row in fetched {
+                self.summaries_cache.insert(row.id.clone(), row);
+            }
+        }
+        let rows: Vec<_> = ids.iter().filter_map(|id| self.summaries_cache.get(id).cloned()).collect();
+        let accounts = &self.accounts;
         let multi_account = self.vm.account.is_none() && accounts.len() > 1;
         let mine: Vec<String> = accounts.iter().map(|a| a.email.trim().to_lowercase()).collect();
         let account_email =

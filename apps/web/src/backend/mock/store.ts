@@ -39,6 +39,7 @@ import { MockExtras, type MockPlan } from "./extras.ts";
 const SESSION_KEY = "ak:mock-session";
 
 interface Session {
+  name?: string;
   email: string | null;
   onboarding: "checkout" | "connect" | "done";
   plan?: MockPlan;
@@ -256,12 +257,12 @@ export class MockStore {
     return {
       userId: "mock-user",
       email,
-      name: "You",
+      name: this.session.name ?? "You",
       profile: {
         _id: "profile1" as never,
         _creationTime: 0,
         email,
-        name: "You",
+        name: this.session.name ?? "You",
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         onboarding: this.session.onboarding,
         prefs: { ...DEFAULT_PREFS, ...this.session.prefs },
@@ -279,8 +280,9 @@ export class MockStore {
     this.emit();
   }
 
-  setOnboarding(state: "checkout" | "connect" | "done") {
-    this.session.onboarding = state;
+  updateProfile({ name, onboarding }: Pick<Partial<Session>, "name" | "onboarding">) {
+    if (name !== undefined) this.session.name = name;
+    if (onboarding) this.session.onboarding = onboarding;
     this.save();
     this.emit();
   }

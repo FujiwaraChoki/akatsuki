@@ -1,14 +1,14 @@
 {
-  "packVersion": "2026.12.1",
+  "packVersion": "2026.12.2",
   "features": {
     "summarize": {
       "version": 1
     },
     "instant_reply": {
-      "version": 1
+      "version": 2
     },
     "compose": {
-      "version": 1
+      "version": 2
     },
     "rewrite": {
       "version": 1
@@ -29,10 +29,10 @@
       "version": 1
     },
     "thread_brief": {
-      "version": 1
+      "version": 2
     },
     "write": {
-      "version": 1
+      "version": 2
     },
     "learn": {
       "version": 1

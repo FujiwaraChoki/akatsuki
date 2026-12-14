@@ -14,11 +14,14 @@ export interface WallTime {
 }
 
 const WEEKDAYS: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-const formatters = new Map<string, Intl.DateTimeFormat>();
+const FMT_CACHE_MAX = 64;
+const formatters = new Map<string, Intl.DateTimeFormat | null>();
 
-function formatter(timeZone: string): Intl.DateTimeFormat {
-  let f = formatters.get(timeZone);
-  if (!f) {
+function getFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const cached = formatters.get(timeZone);
+  if (cached !== undefined) return cached;
+  let f: Intl.DateTimeFormat | null;
+  try {
     f = new Intl.DateTimeFormat("en-US", {
       timeZone,
       hourCycle: "h23",
@@ -30,35 +33,56 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
       minute: "2-digit",
       second: "2-digit",
     });
-    formatters.set(timeZone, f);
+  } catch {
+    f = null;
   }
+  if (formatters.size >= FMT_CACHE_MAX) {
+    const oldest = formatters.keys().next().value;
+    if (oldest !== undefined) formatters.delete(oldest);
+  }
+  formatters.set(timeZone, f);
   return f;
 }
 
 /** A usable zone: the given one when Intl knows it, otherwise UTC. */
 export function safeZone(timeZone: string | undefined | null): string {
   if (!timeZone) return "UTC";
-  try {
-    formatter(timeZone);
-    return timeZone;
-  } catch {
-    return "UTC";
-  }
+  return getFormatter(timeZone) !== null ? timeZone : "UTC";
 }
 
 /** The wall-clock fields of instant `at` in `timeZone`. */
 export function wallTime(at: number, timeZone: string): WallTime {
-  const parts = formatter(safeZone(timeZone)).formatToParts(new Date(at));
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
-  const wd = parts.find((p) => p.type === "weekday")?.value ?? "Sun";
-  return {
-    year: get("year"),
-    month: get("month"),
-    day: get("day"),
-    hour: get("hour") % 24,
-    minute: get("minute"),
-    weekday: WEEKDAYS[wd] ?? 0,
-  };
+  const fmt = getFormatter(safeZone(timeZone))!;
+  const parts = fmt.formatToParts(new Date(at));
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let weekday = 0;
+  for (const p of parts) {
+    switch (p.type) {
+      case "year":
+        year = Number(p.value);
+        break;
+      case "month":
+        month = Number(p.value);
+        break;
+      case "day":
+        day = Number(p.value);
+        break;
+      case "hour":
+        hour = Number(p.value) % 24;
+        break;
+      case "minute":
+        minute = Number(p.value);
+        break;
+      case "weekday":
+        weekday = WEEKDAYS[p.value] ?? 0;
+        break;
+    }
+  }
+  return { year, month, day, hour, minute, weekday };
 }
 
 function utcOf(y: number, mo: number, d: number, h: number, mi: number): number {

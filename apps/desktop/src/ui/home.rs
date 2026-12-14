@@ -39,7 +39,7 @@ impl Workspace {
     pub(crate) fn refresh_home(&mut self, store: &akatsuki_core::store::Store) {
         let now = now_ms();
         let day = home::day_start(now, &self.tz);
-        let mut mine: Vec<String> = store.accounts().unwrap_or_default().into_iter().map(|a| a.email).collect();
+        let mut mine: Vec<String> = self.accounts.iter().map(|a| a.email.clone()).collect();
         mine.extend(self.identities.iter().cloned());
         let ctx = home::context(day, mine);
         let reading = if self.vm.folder == Folder::Home { self.vm.open.as_deref() } else { None };

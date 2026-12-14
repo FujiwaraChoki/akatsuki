@@ -53,16 +53,24 @@ fn find(s: &[char], from: usize, c: char) -> Option<usize> {
 
 const DELIMS: [(&str, &str); 5] = [("**", "strong"), ("__", "strong"), ("~~", "del"), ("*", "em"), ("_", "em")];
 
+enum CloseResult {
+    Found(usize),
+    /// Opener preconditions failed before scanning; a later opener may still close.
+    OpenerRejected,
+    /// Scanned to the end of `s` without finding a valid closer.
+    NotFoundAfterScan,
+}
+
 /// Where the closing delimiter `m` for an opener at `i` is.
-fn closing(s: &[char], i: usize, m: &str) -> Option<usize> {
-    let n = m.chars().count();
-    let first = m.chars().next()?;
+fn closing(s: &[char], i: usize, m: &str) -> CloseResult {
+    let n = m.len();
+    let Some(first) = m.chars().next() else { return CloseResult::OpenerRejected };
     let under = first == '_';
     if at(s, i + n).is_none() || is_space(at(s, i + n)) {
-        return None;
+        return CloseResult::OpenerRejected;
     }
     if under && is_word(before(s, i)) {
-        return None;
+        return CloseResult::OpenerRejected;
     }
     let mut j = i + n;
     while j + n <= s.len() {
@@ -84,11 +92,11 @@ fn closing(s: &[char], i: usize, m: &str) -> Option<usize> {
             && !(n == 1 && (at(s, j + 1) == Some(first) || before(s, j) == Some(first)))
             && !(under && is_word(at(s, j + n)));
         if ok {
-            return Some(j);
+            return CloseResult::Found(j);
         }
         j += 1;
     }
-    None
+    CloseResult::NotFoundAfterScan
 }
 
 /// End (exclusive) of a bare URL starting at `i`.
@@ -121,6 +129,12 @@ const LINK_SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
 /// `links` is false inside link text, so links never nest.
 fn inline_chars(s: &[char], links: bool, out: &mut String) {
     let mut i = 0;
+    // Fail-fast flags for delimiters/brackets already proven absent through the end of `s`,
+    // preventing O(N²) rescanning on long runs of unmatched markers.
+    let mut no_close = [false; 5];
+    let mut no_backtick = false;
+    let mut no_rbracket = false;
+    let mut no_rparen = false;
     'scan: while i < s.len() {
         let c = s[i];
         if c == '\\' && at(s, i + 1).is_some_and(|n| n.is_ascii_punctuation()) {
@@ -128,42 +142,60 @@ fn inline_chars(s: &[char], links: bool, out: &mut String) {
             i += 2;
             continue;
         }
-        if c == '`'
-            && let Some(j) = find(s, i + 1, '`')
-            && j > i + 1
-        {
-            out.push_str("<code>");
-            out.push_str(&esc(&s[i + 1..j]));
-            out.push_str("</code>");
-            i = j + 1;
-            continue;
-        }
-        if links
-            && c == '['
-            && let Some(k) = find(s, i + 1, ']')
-            && k > i + 1
-            && at(s, k + 1) == Some('(')
-        {
-            let mut m = k + 2;
-            let mut depth = 0;
-            while m < s.len() && !is_space(at(s, m)) {
-                match s[m] {
-                    '(' => depth += 1,
-                    ')' if depth == 0 => break,
-                    ')' => depth -= 1,
-                    _ => {}
+        if c == '`' && !no_backtick {
+            match find(s, i + 1, '`') {
+                Some(j) if j > i + 1 => {
+                    out.push_str("<code>");
+                    out.push_str(&esc(&s[i + 1..j]));
+                    out.push_str("</code>");
+                    i = j + 1;
+                    continue;
                 }
-                m += 1;
+                None => no_backtick = true,
+                _ => {}
             }
-            let url_len = m - (k + 2);
-            if at(s, m) == Some(')') && LINK_SCHEMES.iter().any(|p| starts_at_lower(s, k + 2, p) && url_len > p.len()) {
-                out.push_str("<a href=\"");
-                out.push_str(&esc(&s[k + 2..m]));
-                out.push_str("\">");
-                inline_chars(&s[i + 1..k], false, out);
-                out.push_str("</a>");
-                i = m + 1;
-                continue;
+        }
+        if links && c == '[' && !no_rbracket && !no_rparen {
+            match find(s, i + 1, ']') {
+                Some(k) if k > i + 1 && at(s, k + 1) == Some('(') => {
+                    let mut m = k + 2;
+                    let mut depth = 0;
+                    let mut saw_rparen = false;
+                    while m < s.len() && !is_space(at(s, m)) {
+                        match s[m] {
+                            '(' => depth += 1,
+                            ')' if depth == 0 => {
+                                saw_rparen = true;
+                                break;
+                            }
+                            ')' => {
+                                saw_rparen = true;
+                                depth -= 1;
+                            }
+                            _ => {}
+                        }
+                        m += 1;
+                    }
+                    if m == s.len() && !saw_rparen {
+                        no_rparen = true;
+                    }
+                    let url_len = m - (k + 2);
+                    if at(s, m) == Some(')')
+                        && LINK_SCHEMES.iter().any(|p| starts_at_lower(s, k + 2, p) && url_len > p.len())
+                    {
+                        out.push_str("<a href=\"");
+                        out.push_str(&esc(&s[k + 2..m]));
+                        out.push_str("\">");
+                        inline_chars(&s[i + 1..k], false, out);
+                        out.push_str("</a>");
+                        i = m + 1;
+                        // Consuming a link URL can consume a backtick/escape, so reset delim cache.
+                        no_close = [false; 5];
+                        continue;
+                    }
+                }
+                None => no_rbracket = true,
+                _ => {}
             }
         }
         if links
@@ -181,28 +213,42 @@ fn inline_chars(s: &[char], links: bool, out: &mut String) {
                 out.push_str(&url);
                 out.push_str("</a>");
                 i = j;
+                no_close = [false; 5];
                 continue;
             }
         }
         if matches!(c, '*' | '_' | '~') {
-            for (m, tag) in DELIMS {
+            for (idx, &(m, tag)) in DELIMS.iter().enumerate() {
                 if !starts_at(s, i, m) {
                     continue;
                 }
                 let n = m.len();
-                if let Some(j) = closing(s, i, m) {
-                    out.push('<');
-                    out.push_str(tag);
-                    out.push('>');
-                    inline_chars(&s[i + n..j], links, out);
-                    out.push_str("</");
-                    out.push_str(tag);
-                    out.push('>');
-                    i = j + n;
-                } else {
-                    // An unmatched run is literal as a whole, so `**` never opens as two `*`.
+                if no_close[idx] {
                     out.push_str(m);
                     i += n;
+                    continue 'scan;
+                }
+                match closing(s, i, m) {
+                    CloseResult::Found(j) => {
+                        out.push('<');
+                        out.push_str(tag);
+                        out.push('>');
+                        inline_chars(&s[i + n..j], links, out);
+                        out.push_str("</");
+                        out.push_str(tag);
+                        out.push('>');
+                        i = j + n;
+                    }
+                    CloseResult::OpenerRejected => {
+                        // An unmatched run is literal as a whole, so `**` never opens as two `*`.
+                        out.push_str(m);
+                        i += n;
+                    }
+                    CloseResult::NotFoundAfterScan => {
+                        no_close[idx] = true;
+                        out.push_str(m);
+                        i += n;
+                    }
                 }
                 continue 'scan;
             }

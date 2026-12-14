@@ -10,6 +10,7 @@
 //! Authorization is never taken from claims: callers resolve every id against Convex with
 //! `userId = sub`.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 /// The audience of user JWTs.
 pub const USER_AUDIENCE: &str = "convex";
@@ -130,15 +131,29 @@ impl JwksSource for HttpJwksSource {
 
 #[derive(Default)]
 struct Cache {
-    keys: Option<JwkSet>,
+    /// Pre-decoded keys indexed by `kid` (first matching JWK wins, matching `JwkSet::find`).
+    keys: HashMap<String, Result<Arc<DecodingKey>, String>>,
     fetched_at: Option<Instant>,
+}
+
+fn decode_jwks(set: &JwkSet) -> HashMap<String, Result<Arc<DecodingKey>, String>> {
+    let mut out = HashMap::with_capacity(set.keys.len());
+    for jwk in &set.keys {
+        if let Some(kid) = &jwk.common.key_id {
+            out.entry(kid.clone())
+                .or_insert_with(|| DecodingKey::from_jwk(jwk).map(Arc::new).map_err(|e| e.to_string()));
+        }
+    }
+    out
 }
 
 /// Verifies user JWTs (§6.5).
 pub struct UserVerifier<S: JwksSource> {
     source: S,
     issuer: String,
-    cache: Arc<Mutex<Cache>>,
+    validation: Validation,
+    cache: Arc<RwLock<Cache>>,
+    fetch_lock: Arc<Mutex<()>>,
 }
 
 impl<S: JwksSource> std::fmt::Debug for UserVerifier<S> {
@@ -150,7 +165,21 @@ impl<S: JwksSource> std::fmt::Debug for UserVerifier<S> {
 impl<S: JwksSource> UserVerifier<S> {
     /// A verifier for tokens issued by `issuer` (`CONVEX_SITE_URL`).
     pub fn new(source: S, issuer: impl Into<String>) -> Self {
-        Self { source, issuer: issuer.into(), cache: Arc::new(Mutex::new(Cache::default())) }
+        let issuer = issuer.into();
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.leeway = LEEWAY_SECS;
+        validation.validate_nbf = true;
+        validation.validate_exp = true;
+        validation.set_issuer(&[issuer.as_str()]);
+        validation.set_audience(&[USER_AUDIENCE]);
+        validation.set_required_spec_claims(&["exp", "sub", "iss", "aud"]);
+        Self {
+            source,
+            issuer,
+            validation,
+            cache: Arc::new(RwLock::new(Cache::default())),
+            fetch_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     /// Verifies a bearer token and returns the caller.
@@ -162,15 +191,7 @@ impl<S: JwksSource> UserVerifier<S> {
         let kid = header.kid.ok_or(AuthError::MissingKid)?;
         let key = self.key_for(&kid).await?;
 
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.leeway = LEEWAY_SECS;
-        validation.validate_nbf = true;
-        validation.validate_exp = true;
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.set_audience(&[USER_AUDIENCE]);
-        validation.set_required_spec_claims(&["exp", "sub", "iss", "aud"]);
-
-        let data = jsonwebtoken::decode::<UserClaims>(token, &key, &validation)
+        let data = jsonwebtoken::decode::<UserClaims>(token, &key, &self.validation)
             .map_err(|e| AuthError::Invalid(e.to_string()))?;
         if data.claims.sub.trim().is_empty() {
             return Err(AuthError::EmptySubject);
@@ -178,23 +199,44 @@ impl<S: JwksSource> UserVerifier<S> {
         Ok(VerifiedUser { user_id: data.claims.sub, session_id: data.claims.session_id })
     }
 
-    async fn key_for(&self, kid: &str) -> Result<DecodingKey, AuthError> {
-        let mut cache = self.cache.lock().await;
-        let fresh = cache.fetched_at.is_some_and(|t| t.elapsed() < JWKS_TTL);
-        if fresh {
-            if let Some(jwk) = cache.keys.as_ref().and_then(|k| k.find(kid)) {
-                return DecodingKey::from_jwk(jwk).map_err(|e| AuthError::Invalid(e.to_string()));
+    fn lookup_cached(cache: &Cache, kid: &str) -> Option<Result<Arc<DecodingKey>, AuthError>> {
+        if cache.fetched_at.is_some_and(|t| t.elapsed() < JWKS_TTL) {
+            if let Some(res) = cache.keys.get(kid) {
+                return Some(res.clone().map_err(AuthError::Invalid));
             }
             // Unknown kid: refetch at most once a minute.
             if cache.fetched_at.is_some_and(|t| t.elapsed() < JWKS_REFETCH_MIN) {
-                return Err(AuthError::UnknownKid);
+                return Some(Err(AuthError::UnknownKid));
             }
         }
-        let keys = self.source.fetch().await?;
-        cache.keys = Some(keys);
+        None
+    }
+
+    async fn key_for(&self, kid: &str) -> Result<Arc<DecodingKey>, AuthError> {
+        {
+            let cache = self.cache.read().await;
+            if let Some(res) = Self::lookup_cached(&cache, kid) {
+                return res;
+            }
+        }
+        // Serialize refreshes without holding the cache RwLock across the HTTP fetch.
+        let _fetch_guard = self.fetch_lock.lock().await;
+        {
+            let cache = self.cache.read().await;
+            if let Some(res) = Self::lookup_cached(&cache, kid) {
+                return res;
+            }
+        }
+        let jwks = self.source.fetch().await?;
+        let decoded = decode_jwks(&jwks);
+        let result = match decoded.get(kid) {
+            Some(res) => res.clone().map_err(AuthError::Invalid),
+            None => Err(AuthError::UnknownKid),
+        };
+        let mut cache = self.cache.write().await;
+        cache.keys = decoded;
         cache.fetched_at = Some(Instant::now());
-        let jwk = cache.keys.as_ref().and_then(|k| k.find(kid)).ok_or(AuthError::UnknownKid)?;
-        DecodingKey::from_jwk(jwk).map_err(|e| AuthError::Invalid(e.to_string()))
+        result
     }
 }
 

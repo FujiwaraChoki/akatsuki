@@ -203,9 +203,13 @@ pub fn org_domain(domain: &str) -> String {
 /// Whether a domain (or the organisation it belongs to) is a consumer mail or relay domain.
 pub fn is_consumer(domain: &str) -> bool {
     let org = org_domain(domain);
-    CONSUMER_DOMAINS.iter().any(|c| *c == domain || *c == org)
-        // Subdomains of consumer domains (`privaterelay.appleid.com` is listed, `*.icloud.com` too).
-        || CONSUMER_DOMAINS.iter().any(|c| domain.ends_with(&format!(".{c}")))
+    // Exact domain, organisational domain, or subdomain of a consumer domain
+    // (`privaterelay.appleid.com` is listed, `*.icloud.com` too).
+    CONSUMER_DOMAINS.iter().any(|c| {
+        *c == domain
+            || *c == org
+            || (domain.len() > c.len() && domain.ends_with(c) && domain.as_bytes()[domain.len() - c.len() - 1] == b'.')
+    })
 }
 
 /// Normalises a requested address (trimmed, lowercase); `None` when it cannot be a sender address.

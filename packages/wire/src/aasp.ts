@@ -70,20 +70,33 @@ export class AaspLineParser {
   private data: string[] = [];
 
   feed(text: string): AaspFrameResult[] {
+    if (text === "") return [];
+    const prevLen = this.pending.length;
     this.pending += text;
+    const s = this.pending;
+    const len = s.length;
     const out: AaspFrameResult[] = [];
+    let cursor = 0;
+    const scanFrom = prevLen > 0 && s.charCodeAt(prevLen - 1) === 13 ? prevLen - 1 : prevLen;
+    let nextLf = s.indexOf("\n", scanFrom);
+    let nextCr = s.indexOf("\r", scanFrom);
     for (;;) {
-      const m = /[\r\n]/.exec(this.pending);
-      if (!m) break;
-      const pos = m.index;
+      let pos: number;
+      if (nextLf === -1) pos = nextCr;
+      else if (nextCr === -1) pos = nextLf;
+      else pos = nextLf < nextCr ? nextLf : nextCr;
+      if (pos === -1) break;
       // A lone "\r" at the end may be the first half of "\r\n": wait for more.
-      if (this.pending[pos] === "\r" && pos + 1 === this.pending.length) break;
-      const line = this.pending.slice(0, pos);
-      const skip = this.pending[pos] === "\r" && this.pending[pos + 1] === "\n" ? 2 : 1;
-      this.pending = this.pending.slice(pos + skip);
+      if (s.charCodeAt(pos) === 13 && pos + 1 === len) break;
+      const line = s.slice(cursor, pos);
+      const skip = s.charCodeAt(pos) === 13 && s.charCodeAt(pos + 1) === 10 ? 2 : 1;
+      cursor = pos + skip;
+      if (nextLf !== -1 && nextLf < cursor) nextLf = s.indexOf("\n", cursor);
+      if (nextCr !== -1 && nextCr < cursor) nextCr = s.indexOf("\r", cursor);
       const r = this.line(line);
       if (r) out.push(r);
     }
+    if (cursor > 0) this.pending = cursor === len ? "" : s.slice(cursor);
     return out;
   }
 

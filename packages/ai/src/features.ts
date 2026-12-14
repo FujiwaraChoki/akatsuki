@@ -135,10 +135,21 @@ async function* managedStream(
 
 // ───────────── named feature functions (collect the final result) ─────────────
 
-const today = (now: Date, timeZone: string) =>
-  new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(
-    now,
-  );
+const TODAY_FMT_CACHE_MAX = 64;
+const todayFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+const today = (now: Date, timeZone: string) => {
+  let fmt = todayFmtCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    if (todayFmtCache.size >= TODAY_FMT_CACHE_MAX) {
+      const oldest = todayFmtCache.keys().next().value;
+      if (oldest !== undefined) todayFmtCache.delete(oldest);
+    }
+    todayFmtCache.set(timeZone, fmt);
+  }
+  return fmt.format(now);
+};
 
 export interface ThreadInput {
   thread: ThreadForTranscript;

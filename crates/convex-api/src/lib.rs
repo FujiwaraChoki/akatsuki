@@ -372,6 +372,8 @@ pub trait ClientApi: Send + Sync {
     async fn sync_changes(&self, args: &SyncChangesArgs) -> Result<Subscription<SyncChangesResult>, ConvexApiError>;
     /// `me.get`: `None` until the user's rows exist.
     async fn me(&self) -> Result<Option<MeView>, ConvexApiError>;
+    /// Saves the name used in greetings and AI drafts via `me.updateProfile`.
+    async fn update_name(&self, name: &str) -> Result<(), ConvexApiError>;
     /// `me.updatePrefs`.
     async fn update_prefs(&self, args: &UpdatePrefsArgs) -> Result<(), ConvexApiError>;
     /// `labels.create`.
@@ -456,6 +458,9 @@ impl<T: ConvexTransport> ClientApi for Convex<T> {
     }
     async fn me(&self) -> Result<Option<MeView>, ConvexApiError> {
         self.query(cf::functions::ME_GET, &NoArgs {}).await
+    }
+    async fn update_name(&self, name: &str) -> Result<(), ConvexApiError> {
+        unit(self.mutation(cf::functions::ME_UPDATE_PROFILE, &serde_json::json!({"name":name})).await)
     }
     async fn update_prefs(&self, args: &UpdatePrefsArgs) -> Result<(), ConvexApiError> {
         unit(self.mutation(cf::functions::ME_UPDATE_PREFS, args).await)

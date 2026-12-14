@@ -1,9 +1,9 @@
 //! Baseline, delta, window listing, thread fetch, search and parts (§9.3, §9.5, §11.2).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -15,8 +15,8 @@ use super::proto::{self, Cmd};
 use super::session::{FetchItem, SelectMode, Selected};
 use super::{Conn, ImapProvider, lock_state, search};
 use crate::{
-    ChangePage, Cursor, FetchDepth, FetchedThread, ImapFolderCursor, LabelRole, ProviderError, RemoteMessage,
-    RemoteMessageRef, RemoteThreadId, WindowPage, WindowRequest,
+    ChangePage, Cursor, FetchDepth, FetchedPart, FetchedThread, ImapFolderCursor, LabelRole, ProviderError,
+    RemoteMessage, RemoteMessageRef, RemoteThreadId, WindowPage, WindowRequest,
 };
 
 /// First InboxFirst page (§9.3: the first 25 threads in one mutation).
@@ -25,6 +25,10 @@ const FIRST_PAGE: usize = akatsuki_core::sync::FIRST_PAINT_BATCH;
 const PAGE: usize = akatsuki_core::sync::UPSERT_BATCH;
 /// Provider search page.
 const SEARCH_PAGE: usize = 50;
+/// How long `list_window_impl` reuses the cached folder list before issuing another `LIST`.
+const WINDOW_FOLDERS_TTL: Duration = Duration::from_secs(60);
+/// Maximum `X-GM-THRID` terms combined with `OR` in a single `UID SEARCH`.
+const XGM_THRID_SEARCH_CHUNK: usize = 50;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 struct PageToken {
@@ -313,7 +317,7 @@ impl ImapProvider {
 
     pub(crate) async fn list_window_impl(&self, req: &WindowRequest) -> Result<WindowPage, ProviderError> {
         let mut c = self.conn().await?;
-        let folders = Self::synced_folders(self.refresh_folders(&mut c).await?);
+        let folders = Self::synced_folders(self.cached_or_refresh_folders(&mut c, WINDOW_FOLDERS_TTL).await?);
         match req {
             WindowRequest::Inbox { page } => {
                 let inbox = folders
@@ -417,23 +421,31 @@ impl ImapProvider {
     ) -> Result<WindowPage, ProviderError> {
         const DAY: i64 = 86_400_000;
         let mut span = 7 * DAY;
+        let mut slice_upper = before;
+        let mut cands: Vec<(i64, usize, u32)> = Vec::new();
+        let mut seen: HashSet<(usize, u32)> = HashSet::new();
         loop {
             let lower = (before - span).max(horizon);
-            let mut cands: Vec<(i64, usize, u32)> = Vec::new();
             for (i, f) in folders.iter().enumerate() {
                 self.select(c, &f.name, SelectMode::Plain).await?;
                 // SEARCH dates are whole days; widen by a day each side, then filter exactly.
+                // Only scan the newly added slice `[lower, slice_upper)` instead of re-scanning
+                // dates already collected on earlier iterations.
                 let crit = Cmd::new("SINCE")
                     .raw(proto::search_date(lower - DAY))
                     .raw("BEFORE")
-                    .raw(proto::search_date(before + DAY));
+                    .raw(proto::search_date(slice_upper + DAY));
                 let r = c.s().uid_search(crit).await;
-                let uids = c.check(r)?;
+                let uids: Vec<u32> = c.check(r)?.into_iter().filter(|u| !seen.contains(&(i, *u))).collect();
+                if uids.is_empty() {
+                    continue;
+                }
                 let r = c.s().uid_fetch(&uids, "(UID INTERNALDATE)", None).await;
                 for item in c.check(r)? {
                     if let (Some(uid), Some(d)) = (item.uid, item.internal_date)
                         && d >= lower
                         && d < before
+                        && seen.insert((i, uid))
                     {
                         cands.push((d, i, uid));
                     }
@@ -457,6 +469,7 @@ impl ImapProvider {
                 let oldest = cands.iter().map(|(d, ..)| *d).min();
                 return Ok(WindowPage { threads, next_page: None, oldest });
             }
+            slice_upper = lower;
             span = span.saturating_mul(4);
         }
     }
@@ -485,21 +498,41 @@ impl ImapProvider {
             }
         }
         if !missing.is_empty() && self.imap_caps().x_gm_ext {
-            let mut c = self.conn().await?;
-            let folders = Self::synced_folders(self.folders());
-            for id in missing {
-                let Ok(thrid) = u64::from_str_radix(&id, 16) else { continue };
-                let mut messages = Vec::new();
+            let parsed: Vec<(String, u64)> =
+                missing.into_iter().filter_map(|id| u64::from_str_radix(&id, 16).ok().map(|t| (id, t))).collect();
+            if !parsed.is_empty() {
+                let mut c = self.conn().await?;
+                let folders = Self::synced_folders(self.folders());
+                let mut by_thread: HashMap<String, Vec<RemoteMessage>> = HashMap::new();
                 for f in &folders {
                     let sel = self.select(&mut c, &f.name, SelectMode::Plain).await?;
-                    let r = c.s().uid_search(Cmd::new("X-GM-THRID").raw(thrid.to_string())).await;
-                    let uids = c.check(r)?;
-                    messages.extend(self.fetch_messages(&mut c, f, &sel, &uids).await?);
+                    let mut uids = Vec::new();
+                    for chunk in parsed.chunks(XGM_THRID_SEARCH_CHUNK) {
+                        let crit = xgm_thrid_or_criteria(chunk);
+                        let r = c.s().uid_search(crit).await;
+                        uids.extend(c.check(r)?);
+                    }
+                    uids.sort_unstable();
+                    uids.dedup();
+                    if !uids.is_empty() {
+                        for m in self.fetch_messages(&mut c, f, &sel, &uids).await? {
+                            by_thread.entry(m.provider_thread_id.clone()).or_default().push(m);
+                        }
+                    }
                 }
-                if !messages.is_empty() {
-                    messages.sort_by_key(|m| m.date);
-                    // Synced folders only (All Mail and others may hold more of the thread).
-                    out.push(FetchedThread { provider_thread_id: id, provider_version: None, messages, partial: true });
+                for (id, _) in parsed {
+                    if let Some(mut messages) = by_thread.remove(&id)
+                        && !messages.is_empty()
+                    {
+                        messages.sort_by_key(|m| m.date);
+                        // Synced folders only (All Mail and others may hold more of the thread).
+                        out.push(FetchedThread {
+                            provider_thread_id: id,
+                            provider_version: None,
+                            messages,
+                            partial: true,
+                        });
+                    }
                 }
             }
         }
@@ -593,14 +626,14 @@ impl ImapProvider {
         Ok(f)
     }
 
-    /// One decoded MIME part: `BODY.PEEK[<part>.MIME]` + `BODY.PEEK[<part>]`, falling back to the
-    /// whole message when the server gives no part header.
-    pub(crate) async fn part_bytes(
+    /// One decoded MIME part with its metadata: `BODY.PEEK[<part>.MIME]` + `BODY.PEEK[<part>]`,
+    /// falling back to the whole message when the server gives no part header.
+    pub(crate) async fn part_content(
         &self,
         c: &mut Conn<'_>,
         msg: &RemoteMessageRef,
         part_id: &str,
-    ) -> Result<Vec<u8>, ProviderError> {
+    ) -> Result<FetchedPart, ProviderError> {
         for loc in Self::locations_of(msg) {
             if self.folder(&loc.remote_folder_id).is_none() {
                 continue;
@@ -627,7 +660,7 @@ impl ImapProvider {
                 }
                 synthetic.extend_from_slice(body);
                 if let Ok(Some(p)) = akatsuki_mime::part_content(&synthetic, "1") {
-                    return Ok(p.bytes);
+                    return Ok(FetchedPart { mime_type: p.mime_type, filename: p.filename, bytes: p.bytes });
                 }
             }
             // Fallback: the whole message, then the part by path.
@@ -641,12 +674,25 @@ impl ImapProvider {
                 )
                 .await?;
             return match akatsuki_mime::part_content(&raw, part_id) {
-                Ok(Some(p)) => Ok(p.bytes),
+                Ok(Some(p)) => Ok(FetchedPart { mime_type: p.mime_type, filename: p.filename, bytes: p.bytes }),
                 _ => Err(ProviderError::NotFound),
             };
         }
         Err(ProviderError::NotFound)
     }
+}
+
+/// Builds a right-associative IMAP `OR` chain of `X-GM-THRID` search criteria for `chunk`.
+fn xgm_thrid_or_criteria(chunk: &[(String, u64)]) -> Cmd {
+    debug_assert!(!chunk.is_empty());
+    if chunk.len() == 1 {
+        return Cmd::new("X-GM-THRID").raw(chunk[0].1.to_string());
+    }
+    let mut cmd = Cmd::new("OR").raw("X-GM-THRID").raw(chunk[0].1.to_string());
+    for (_, thrid) in &chunk[1..chunk.len() - 1] {
+        cmd = cmd.raw("OR").raw("X-GM-THRID").raw(thrid.to_string());
+    }
+    cmd.raw("X-GM-THRID").raw(chunk[chunk.len() - 1].1.to_string())
 }
 
 fn next_token(next_folder: Option<String>) -> Option<String> {

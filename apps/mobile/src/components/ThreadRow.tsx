@@ -2,7 +2,7 @@
 // trash. A long press starts multi-select; while selecting, taps toggle the row and swipes are off. The drag runs on the UI thread (Reanimated worklets); the action and haptics run on the JS thread once a
 // threshold is crossed or the finger lifts. The thresholds and the action choice come from vm/swipe.ts.
 import type { Avatar } from "@akatsuki/wire";
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect } from "react";
 import { type LayoutChangeEvent, Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -69,7 +69,7 @@ function ThreadRowImpl({
 }: ThreadRowProps) {
   const t = useTheme();
   const reduced = useReducedMotion();
-  const [width, setWidth] = useState(0);
+  const width = useSharedValue(0);
   const x = useSharedValue(0);
   const stage = useSharedValue(0);
   const hasLeading = sides.leading !== null;
@@ -78,7 +78,7 @@ function ThreadRowImpl({
 
   const release = useCallback(
     (dx: number) => {
-      const action = swipeResult(dx, width, sides);
+      const action = swipeResult(dx, width.value, sides);
       if (action) {
         haptics.impact();
         onSwipe(model.id, action);
@@ -104,7 +104,8 @@ function ThreadRowImpl({
       "worklet";
       const dx = e.translationX;
       x.value = dx > 0 && !hasLeading ? 0 : dx < 0 && !hasShort ? 0 : dx;
-      const f = width > 0 ? Math.abs(x.value) / width : 0;
+      const w = width.value;
+      const f = w > 0 ? Math.abs(x.value) / w : 0;
       const next =
         x.value > 0 ? (f >= SWIPE_SHORT ? 1 : 0) : f >= SWIPE_LONG && hasLong ? 2 : f >= SWIPE_SHORT ? 1 : 0;
       if (next !== stage.value) {
@@ -116,14 +117,11 @@ function ThreadRowImpl({
       "worklet";
       const dx = x.value;
       const armed = stage.value > 0;
+      const w = width.value;
       stage.value = 0;
       if (armed) {
         // Reduced motion: no slide-out; the row simply goes (spec §4.3).
-        x.value = reduced
-          ? dx > 0
-            ? width
-            : -width
-          : withTiming(dx > 0 ? width : -width, { duration: 160 });
+        x.value = reduced ? (dx > 0 ? w : -w) : withTiming(dx > 0 ? w : -w, { duration: 160 });
         scheduleOnRN(release, dx);
       } else {
         x.value = reduced ? 0 : withSpring(0, { damping: 20, stiffness: 300 });
@@ -133,20 +131,20 @@ function ThreadRowImpl({
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
   const leadStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(x.value, [0, width * SWIPE_SHORT], [0.35, 1], "clamp"),
+    opacity: interpolate(x.value, [0, width.value * SWIPE_SHORT], [0.35, 1], "clamp"),
   }));
   const trailStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(-x.value, [0, width * SWIPE_SHORT], [0.35, 1], "clamp"),
+    opacity: interpolate(-x.value, [0, width.value * SWIPE_SHORT], [0.35, 1], "clamp"),
   }));
-  const longStyle = useAnimatedStyle(() => ({ opacity: -x.value >= width * SWIPE_LONG ? 1 : 0 }));
+  const longStyle = useAnimatedStyle(() => ({ opacity: -x.value >= width.value * SWIPE_LONG ? 1 : 0 }));
 
   // A swiped-away row snaps back if the action did not remove it (e.g. "Move to Inbox" in All mail).
   const onLayout = useCallback(
     (e: LayoutChangeEvent) => {
-      setWidth(e.nativeEvent.layout.width);
+      width.value = e.nativeEvent.layout.width;
       x.value = 0;
     },
-    [x],
+    [width, x],
   );
 
   const actions = [sides.leading, ...sides.trailing].filter(Boolean).map((a) => ({

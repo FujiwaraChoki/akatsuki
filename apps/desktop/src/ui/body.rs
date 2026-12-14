@@ -16,11 +16,67 @@ use gpui::{
 use akatsuki_mime::ImageSource;
 
 use super::widgets::icon;
-use crate::render::body::{Block, Inline};
+use crate::render::body::{Block, Inline, Layout};
 use crate::theme::{Theme, fonts, styles};
 
 /// Inline image bytes by part id.
 pub type InlineImages = HashMap<String, (String, Vec<u8>)>;
+
+/// Pre-decoded GPUI images for a rendered message, avoiding per-frame buffer clones,
+/// base64 decoding, and image buffer hashing.
+#[derive(Clone, Debug, Default)]
+pub struct DecodedImages {
+    /// Inline `cid:` images keyed by MIME part id.
+    pub cid: HashMap<String, Arc<gpui::Image>>,
+    /// Inline `data:` URL images keyed by exact URL string.
+    pub data: HashMap<String, Arc<gpui::Image>>,
+}
+
+impl DecodedImages {
+    /// Decodes all supported `cid:` and `data:` images once (called off the UI thread during
+    /// message rendering).
+    pub fn build(inline_images: &InlineImages, layout: &Layout) -> Self {
+        let mut cid = HashMap::with_capacity(inline_images.len());
+        for (part_id, (mime, bytes)) in inline_images {
+            if let Some(format) = format_of(mime) {
+                cid.insert(part_id.clone(), Arc::new(gpui::Image::from_bytes(format, bytes.clone())));
+            }
+        }
+        let mut data = HashMap::new();
+        collect_data_images(&layout.blocks, &mut data);
+        collect_data_images(&layout.quoted, &mut data);
+        Self { cid, data }
+    }
+}
+
+fn collect_data_images(blocks: &[Block], out: &mut HashMap<String, Arc<gpui::Image>>) {
+    for b in blocks {
+        match b {
+            Block::Image { source: ImageSource::Data { url }, .. } => {
+                if !out.contains_key(url)
+                    && let Some((mime, bytes)) = data_url(url)
+                    && let Some(format) = format_of(&mime)
+                {
+                    out.insert(url.clone(), Arc::new(gpui::Image::from_bytes(format, bytes)));
+                }
+            }
+            Block::Quote(inner) => collect_data_images(inner, out),
+            Block::List { items, .. } => {
+                for item in items {
+                    collect_data_images(item, out);
+                }
+            }
+            Block::Table(rows) => {
+                for row in rows {
+                    for cell in row {
+                        collect_data_images(cell, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 fn format_of(mime: &str) -> Option<ImageFormat> {
     Some(match mime {
@@ -80,16 +136,13 @@ fn inline_el(t: &Theme, inline: &Inline, id: SharedString) -> AnyElement {
         .into_any_element()
 }
 
-fn image_el(t: &Theme, alt: &str, source: &ImageSource, images: &InlineImages) -> AnyElement {
-    let bytes = match source {
-        ImageSource::Cid { part_id } => images.get(part_id).cloned(),
-        ImageSource::Data { url } => data_url(url),
+fn image_el(t: &Theme, alt: &str, source: &ImageSource, images: &DecodedImages) -> AnyElement {
+    let image = match source {
+        ImageSource::Cid { part_id } => images.cid.get(part_id).cloned(),
+        ImageSource::Data { url } => images.data.get(url).cloned(),
         ImageSource::Remote { .. } => None,
     };
-    if let Some((mime, bytes)) = bytes
-        && let Some(format) = format_of(&mime)
-    {
-        let image = Arc::new(gpui::Image::from_bytes(format, bytes));
+    if let Some(image) = image {
         return div().max_w(px(640.)).child(img(image).max_w(px(640.)).max_h(px(480.))).into_any_element();
     }
     let what = if alt.trim().is_empty() { "Image".to_owned() } else { alt.trim().to_owned() };
@@ -110,11 +163,11 @@ fn image_el(t: &Theme, alt: &str, source: &ImageSource, images: &InlineImages) -
 }
 
 /// Draws blocks. `id` prefixes element ids (they must be unique within the view).
-pub fn blocks(t: &Theme, blocks: &[Block], id: &str, images: &InlineImages) -> Vec<AnyElement> {
+pub fn blocks(t: &Theme, blocks: &[Block], id: &str, images: &DecodedImages) -> Vec<AnyElement> {
     blocks.iter().enumerate().map(|(i, b)| block(t, b, &format!("{id}-{i}"), images)).collect()
 }
 
-fn block(t: &Theme, b: &Block, id: &str, images: &InlineImages) -> AnyElement {
+fn block(t: &Theme, b: &Block, id: &str, images: &DecodedImages) -> AnyElement {
     match b {
         Block::Para(inline) => inline_el(t, inline, id.to_owned().into()),
         Block::Heading(level, inline) => {

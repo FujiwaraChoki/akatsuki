@@ -344,6 +344,10 @@ export function ThreadList({
   };
   const bar = available.slice(0, 4);
   const overflow = available.slice(4);
+  const extraData = useMemo(
+    () => ({ cursor, selection, activeId, photos }),
+    [cursor, selection, activeId, photos],
+  );
 
   return (
     <View style={{ flex: 1 }}>
@@ -384,7 +388,7 @@ export function ThreadList({
         ref={listRef}
         data={models}
         keyExtractor={(m) => m.id}
-        extraData={[cursor, selection, activeId, photos]}
+        extraData={extraData}
         renderItem={({ item, index }) => (
           <ThreadRow
             model={item}
@@ -405,6 +409,7 @@ export function ThreadList({
         ListHeaderComponent={selecting ? null : header}
         ListEmptyComponent={empty}
         keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: selecting ? 8 : (bottomInset ?? t.space[12]) }}
         refreshControl={
           onRefresh && !selecting ? (

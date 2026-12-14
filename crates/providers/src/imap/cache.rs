@@ -18,6 +18,8 @@ pub const DEFAULT_CAPACITY: usize = 50_000;
 #[derive(Debug)]
 pub struct ThreadCache {
     threads: HashMap<String, Vec<RemoteMessage>>,
+    msg_to_thread: HashMap<String, String>,
+    folder_validity: HashMap<String, u32>,
     order: VecDeque<String>,
     messages: usize,
     capacity: usize,
@@ -32,23 +34,50 @@ impl Default for ThreadCache {
 impl ThreadCache {
     /// A cache holding up to `capacity` messages.
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { threads: HashMap::new(), order: VecDeque::new(), messages: 0, capacity: capacity.max(1) }
+        Self {
+            threads: HashMap::new(),
+            msg_to_thread: HashMap::new(),
+            folder_validity: HashMap::new(),
+            order: VecDeque::new(),
+            messages: 0,
+            capacity: capacity.max(1),
+        }
     }
 
     /// Records a message (replacing an older copy with the same provider id).
     pub fn insert(&mut self, m: RemoteMessage) {
         let tid = m.provider_thread_id.clone();
+        let mid = m.provider_message_id.clone();
+        for l in &m.imap {
+            if self.folder_validity.get(&l.remote_folder_id).is_some_and(|v| *v != l.uid_validity) {
+                self.folder_validity.remove(&l.remote_folder_id);
+            }
+        }
+        if let Some(prev_tid) = self.msg_to_thread.get(&mid)
+            && *prev_tid != tid
+        {
+            let prev_tid = prev_tid.clone();
+            if let Some(v) = self.threads.get_mut(&prev_tid) {
+                let before = v.len();
+                v.retain(|x| x.provider_message_id != mid);
+                self.messages -= before - v.len();
+                if v.is_empty() {
+                    self.threads.remove(&prev_tid);
+                }
+            }
+        }
         let entry = self.threads.entry(tid.clone()).or_insert_with(|| {
             self.order.push_back(tid.clone());
             Vec::new()
         });
-        if let Some(existing) = entry.iter_mut().find(|x| x.provider_message_id == m.provider_message_id) {
+        if let Some(existing) = entry.iter_mut().find(|x| x.provider_message_id == mid) {
             *existing = m;
         } else {
             entry.push(m);
             self.messages += 1;
         }
-        while self.messages > self.capacity && self.order.len() > 1 {
+        self.msg_to_thread.insert(mid, tid.clone());
+        while self.messages > self.capacity && self.threads.len() > 1 {
             let Some(old) = self.order.pop_front() else { break };
             if old == tid {
                 // Never evict the thread just written.
@@ -57,6 +86,11 @@ impl ThreadCache {
             }
             if let Some(v) = self.threads.remove(&old) {
                 self.messages -= v.len();
+                for msg in v {
+                    if self.msg_to_thread.get(&msg.provider_message_id) == Some(&old) {
+                        self.msg_to_thread.remove(&msg.provider_message_id);
+                    }
+                }
             }
         }
     }
@@ -66,19 +100,44 @@ impl ThreadCache {
         if ids.is_empty() {
             return;
         }
-        for v in self.threads.values_mut() {
-            let before = v.len();
-            v.retain(|m| !ids.contains(&m.provider_message_id));
-            self.messages -= before - v.len();
+        for id in ids {
+            let Some(tid) = self.msg_to_thread.remove(id) else { continue };
+            if let Some(v) = self.threads.get_mut(&tid) {
+                let before = v.len();
+                v.retain(|m| m.provider_message_id != *id);
+                self.messages -= before - v.len();
+                if v.is_empty() {
+                    self.threads.remove(&tid);
+                }
+            }
         }
     }
 
     /// Drops messages of `folder` recorded under another UIDVALIDITY.
     pub fn retain_folder_validity(&mut self, folder: &str, uid_validity: u32) {
-        for v in self.threads.values_mut() {
+        if self.folder_validity.get(folder) == Some(&uid_validity) {
+            return;
+        }
+        self.folder_validity.insert(folder.to_owned(), uid_validity);
+        if self.messages == 0 {
+            return;
+        }
+        let msg_to_thread = &mut self.msg_to_thread;
+        let messages = &mut self.messages;
+        self.threads.retain(|_, v| {
             let before = v.len();
-            v.retain(|m| !m.imap.iter().any(|l| l.remote_folder_id == folder && l.uid_validity != uid_validity));
-            self.messages -= before - v.len();
+            v.retain(|m| {
+                let stale = m.imap.iter().any(|l| l.remote_folder_id == folder && l.uid_validity != uid_validity);
+                if stale {
+                    msg_to_thread.remove(&m.provider_message_id);
+                }
+                !stale
+            });
+            *messages -= before - v.len();
+            !v.is_empty()
+        });
+        if self.threads.is_empty() {
+            self.order.clear();
         }
     }
 

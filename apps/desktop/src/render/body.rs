@@ -273,7 +273,8 @@ impl Builder {
             }
             "hr" => self.block(Block::Rule),
             "pre" => {
-                let text = SafeNode::Element(e.clone()).text_content();
+                let mut text = String::new();
+                collect_text(&e.children, &mut text);
                 self.block(Block::Pre(text.trim_end().to_owned()));
             }
             "blockquote" => {
@@ -380,12 +381,30 @@ fn table_rows(table: &SafeElement, style: Style, link: Option<&str>) -> Vec<Vec<
     rows
 }
 
-fn contains_quote_start(e: &SafeElement) -> bool {
-    e.quote_start || e.children.iter().any(|c| matches!(c, SafeNode::Element(x) if contains_quote_start(x)))
+fn collect_text(nodes: &[SafeNode], out: &mut String) {
+    for n in nodes {
+        match n {
+            SafeNode::Text(t) => out.push_str(t),
+            SafeNode::Element(e) => collect_text(&e.children, out),
+            SafeNode::Stylesheet(_) => {}
+        }
+    }
 }
 
-/// Splits the tree where quoted history starts (the element marked `quote_start`).
-fn split_quote(nodes: &[SafeNode]) -> (Vec<SafeNode>, Vec<SafeNode>) {
+fn clone_shell(e: &SafeElement, children: Vec<SafeNode>, quote_start: bool) -> SafeElement {
+    SafeElement {
+        tag: e.tag.clone(),
+        attrs: e.attrs.clone(),
+        style: e.style.clone(),
+        image: e.image.clone(),
+        href: e.href.clone(),
+        quote_start,
+        children,
+    }
+}
+
+/// Splits the tree where quoted history starts (the element marked `quote_start`) in a single pass.
+fn split_quote(nodes: &[SafeNode]) -> (Vec<SafeNode>, Vec<SafeNode>, bool) {
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut found = false;
@@ -399,16 +418,24 @@ fn split_quote(nodes: &[SafeNode]) -> (Vec<SafeNode>, Vec<SafeNode>) {
                 found = true;
                 after.push(n.clone());
             }
-            SafeNode::Element(e) if contains_quote_start(e) => {
-                let (b, a) = split_quote(&e.children);
-                before.push(SafeNode::Element(SafeElement { children: b, ..e.clone() }));
-                after.push(SafeNode::Element(SafeElement { children: a, quote_start: false, ..e.clone() }));
-                found = true;
+            SafeNode::Element(e) => {
+                let (b, a, hit) = split_quote(&e.children);
+                if hit {
+                    if !b.is_empty() {
+                        before.push(SafeNode::Element(clone_shell(e, b, false)));
+                    }
+                    if !a.is_empty() {
+                        after.push(SafeNode::Element(clone_shell(e, a, false)));
+                    }
+                    found = true;
+                } else {
+                    before.push(SafeNode::Element(clone_shell(e, b, e.quote_start)));
+                }
             }
             other => before.push(other.clone()),
         }
     }
-    (before, after)
+    (before, after, found)
 }
 
 #[derive(Default)]
@@ -417,11 +444,15 @@ struct Stats {
     max_table_depth: usize,
     cells: usize,
     images: usize,
+    has_quote_start: bool,
 }
 
 fn stats(nodes: &[SafeNode], s: &mut Stats) {
     for n in nodes {
         let SafeNode::Element(e) = n else { continue };
+        if e.quote_start {
+            s.has_quote_start = true;
+        }
         match e.tag.as_str() {
             "table" => {
                 s.table_depth += 1;
@@ -444,7 +475,12 @@ pub fn layout_html(tree: &[SafeNode]) -> Layout {
     stats(tree, &mut s);
     let complex =
         s.max_table_depth >= MAX_NATIVE_TABLE_DEPTH || s.cells > MAX_NATIVE_CELLS || s.images > MAX_NATIVE_IMAGES;
-    let (before, after) = split_quote(tree);
+    if !s.has_quote_start {
+        let mut b = Builder::new();
+        b.nodes(tree, Style::default(), None);
+        return Layout { blocks: b.finish(), quoted: Vec::new(), complex };
+    }
+    let (before, after, _) = split_quote(tree);
     let mut b = Builder::new();
     b.nodes(&before, Style::default(), None);
     let mut q = Builder::new();
@@ -618,6 +654,23 @@ mod tests {
         assert_eq!(para(&l.blocks[0]).text, "New text");
         assert!(l.blocks.len() == 1, "{:?}", l.blocks);
         assert!(!l.quoted.is_empty());
+    }
+
+    #[test]
+    fn deeply_nested_quote_splits_cleanly_in_one_pass() {
+        let mut html = String::new();
+        for _ in 0..24 {
+            html.push_str("<div>");
+        }
+        html.push_str("<p>Reply</p><div class=\"gmail_quote\"><p>Quoted</p></div>");
+        for _ in 0..24 {
+            html.push_str("</div>");
+        }
+        let l = layout(&html);
+        assert_eq!(l.blocks.len(), 1);
+        assert_eq!(para(&l.blocks[0]).text, "Reply");
+        assert_eq!(l.quoted.len(), 1);
+        assert_eq!(para(&l.quoted[0]).text, "Quoted");
     }
 
     #[test]

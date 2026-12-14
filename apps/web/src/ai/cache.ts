@@ -1,7 +1,7 @@
 // On-device AI output cache (ARCHITECTURE §16.2): keyed by (feature, promptVersion, model, SHA-256 of the
 // input vars). Kept in this browser's IndexedDB only, never synced (§12.7 rule 5); sign-out deletes it with
 // the rest of the local data. At most MAX_ENTRIES, oldest dropped first.
-import { defaultStore, type KvStore } from "../lib/kv.ts";
+import { defaultStore, type KvStore, kvDeleteMany, onLocalWipe } from "../lib/kv.ts";
 
 export interface CachedAi {
   text: string | null;
@@ -11,14 +11,22 @@ export interface CachedAi {
 
 const MAX_ENTRIES = 300;
 let store: KvStore<CachedAi> | null = null;
+/** In-memory LRU key index (oldest first), hydrated lazily once per store to avoid reading all entries on every write. */
+let keyIndex: Map<string, number> | null = null;
+
 const db = () => {
   store ??= defaultStore<CachedAi>("ai");
   return store;
 };
 
+onLocalWipe(() => {
+  keyIndex = null;
+});
+
 /** Test seam. */
 export function setAiCacheStore(s: KvStore<CachedAi> | null): void {
   store = s;
+  keyIndex = null;
 }
 
 export async function aiCacheKey(
@@ -55,11 +63,26 @@ export async function aiCachePut(
 ): Promise<void> {
   try {
     const s = db();
-    await s.put(await aiCacheKey(feature, promptVersion, model, vars), { ...value, at: Date.now() });
-    const all = await s.entries();
-    if (all.length > MAX_ENTRIES) {
-      const old = all.sort((a, b) => a[1].at - b[1].at).slice(0, all.length - MAX_ENTRIES);
-      for (const [k] of old) await s.delete(k);
+    const key = await aiCacheKey(feature, promptVersion, model, vars);
+    const at = Date.now();
+    await s.put(key, { ...value, at });
+    if (keyIndex === null) {
+      const all = await s.entries();
+      all.sort((a, b) => a[1].at - b[1].at);
+      keyIndex = new Map(all.map(([k, v]) => [k, v.at]));
+    } else {
+      keyIndex.delete(key);
+      keyIndex.set(key, at);
+    }
+    if (keyIndex.size > MAX_ENTRIES) {
+      const dropCount = keyIndex.size - MAX_ENTRIES;
+      const toDelete: string[] = [];
+      for (const k of keyIndex.keys()) {
+        if (toDelete.length >= dropCount) break;
+        toDelete.push(k);
+      }
+      for (const k of toDelete) keyIndex.delete(k);
+      await kvDeleteMany(s, toDelete);
     }
   } catch {
     /* the cache is best effort */

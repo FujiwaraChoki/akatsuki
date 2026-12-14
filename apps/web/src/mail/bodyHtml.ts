@@ -71,6 +71,10 @@ export interface Prepared {
   blockedImages: number;
   /** cid parts referenced but not yet injected (the host should fetch these). */
   missingCids: string[];
+  /** Whether prepared HTML sets no colours of its own (`isPlainLooking`). */
+  plainLooking: boolean;
+  /** Copy of prepared HTML for off-frame height measurement (`measurementHtml`). */
+  measureHtml: string;
 }
 
 function isSafeUrl(v: string): boolean {
@@ -140,7 +144,10 @@ export function prepareHtml(html: string, opts: PrepareOptions): Prepared {
       else if (!missingCids.includes(cid)) missingCids.push(cid);
     }
   }
-  return { html: doc.body.innerHTML, blockedImages, missingCids };
+  const outHtml = doc.body.innerHTML;
+  const plainLooking = isPlainLookingDoc(doc);
+  const measureHtml = toMeasurementHtmlInPlace(doc);
+  return { html: outHtml, blockedImages, missingCids, plainLooking, measureHtml };
 }
 
 /**
@@ -190,13 +197,7 @@ export function buildSrcdoc(
 
 const COLOUR_DECL = /(^|[;{\s])(color|background(-color|-image)?|border(-[a-z]+)?-color)\s*:/i;
 
-/**
- * Whether prepared HTML sets no colours of its own (no colour or background styles or attributes, no style
- * sheet that does): such a message reads the same on the dark palette, so dark mode renders it dark (D-399).
- * Anything a sender coloured keeps the light "paper" (D-266), because its colours assume white.
- */
-export function isPlainLooking(preparedHtml: string): boolean {
-  const doc = new DOMParser().parseFromString(`<!doctype html><body>${preparedHtml}</body>`, "text/html");
+function isPlainLookingDoc(doc: Document): boolean {
   for (const st of doc.querySelectorAll("style")) if (COLOUR_DECL.test(st.textContent ?? "")) return false;
   if (doc.querySelector("[bgcolor], [background], font[color], [text], [link], [vlink]")) return false;
   for (const el of doc.querySelectorAll("[style]"))
@@ -204,15 +205,20 @@ export function isPlainLooking(preparedHtml: string): boolean {
   return true;
 }
 
+/**
+ * Whether prepared HTML sets no colours of its own (no colour or background styles or attributes, no style
+ * sheet that does): such a message reads the same on the dark palette, so dark mode renders it dark (D-399).
+ * Anything a sender coloured keeps the light "paper" (D-266), because its colours assume white.
+ */
+export function isPlainLooking(preparedHtml: string): boolean {
+  const doc = new DOMParser().parseFromString(`<!doctype html><body>${preparedHtml}</body>`, "text/html");
+  return isPlainLookingDoc(doc);
+}
+
 /** `visibility` changes nothing about height; dropped so no part of a measured copy can ask to be shown. */
 const VISIBILITY_DECL = /(^|[;{\s])visibility\s*:[^;}]*;?/gi;
 
-/**
- * A copy of prepared HTML for measuring its height outside the frame: no remote fetches at all, and no
- * `visibility` declarations (the measuring host is also transparent and paint-contained, D-267, D-399).
- */
-export function measurementHtml(preparedHtml: string): string {
-  const doc = new DOMParser().parseFromString(`<!doctype html><body>${preparedHtml}</body>`, "text/html");
+function toMeasurementHtmlInPlace(doc: Document): string {
   for (const el of doc.querySelectorAll("[style]")) {
     const s = el.getAttribute("style") ?? "";
     el.setAttribute("style", s.replace(/url\s*\([^)]*\)/gi, "none").replace(VISIBILITY_DECL, "$1"));
@@ -223,6 +229,15 @@ export function measurementHtml(preparedHtml: string): string {
       .replace(VISIBILITY_DECL, "$1");
   for (const a of doc.querySelectorAll("a")) a.removeAttribute("href");
   return doc.body.innerHTML;
+}
+
+/**
+ * A copy of prepared HTML for measuring its height outside the frame: no remote fetches at all, and no
+ * `visibility` declarations (the measuring host is also transparent and paint-contained, D-267, D-399).
+ */
+export function measurementHtml(preparedHtml: string): string {
+  const doc = new DOMParser().parseFromString(`<!doctype html><body>${preparedHtml}</body>`, "text/html");
+  return toMeasurementHtmlInPlace(doc);
 }
 
 /**

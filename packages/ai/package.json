@@ -16,6 +16,7 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./sender": "./src/sender.ts",
     "./routing.json": "./routing.json",
     "./schema/ai-settings.schema.json": "./schema/ai-settings.schema.json"
   },

@@ -133,22 +133,34 @@ async function collectSent(
   });
   const candidates: SentCandidate[] = [];
   let newest = 0;
-  for (const row of page.page) {
-    if (candidates.length >= wanted) break;
-    const detail = await convex
-      .query(api.mail.getThread, { threadId: row._id as Id<"threads"> })
-      .catch(() => null);
-    const mine = detail?.messages.filter((m) => m.isOutbound && !m.isDraft).at(-1);
-    if (!mine) continue;
-    newest = Math.max(newest, mine.date);
-    if (mine.date <= seenUntil) continue;
-    const id = mine._id as string;
-    let body = await cachedBody(id, persist).catch(() => null);
-    if (!body && worker) {
-      body = await worker.getMessage(mine._id as never).catch(() => null);
-      if (body) await rememberBody(body, persist).catch(() => {});
+  const CONCURRENCY = 5;
+  for (let i = 0; i < page.page.length && candidates.length < wanted; i += CONCURRENCY) {
+    const chunk = page.page.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map(async (row) => {
+        const detail = await convex!
+          .query(api.mail.getThread, { threadId: row._id as Id<"threads"> })
+          .catch(() => null);
+        const mine = detail?.messages.filter((m) => m.isOutbound && !m.isDraft).at(-1);
+        if (!mine) return null;
+        if (mine.date <= seenUntil) return { date: mine.date, candidate: null };
+        const id = mine._id as string;
+        let body = await cachedBody(id, persist).catch(() => null);
+        if (!body && worker) {
+          body = await worker.getMessage(mine._id as never).catch(() => null);
+          if (body) await rememberBody(body, persist).catch(() => {});
+        }
+        return {
+          date: mine.date,
+          candidate: { to: mine.to, cc: mine.cc, date: mine.date, text: visibleText(body, mine.snippet) },
+        };
+      }),
+    );
+    for (const r of results) {
+      if (!r) continue;
+      newest = Math.max(newest, r.date);
+      if (r.candidate && candidates.length < wanted) candidates.push(r.candidate);
     }
-    candidates.push({ to: mine.to, cc: mine.cc, date: mine.date, text: visibleText(body, mine.snippet) });
   }
   return { candidates, newest };
 }

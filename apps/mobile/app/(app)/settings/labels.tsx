@@ -10,7 +10,7 @@ import { useState } from "react";
 import { ScrollView, View } from "react-native";
 import { ActionMenu } from "../../../src/components/ActionMenu";
 import { Header, HeaderButton } from "../../../src/components/Header";
-import { SheetModal } from "../../../src/components/SheetModal";
+import { SettingsSheet } from "../../../src/components/SettingsSheet";
 import { Button, Choice, Field, Row, Screen, Section, Txt } from "../../../src/components/ui";
 import { confirmAction } from "../../../src/lib/confirm";
 import { errorText } from "../../../src/lib/errors";
@@ -39,7 +39,6 @@ function NameSheet({
   accounts: { _id: string; email: string }[];
   onClose: () => void;
 }) {
-  const t = useTheme();
   const create = useMutation(api.labels.create);
   const rename = useMutation(api.labels.rename).withOptimisticUpdate((store, { labelId, name }) => {
     const cur = store.getQuery(api.labels.list, {});
@@ -59,6 +58,7 @@ function NameSheet({
   const pool = siblings.filter((l) => l.accountId === accountId);
 
   const save = async () => {
+    if (busy) return;
     const problem = labelNameProblem(
       name,
       pool.map((l) => ({ _id: l._id as string, name: l.name })),
@@ -84,50 +84,46 @@ function NameSheet({
   };
 
   return (
-    <SheetModal visible presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView
-        style={{ backgroundColor: t.colors.background }}
-        contentContainerStyle={{ padding: t.space[2], gap: t.space[2] }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Txt variant="title">{editing.mode === "new" ? "New label" : `Rename “${editing.label.name}”`}</Txt>
-        <Field
-          label="Name"
-          value={name}
-          onChangeText={(v) => {
-            setName(v);
-            setError(null);
-          }}
-          maxLength={LABEL_NAME_MAX}
-          autoFocus
-          onSubmitEditing={() => void save()}
-          returnKeyType="done"
-          error={error}
-        />
-        {editing.mode === "new" && accounts.length > 1 ? (
-          <Section title="Mailbox">
-            {accounts.map((a) => (
-              <Choice
-                key={a._id}
-                title={a.email}
-                selected={a._id === accountId}
-                onPress={() => setAccountId(a._id)}
-              />
-            ))}
-          </Section>
-        ) : null}
-        <Txt variant="meta" tone="muted">
-          Changes go to your provider too. Outlook calls labels categories; IMAP servers call them keywords.
-        </Txt>
-        <Button
-          title={editing.mode === "new" ? "Create label" : "Save"}
-          variant="primary"
-          busy={busy}
-          onPress={() => void save()}
-        />
-        <Button title="Cancel" variant="ghost" onPress={onClose} />
-      </ScrollView>
-    </SheetModal>
+    <SettingsSheet
+      title={editing.mode === "new" ? "New label" : `Rename “${editing.label.name}”`}
+      onClose={onClose}
+    >
+      <Field
+        label="Name"
+        value={name}
+        onChangeText={(v) => {
+          setName(v);
+          setError(null);
+        }}
+        maxLength={LABEL_NAME_MAX}
+        autoFocus
+        editable={!busy}
+        onSubmitEditing={() => void save()}
+        returnKeyType="done"
+        error={error}
+      />
+      {editing.mode === "new" && accounts.length > 1 ? (
+        <Section title="Mailbox">
+          {accounts.map((a) => (
+            <Choice
+              key={a._id}
+              title={a.email}
+              selected={a._id === accountId}
+              onPress={() => setAccountId(a._id)}
+            />
+          ))}
+        </Section>
+      ) : null}
+      <Txt variant="meta" tone="muted">
+        Changes go to your provider too. Outlook calls labels categories; IMAP servers call them keywords.
+      </Txt>
+      <Button
+        title={editing.mode === "new" ? "Create label" : "Save"}
+        variant="primary"
+        busy={busy}
+        onPress={() => void save()}
+      />
+    </SettingsSheet>
   );
 }
 
@@ -248,11 +244,10 @@ export default function LabelsSettings() {
         items={
           menu
             ? [
-                // iOS cannot present a sheet or an alert while the menu is still closing.
                 {
                   key: "rename",
                   label: "Rename",
-                  onPress: () => setTimeout(() => setEditing({ mode: "rename", label: menu.label }), 350),
+                  onPress: () => setEditing({ mode: "rename", label: menu.label }),
                 },
                 ...(menu.folder
                   ? []
@@ -261,7 +256,7 @@ export default function LabelsSettings() {
                         key: "delete",
                         label: "Delete",
                         destructive: true,
-                        onPress: () => setTimeout(() => confirmDelete(menu.label), 350),
+                        onPress: () => confirmDelete(menu.label),
                       },
                     ]),
               ]

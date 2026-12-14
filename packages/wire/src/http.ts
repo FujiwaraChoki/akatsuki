@@ -125,21 +125,41 @@ export function createHttpClient(opts: HttpClientOptions): HttpClient {
 export async function* readNdjson<T>(body: ReadableStream<Uint8Array>): AsyncGenerator<T> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let buf = "";
+  let parts: string[] = [];
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      buf += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-      let nl = buf.indexOf("\n");
-      while (nl !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (line !== "") yield JSON.parse(line) as T;
-        nl = buf.indexOf("\n");
+      const chunk = decoder.decode(value, { stream: !done });
+      if (chunk !== "") {
+        let nl = chunk.indexOf("\n");
+        if (nl === -1) {
+          parts.push(chunk);
+        } else {
+          let start = 0;
+          while (nl !== -1) {
+            const slice = chunk.slice(start, nl);
+            let raw: string;
+            if (parts.length > 0) {
+              parts.push(slice);
+              raw = parts.join("");
+              parts = [];
+            } else {
+              raw = slice;
+            }
+            const line = raw.trim();
+            start = nl + 1;
+            if (line !== "") yield JSON.parse(line) as T;
+            nl = chunk.indexOf("\n", start);
+          }
+          if (start < chunk.length) parts.push(chunk.slice(start));
+        }
       }
       if (done) break;
     }
-    if (buf.trim() !== "") yield JSON.parse(buf) as T;
+    if (parts.length > 0) {
+      const tail = parts.join("").trim();
+      if (tail !== "") yield JSON.parse(tail) as T;
+    }
   } finally {
     reader.releaseLock();
   }

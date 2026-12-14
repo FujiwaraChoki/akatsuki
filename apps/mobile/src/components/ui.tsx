@@ -1,4 +1,11 @@
-import { Children, Fragment, isValidElement, type ReactNode, useState } from "react";
+import {
+  Children,
+  type ComponentPropsWithRef,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -17,7 +24,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider";
-import type { Theme } from "../theme/theme";
+import { singleLineInputStyle, type Theme } from "../theme/theme";
 
 /** Borderless inputs (compose fields, search, palette) draw no browser focus outline in the web preview. */
 export const NO_OUTLINE: TextStyle | null =
@@ -170,6 +177,16 @@ export function Button({
   );
 }
 
+/** Multiline editors keep their paragraph spacing. */
+export function AppTextInput({ style, ...props }: ComponentPropsWithRef<typeof TextInput>) {
+  const t = useTheme();
+  const inputStyle =
+    Platform.OS === "ios" && !props.multiline && style
+      ? singleLineInputStyle(StyleSheet.flatten(style) ?? {})
+      : style;
+  return <TextInput keyboardAppearance={t.mode} {...props} style={inputStyle} />;
+}
+
 export function Field({
   label,
   error,
@@ -183,7 +200,7 @@ export function Field({
   return (
     <View style={{ gap: t.space["0_5"] }}>
       {label ? <Label>{label}</Label> : null}
-      <TextInput
+      <AppTextInput
         placeholderTextColor={t.colors.muted}
         selectionColor={t.colors.dawn}
         cursorColor={t.colors.dawn}

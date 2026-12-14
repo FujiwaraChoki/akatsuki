@@ -5,7 +5,7 @@ import type { Keymap, Scope } from "@akatsuki/shortcuts";
 import { type KeyPressEvent, useKeyEventListener } from "expo-key-event";
 import { useFocusEffect } from "expo-router";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef } from "react";
-import { Platform } from "react-native";
+import { Platform, TextInput } from "react-native";
 import { createMobileMatcher, keyPlatform, toKeyEventLike } from "../vm/keyboard";
 
 export type Handlers = Partial<Record<string, () => void>>;
@@ -52,7 +52,12 @@ export function KeyboardProvider({ children, keymap }: { children: ReactNode; ke
     (event: { eventType: string } & Parameters<typeof toKeyEventLike>[0]) => {
       if (event.eventType !== "press") return;
       const active = new Set<Scope>(layers.current.map((l) => l.scope));
-      const result = matcher.handle(toKeyEventLike(event), active);
+      // A hardware keyboard can edit a field without ever showing the on-screen keyboard.
+      const input =
+        Platform.OS === "web"
+          ? TextInput.State.currentlyFocusedField()
+          : TextInput.State.currentlyFocusedInput();
+      const result = matcher.handle(toKeyEventLike(event), active, input != null);
       if (result.kind === "match") run(result.id);
     },
     [matcher, run],

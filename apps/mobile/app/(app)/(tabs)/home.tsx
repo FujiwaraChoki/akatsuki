@@ -6,6 +6,7 @@ import { useQuery } from "convex/react";
 import { Redirect, router } from "expo-router";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Keyboard,
   type LayoutChangeEvent,
   Platform,
   Pressable,
@@ -16,6 +17,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { EgressLine } from "../../../src/components/Egress";
 import { EmptyState } from "../../../src/components/EmptyState";
 import { type HomeAction, HomeItem } from "../../../src/components/HomeItem";
@@ -54,6 +56,7 @@ import {
   removeHandled,
   restLine,
 } from "../../../src/vm/home";
+import { replyScrollOffset } from "../../../src/vm/keyboardLayout";
 import { snoozePresets } from "../../../src/vm/snooze";
 import { moveSelection } from "../../../src/vm/threadList";
 import { wallTime } from "../../../src/vm/zoned";
@@ -106,6 +109,8 @@ export default function Home() {
   const [selected, setSelected] = useState<string | null>(null);
   const [replying, setReplying] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
   const pendingReplies = useRef(new Set<string>());
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const [refreshing, setRefreshing] = useState(false);
@@ -127,12 +132,14 @@ export default function Home() {
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const byId = useMemo(() => new Map(flat.map((m) => [m.id, m])), [flat]);
   const visibleIds = useMemo(() => new Set(flat.map((m) => m.id)), [flat]);
-  const avatars = useAvatars([...flat.map((m) => m.email), ...handled.map((h) => h.item.email)]);
+  const avatarEmails = useMemo(
+    () => [...flat.map((m) => m.email), ...handled.map((h) => h.item.email)],
+    [flat, handled],
+  );
+  const avatars = useAvatars(avatarEmails);
 
-  const scrolledFor = useRef<string | null>(null);
   // Drop a selection or an open reply whose item left Home.
   useEffect(() => {
-    if (!replying) scrolledFor.current = null;
     if (selected && !visibleIds.has(selected)) setSelected(null);
     if (replying && !visibleIds.has(replying)) setReplying(null);
   }, [visibleIds, selected, replying]);
@@ -141,11 +148,11 @@ export default function Home() {
   const scroll = useRef<ScrollViewInstance>(null);
   const sectionY = useRef(new Map<string, number>());
   const itemY = useRef(new Map<string, { section: string; y: number; h: number }>());
-  const scrollTo = useCallback((id: string, extra = 0) => {
+  const scrollTo = useCallback((id: string, offset = -80) => {
     const it = itemY.current.get(id);
     if (!it) return;
     const top = (sectionY.current.get(it.section) ?? 0) + it.y;
-    scroll.current?.scrollTo({ y: Math.max(0, top - 80 + extra), animated: true });
+    scroll.current?.scrollTo({ y: Math.max(0, top + offset), animated: true });
   }, []);
   const onItemLayout = useCallback(
     (id: string, e: LayoutChangeEvent) => {
@@ -159,15 +166,38 @@ export default function Home() {
     },
     [byId],
   );
-  // Keep a newly opened reply box above the keyboard: bring the item's top near the top of the screen, once
-  // (the box grows as the user types; that must not scroll the page again).
+  // The selected preview can be many lines tall. Anchor the editor and its Send row,
+  // and retry after iOS has applied keyboard insets for items near the end of the list.
+  const { top } = useSafeAreaInsets();
+  const replyBox = useRef<{ id: string; y: number; height: number } | null>(null);
+  const revealReply = useCallback(() => {
+    const box = replyBox.current;
+    if (!box || box.id !== replying) return;
+    const available = (Keyboard.metrics?.()?.screenY ?? Infinity) - top;
+    scrollTo(box.id, replyScrollOffset(box, available));
+  }, [replying, scrollTo, top]);
+  useEffect(() => {
+    if (!replying) {
+      replyBox.current = null;
+      return;
+    }
+    const sub = Keyboard.addListener("keyboardDidShow", revealReply);
+    return () => sub.remove();
+  }, [replying, revealReply]);
   const onReplyLayout = useCallback(
     (id: string, e: LayoutChangeEvent) => {
-      if (e.nativeEvent.layout.height <= 0 || scrolledFor.current === id) return;
-      scrolledFor.current = id;
-      scrollTo(id, 40);
+      const { y, height } = e.nativeEvent.layout;
+      if (height <= 0) return;
+      const previous = replyBox.current;
+      replyBox.current = { id, y, height };
+      const available = (Keyboard.metrics?.()?.screenY ?? Infinity) - top;
+      if (
+        previous?.id !== id ||
+        replyScrollOffset({ y, height }, available) > replyScrollOffset(previous, available)
+      )
+        revealReply();
     },
-    [scrollTo],
+    [revealReply, top],
   );
 
   // ───────────── actions ─────────────
@@ -217,20 +247,17 @@ export default function Home() {
   const onSelect = useCallback((id: string) => setSelected((s) => (s === id ? null : id)), []);
   const onDraft = useCallback((id: string, text: string) => setDrafts((d) => ({ ...d, [id]: text })), []);
   const onCancelReply = useCallback((id: string) => setReplying((r) => (r === id ? null : r)), []);
-  const onOpenInComposer = useCallback(
-    (id: string) => {
-      if (pendingReplies.current.has(id)) return;
-      const text = drafts[id] ?? "";
-      setReplying(null);
-      setDrafts((d) => ({ ...d, [id]: "" }));
-      openReplyInComposer(id, text);
-    },
-    [drafts],
-  );
+  const onOpenInComposer = useCallback((id: string) => {
+    if (pendingReplies.current.has(id)) return;
+    const text = draftsRef.current[id] ?? "";
+    setReplying(null);
+    setDrafts((d) => ({ ...d, [id]: "" }));
+    openReplyInComposer(id, text);
+  }, []);
   const onSend = useCallback(
     (id: string) => {
       const m = byId.get(id);
-      const text = drafts[id] ?? "";
+      const text = draftsRef.current[id] ?? "";
       if (!m || !text.trim() || pendingReplies.current.has(id)) return;
       pendingReplies.current.add(id);
       setSending(new Set(pendingReplies.current));
@@ -258,7 +285,7 @@ export default function Home() {
           setSending(new Set(pendingReplies.current));
         });
     },
-    [byId, drafts, mail],
+    [byId, mail],
   );
 
   const jump = useCallback(

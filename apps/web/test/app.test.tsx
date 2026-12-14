@@ -73,12 +73,15 @@ describe("sign-in", () => {
 
 /** Welcome and Keys are remembered per device; most onboarding tests start past them. */
 function pastIntro() {
-  localStorage.setItem("ak:onboarding:mock-user", JSON.stringify({ welcomed: true, keys: true }));
+  localStorage.setItem(
+    "ak:onboarding:mock-user",
+    JSON.stringify({ welcomed: true, profile: true, keys: true }),
+  );
 }
 
 describe("onboarding", () => {
-  it("walks Welcome, Keys and Mailbox in order, with no way to skip (D-142)", async () => {
-    const { user } = setup({ onboarded: false, path: "/onboarding" });
+  it("walks Welcome, Profile, Keys and Mailbox in order, with no way to skip (D-142)", async () => {
+    const { user, backend } = setup({ onboarded: false, path: "/onboarding" });
     expect(await screen.findByRole("heading", { name: "Welcome to Akatsuki." })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /later|skip/i })).toBeNull();
     // A deep link cannot jump ahead either.
@@ -87,7 +90,21 @@ describe("onboarding", () => {
     act(() => navigate("/onboarding"));
     await user.click(screen.getByRole("button", { name: /Begin/ }));
 
+    const name = await screen.findByLabelText("Your name");
+    await user.type(name, "   ");
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    await user.type(name, "Sam ");
+    const about = await screen.findByLabelText(/About you/);
+    await waitFor(() => expect((about as HTMLTextAreaElement).disabled).toBe(false));
+    await user.type(about, "I run a studio.");
+    await user.type(screen.getByLabelText(/Writing style/), "Short and friendly.");
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByRole("heading", { name: "Try five shortcuts." })).toBeTruthy();
+    expect(backend.store.me()?.name).toBe("Sam");
+    expect(backend.store.extras.vaultMemory).toBeTruthy();
+    expect(JSON.stringify(backend.store.extras.vaultMemory)).not.toContain("studio");
+    expect(backend.store.extras.aiRequests).toHaveLength(0);
     const next = screen.getByRole("button", { name: /Try all five keys/ });
     expect((next as HTMLButtonElement).disabled).toBe(true);
     for (const k of ["j", "k", "e", "r"]) key(k);

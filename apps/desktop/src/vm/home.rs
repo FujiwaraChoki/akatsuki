@@ -165,18 +165,19 @@ pub fn load(
     let vip_splits: HashSet<&str> = splits.iter().filter(|s| vip_rule(&s.rule)).map(|s| s.label_key.as_str()).collect();
     let horizon = ctx.day_start - HOME_WINDOW_MS;
     let mut rows = Vec::new();
-    for s in store.summaries(&ids)? {
-        // `sortAt` is max(lastMessageAt, returnedAt): past the window nothing further down can count.
-        if s.sort_at < horizon {
-            break;
+    'chunks: for chunk in ids.chunks(64) {
+        for (s, t) in store.summaries_with_mirrors(chunk)? {
+            // `sortAt` is max(lastMessageAt, returnedAt): past the window nothing further down can count.
+            if s.sort_at < horizon {
+                break 'chunks;
+            }
+            if t.split.as_deref().is_some_and(|k| vip_splits.contains(k))
+                && let Some(f) = &t.last_from
+            {
+                ctx.vips.insert(f.email.to_lowercase());
+            }
+            rows.push((s, t));
         }
-        let Some(t) = store.thread(&s.id)? else { continue };
-        if t.split.as_deref().is_some_and(|k| vip_splits.contains(k))
-            && let Some(f) = &t.last_from
-        {
-            ctx.vips.insert(f.email.to_lowercase());
-        }
-        rows.push((s, t));
     }
     let facts: Vec<HomeFacts<'_>> = rows
         .iter()

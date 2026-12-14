@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { nextAfter, overlayFrame, splitLayout } from "../src/vm/split";
+import { mailDockLayout, nextAfter, overlayFrame, splitLayout } from "../src/vm/split";
 
 describe("reading split", () => {
+  it("keeps the compact dock off landscape and unfolded two-pane windows", () => {
+    const flat = { left: 0, right: 0 };
+    expect(mailDockLayout(393, 852, null, flat)).toBe(true);
+    expect(mailDockLayout(667, 375, null, flat)).toBe(false);
+    expect(mailDockLayout(744, 1024, null, flat)).toBe(false);
+    expect(mailDockLayout(744, 1024, null, { left: 84, right: 0 })).toBe(true);
+    expect(mailDockLayout(680, 900, { x: 334, width: 12 }, flat)).toBe(false);
+  });
+
   it("shows one column on compact windows", () => {
     expect(splitLayout(393, null)).toEqual({ mode: "single" });
     expect(splitLayout(699, null)).toEqual({ mode: "single" });

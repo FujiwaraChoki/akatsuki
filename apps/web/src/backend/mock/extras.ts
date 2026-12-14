@@ -616,7 +616,7 @@ export class MockExtras {
   api(): ApiService {
     return {
       configured: true,
-      streamFeature: (feature, body, signal) => this.stream(feature, body.vars, signal),
+      streamFeature: (feature, body, signal) => this.stream(feature, body.vars, body.promptVersion, signal),
       transcribe: async () => {
         await delay(120);
         return {
@@ -635,7 +635,7 @@ export class MockExtras {
         await delay(80);
         if (this.plan === "trialing" || this.plan === "active") throw err("already_subscribed");
         this.setPlan("trialing");
-        if (this.store.session.onboarding === "checkout") this.store.setOnboarding("connect");
+        if (this.store.session.onboarding === "checkout") this.store.updateProfile({ onboarding: "connect" });
         return { url: `${window.location.origin}/billing/done?session_id=cs_mock` };
       },
       portal: async () => ({ url: `${window.location.origin}/settings/billing` }),
@@ -648,6 +648,7 @@ export class MockExtras {
   private async *stream(
     feature: StreamedAiFeature,
     vars: Record<string, unknown>,
+    promptVersion: number,
     signal?: AbortSignal,
   ): AsyncGenerator<AaspEvent> {
     const model =
@@ -656,7 +657,7 @@ export class MockExtras {
         : "anthropic/claude-sonnet-5.5";
     if (!this.billing.entitlement.managedAi) throw err("not_entitled");
     this.aiRequests.push({ feature, vars });
-    yield { event: "meta", data: { feature, model, promptVersion: 1 } };
+    yield { event: "meta", data: { feature, model, promptVersion } };
     const usage = { inputTokens: 420, outputTokens: 80 };
     const text = (s: string) => s;
     const textOut = cannedText(feature, vars);

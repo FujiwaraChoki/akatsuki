@@ -58,32 +58,100 @@ export async function applyContextForAccount(
   );
 }
 
-export async function isVipSender(ctx: ReadCtx, userId: string, email: string | undefined): Promise<boolean> {
+export async function loadVipSet(ctx: ReadCtx, userId: string): Promise<Set<string>> {
+  const rows = await ctx.db
+    .query("senderPrefs")
+    .withIndex("by_user_vip", (q) => q.eq("userId", userId).eq("vip", true))
+    .collect();
+  return new Set(rows.map((r) => r.sender));
+}
+
+export function isVipInSet(email: string | undefined, vips: ReadonlySet<string>): boolean {
+  if (!email || vips.size === 0) return false;
+  const e = email.toLowerCase();
+  return vips.has(e) || vips.has(`@${domainOf(e)}`);
+}
+
+export async function isVipSender(
+  ctx: ReadCtx,
+  userId: string,
+  email: string | undefined,
+  vipCache?: Map<string, boolean>,
+): Promise<boolean> {
   if (!email) return false;
   const e = email.toLowerCase();
-  for (const sender of [e, `@${domainOf(e)}`]) {
-    const pref = await ctx.db
+  const cached = vipCache?.get(e);
+  if (cached !== undefined) return cached;
+  const domain = `@${domainOf(e)}`;
+  const [exact, dom] = await Promise.all([
+    ctx.db
       .query("senderPrefs")
-      .withIndex("by_user_sender", (q) => q.eq("userId", userId).eq("sender", sender))
-      .unique();
-    if (pref?.vip) return true;
-  }
-  return false;
+      .withIndex("by_user_sender", (q) => q.eq("userId", userId).eq("sender", e))
+      .unique(),
+    ctx.db
+      .query("senderPrefs")
+      .withIndex("by_user_sender", (q) => q.eq("userId", userId).eq("sender", domain))
+      .unique(),
+  ]);
+  const vip = Boolean(exact?.vip || dom?.vip);
+  vipCache?.set(e, vip);
+  return vip;
 }
+
+export interface RecomputeBatchCtx {
+  account?: Doc<"mailAccounts">;
+  applyCtx?: ApplyContext;
+  /** Preloaded splits for the user (ordered by `order`). */
+  splits?: Doc<"splits">[];
+  /** Preloaded VIP sender entries (lowercased emails and `@domain`). */
+  vipSet?: ReadonlySet<string>;
+  /** Memoized `isVipSender` results keyed by lowercased email. */
+  vipCache?: Map<string, boolean>;
+  /** Optional shared rev for single-account batch mutations. */
+  batchRev?: number;
+  /** Per-account caches when a batch spans multiple accounts. */
+  accountsById?: Map<string, Doc<"mailAccounts">>;
+  applyCtxByAccount?: Map<string, ApplyContext>;
+  batchRevByAccount?: Map<string, number>;
+}
+
+export interface RecomputeOpts {
+  batch?: RecomputeBatchCtx;
+  /** Preloaded thread doc (skips `ctx.db.get(threadId)`). */
+  thread?: Doc<"threads">;
+  /** Known pending thread ops (skips `pendingOpsForThread`). */
+  pendingOps?: Doc<"ops">[];
+  /** True when the thread was just inserted in this mutation (no existing `threadLabels`). */
+  isNew?: boolean;
+  /** Preloaded `threadSearch` row (or null if known absent). */
+  search?: Doc<"threadSearch"> | null;
+  /** Skip rev bump & thread patch when no derived fields or `threadLabels` changed. */
+  skipIfUnchanged?: boolean;
+}
+
+const sameStrings = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** First split (by order) whose rule matches, else "split:other". Inbox threads only. */
 export async function evaluateSplit(
   ctx: ReadCtx,
   thread: Doc<"threads">,
   labelKeys: string[],
+  batch?: Pick<RecomputeBatchCtx, "splits" | "vipSet" | "vipCache">,
 ): Promise<string> {
-  const splits = await ctx.db
-    .query("splits")
-    .withIndex("by_user_order", (q) => q.eq("userId", thread.userId))
-    .take(50);
+  const splits =
+    batch?.splits ??
+    (await ctx.db
+      .query("splits")
+      .withIndex("by_user_order", (q) => q.eq("userId", thread.userId))
+      .take(50));
   if (splits.length === 0) return "split:other";
+  const fromEmail = thread.lastFrom?.email;
+  const vip = batch?.vipSet
+    ? isVipInSet(fromEmail, batch.vipSet)
+    : await isVipSender(ctx, thread.userId, fromEmail, batch?.vipCache);
   const facts = {
-    fromEmail: thread.lastFrom?.email,
+    fromEmail,
     participants: thread.participants.map((p) => p.email),
     labelKeys,
     triage: thread.triage
@@ -93,7 +161,7 @@ export async function evaluateSplit(
     listId: thread.listId,
     subject: thread.subject,
     accountId: thread.accountId,
-    vip: await isVipSender(ctx, thread.userId, thread.lastFrom?.email),
+    vip,
   };
   for (const s of splits) if (matchRule(s.rule, facts)) return `split:${s._id}`;
   return "split:other";
@@ -109,21 +177,48 @@ export interface RecomputeResult {
 export async function recomputeThread(
   ctx: MutationCtx,
   threadId: Id<"threads">,
+  opts?: RecomputeOpts,
 ): Promise<RecomputeResult | null> {
-  const thread = await ctx.db.get(threadId);
+  const thread = opts?.thread ?? (await ctx.db.get(threadId));
   if (!thread) return null;
-  const account = await ctx.db.get(thread.accountId);
-  if (!account) return null;
 
-  const ops = await pendingOpsForThread(ctx, threadId);
+  const batch = opts?.batch;
+  let account =
+    batch?.account?._id === thread.accountId ? batch.account : batch?.accountsById?.get(thread.accountId);
+  if (!account) {
+    const loaded = await ctx.db.get(thread.accountId);
+    if (!loaded) return null;
+    account = loaded;
+    batch?.accountsById?.set(thread.accountId, account);
+  }
+
+  const cachedApplyCtx =
+    batch?.account?._id === thread.accountId && batch.applyCtx
+      ? batch.applyCtx
+      : batch?.applyCtxByAccount?.get(thread.accountId);
+
+  const [ops, applyCtx] = await Promise.all([
+    opts?.pendingOps !== undefined
+      ? Promise.resolve(opts.pendingOps)
+      : opts?.isNew
+        ? Promise.resolve([] as Doc<"ops">[])
+        : pendingOpsForThread(ctx, threadId),
+    cachedApplyCtx
+      ? Promise.resolve(cachedApplyCtx)
+      : applyContextForAccount(ctx, account).then((ac) => {
+          batch?.applyCtxByAccount?.set(thread.accountId, ac);
+          return ac;
+        }),
+  ]);
+
   const actions = ops.flatMap((o) =>
     o.payload.kind === "thread" ? [o.payload.action as ThreadActionLike] : [],
   );
-  const visible = applyOps(thread.syncedLabelKeys, actions, await applyContextForAccount(ctx, account));
+  const visible = applyOps(thread.syncedLabelKeys, actions, applyCtx);
   const labelKeys = visible.deleted ? [] : visible.keys;
   const inInbox = labelKeys.includes(SYS.inbox);
   const isUnread = labelKeys.includes(SYS.unread);
-  const split = inInbox ? await evaluateSplit(ctx, thread, labelKeys) : undefined;
+  const split = inInbox ? await evaluateSplit(ctx, thread, labelKeys, batch) : undefined;
 
   // threadLabels: one row per visible key plus one split row for inbox threads.
   const desired = new Map<string, { sortAt: number; isUnread: boolean }>();
@@ -133,51 +228,98 @@ export async function recomputeThread(
     desired.set(key, { sortAt, isUnread });
   }
   if (split) desired.set(split, { sortAt: thread.sortAt, isUnread });
-  const existing = await ctx.db
-    .query("threadLabels")
-    .withIndex("by_thread", (q) => q.eq("threadId", threadId))
-    .collect();
+
+  const [existing, search] = await Promise.all([
+    opts?.isNew
+      ? Promise.resolve([] as Doc<"threadLabels">[])
+      : ctx.db
+          .query("threadLabels")
+          .withIndex("by_thread", (q) => q.eq("threadId", threadId))
+          .collect(),
+    opts?.search !== undefined
+      ? Promise.resolve(opts.search)
+      : ctx.db
+          .query("threadSearch")
+          .withIndex("by_thread", (q) => q.eq("threadId", threadId))
+          .unique(),
+  ]);
+
+  const writes: Promise<unknown>[] = [];
+  let labelsChanged = false;
   for (const row of existing) {
     const want = desired.get(row.labelKey);
     if (!want) {
-      await ctx.db.delete(row._id);
+      labelsChanged = true;
+      writes.push(ctx.db.delete(row._id));
     } else {
-      if (want.sortAt !== row.sortAt || want.isUnread !== row.isUnread) await ctx.db.patch(row._id, want);
+      if (want.sortAt !== row.sortAt || want.isUnread !== row.isUnread) {
+        labelsChanged = true;
+        writes.push(ctx.db.patch(row._id, want));
+      }
       desired.delete(row.labelKey);
     }
   }
   for (const [labelKey, v] of desired) {
-    await ctx.db.insert("threadLabels", {
-      userId: thread.userId,
-      accountId: thread.accountId,
-      threadId,
-      labelKey,
-      sortAt: v.sortAt,
-      isUnread: v.isUnread,
-    });
+    labelsChanged = true;
+    writes.push(
+      ctx.db.insert("threadLabels", {
+        userId: thread.userId,
+        accountId: thread.accountId,
+        threadId,
+        labelKey,
+        sortAt: v.sortAt,
+        isUnread: v.isUnread,
+      }),
+    );
   }
 
-  const search = await ctx.db
-    .query("threadSearch")
-    .withIndex("by_thread", (q) => q.eq("threadId", threadId))
-    .unique();
   const isStarred = labelKeys.includes(SYS.starred);
+  let searchChanged = false;
   if (
     search &&
     (search.inInbox !== inInbox || search.isUnread !== isUnread || search.isStarred !== isStarred)
   ) {
-    await ctx.db.patch(search._id, { inInbox, isUnread, isStarred });
+    searchChanged = true;
+    writes.push(ctx.db.patch(search._id, { inInbox, isUnread, isStarred }));
   }
 
-  const rev = await bumpRev(ctx, thread.accountId);
-  await ctx.db.patch(threadId, {
-    labelKeys,
-    split,
-    pendingOpCount: ops.length,
-    deletedPending: visible.deleted,
-    rev,
-    updatedAt: Date.now(),
-  });
+  if (
+    opts?.skipIfUnchanged &&
+    !labelsChanged &&
+    !searchChanged &&
+    sameStrings(thread.labelKeys, labelKeys) &&
+    thread.split === split &&
+    thread.pendingOpCount === ops.length &&
+    thread.deletedPending === visible.deleted
+  ) {
+    return { labelKeys, split, deletedPending: visible.deleted, rev: thread.rev };
+  }
+
+  let rev: number;
+  if (batch?.batchRev !== undefined && batch.account?._id === thread.accountId) {
+    rev = batch.batchRev;
+  } else if (batch?.batchRevByAccount) {
+    let r = batch.batchRevByAccount.get(thread.accountId);
+    if (r === undefined) {
+      r = await bumpRev(ctx, thread.accountId);
+      batch.batchRevByAccount.set(thread.accountId, r);
+    }
+    rev = r;
+  } else {
+    rev = await bumpRev(ctx, thread.accountId);
+  }
+
+  writes.push(
+    ctx.db.patch(threadId, {
+      labelKeys,
+      split,
+      pendingOpCount: ops.length,
+      deletedPending: visible.deleted,
+      rev,
+      updatedAt: Date.now(),
+    }),
+  );
+  await Promise.all(writes);
   return { labelKeys, split, deletedPending: visible.deleted, rev };
 }
 
@@ -187,12 +329,15 @@ export async function previewAction(
   thread: Doc<"threads">,
   account: Doc<"mailAccounts">,
   action: ThreadActionLike,
+  opts?: { applyCtx?: ApplyContext; pendingOps?: Doc<"ops">[] },
 ): Promise<{ before: string[]; after: string[] }> {
-  const ops = await pendingOpsForThread(ctx, thread._id);
+  const [ops, actx] = await Promise.all([
+    opts?.pendingOps !== undefined ? Promise.resolve(opts.pendingOps) : pendingOpsForThread(ctx, thread._id),
+    opts?.applyCtx ? Promise.resolve(opts.applyCtx) : applyContextForAccount(ctx, account),
+  ]);
   const actions = ops.flatMap((o) =>
     o.payload.kind === "thread" ? [o.payload.action as ThreadActionLike] : [],
   );
-  const actx = await applyContextForAccount(ctx, account);
   const before = applyOps(thread.syncedLabelKeys, actions, actx).keys;
   const after = applyOps(thread.syncedLabelKeys, [...actions, action], actx).keys;
   return { before, after };

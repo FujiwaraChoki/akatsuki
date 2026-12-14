@@ -45,7 +45,7 @@ fn group(n: u64) -> String {
 impl Workspace {
     pub(crate) fn render_sync_status(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let waiting = self.store().outbox().map(|o| o.len()).unwrap_or(0);
+        let waiting = self.outbox_count;
         let failed = self.failures.len();
         if waiting == 0 && failed == 0 {
             return None;
@@ -83,12 +83,10 @@ impl Workspace {
 
     pub(crate) fn render_status_pill(&self) -> Option<AnyElement> {
         let syncing: Vec<(String, SyncProgress)> = self
-            .store()
-            .accounts()
-            .unwrap_or_default()
-            .into_iter()
+            .accounts
+            .iter()
             .filter(|a| matches!(a.status, AccountStatus::InitialSync | AccountStatus::Connecting))
-            .map(|a| (a.email, a.progress))
+            .map(|a| (a.email.clone(), a.progress))
             .collect();
         let text = syncing_text(&syncing)?;
         let t = self.theme;

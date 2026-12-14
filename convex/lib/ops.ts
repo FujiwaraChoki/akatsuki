@@ -10,7 +10,13 @@ import {
   inverseAction as sharedInverseAction,
   type ThreadActionLike,
 } from "./model";
-import { previewAction, recomputeThread } from "./threads";
+import {
+  applyContextForAccount,
+  pendingOpsForThread,
+  previewAction,
+  type RecomputeBatchCtx,
+  recomputeThread,
+} from "./threads";
 import type { OpPayload } from "./validators";
 
 export const MAX_ATTEMPTS = { thread: 10, label: 10, delete_draft: 10, send: 5 } as const;
@@ -102,9 +108,18 @@ export async function insertThreadOp(
     action: ThreadActionLike;
     inverseOf?: Id<"ops">;
     labelId?: Id<"labels">;
+    batch?: RecomputeBatchCtx;
+    pendingOps?: Doc<"ops">[];
   },
 ): Promise<Id<"ops">> {
-  const { before, after } = await previewAction(ctx, args.thread, args.account, args.action);
+  const cachedApplyCtx =
+    args.batch?.account?._id === args.account._id && args.batch.applyCtx
+      ? args.batch.applyCtx
+      : args.batch?.applyCtxByAccount?.get(args.account._id);
+  const { before, after } = await previewAction(ctx, args.thread, args.account, args.action, {
+    applyCtx: cachedApplyCtx,
+    pendingOps: args.pendingOps,
+  });
   const effect = diffKeys(before, after);
   const now = Date.now();
   const payload: OpPayload = { kind: "thread", action: args.action };
@@ -137,12 +152,48 @@ export async function enqueueThreadAction(
     clientOpId: string;
     action: ThreadActionLike;
     inverseOf?: Id<"ops">;
+    validated?: { waitForLabel?: Id<"labels"> };
+    batch?: RecomputeBatchCtx;
+    skipRecompute?: boolean;
   },
 ): Promise<{ opId: Id<"ops">; rev: number }> {
-  const { waitForLabel } = await validateThreadAction(ctx, args.account, args.action);
-  if (waitForLabel) await ensureLabelCreate(ctx, args.userId, args.account, waitForLabel);
-  const opId = await insertThreadOp(ctx, { ...args, labelId: waitForLabel });
-  const r = await recomputeThread(ctx, args.thread._id);
+  let waitForLabel: Id<"labels"> | undefined;
+  if (args.validated) {
+    waitForLabel = args.validated.waitForLabel;
+  } else {
+    const v = await validateThreadAction(ctx, args.account, args.action);
+    waitForLabel = v.waitForLabel;
+    if (waitForLabel) await ensureLabelCreate(ctx, args.userId, args.account, waitForLabel);
+  }
+  const batch = args.batch;
+  const cachedApplyCtx =
+    batch?.account?._id === args.account._id && batch.applyCtx
+      ? batch.applyCtx
+      : batch?.applyCtxByAccount?.get(args.account._id);
+  const [existingOps, applyCtx] = await Promise.all([
+    pendingOpsForThread(ctx, args.thread._id),
+    cachedApplyCtx
+      ? Promise.resolve(cachedApplyCtx)
+      : applyContextForAccount(ctx, args.account).then((ac) => {
+          batch?.applyCtxByAccount?.set(args.account._id, ac);
+          return ac;
+        }),
+  ]);
+  const effectiveBatch: RecomputeBatchCtx = batch ?? { account: args.account, applyCtx };
+  const opId = await insertThreadOp(ctx, {
+    ...args,
+    labelId: waitForLabel,
+    batch: effectiveBatch,
+    pendingOps: existingOps,
+  });
+  if (args.skipRecompute) return { opId, rev: 0 };
+  const payload: OpPayload = { kind: "thread", action: args.action };
+  const nextOps = [...existingOps, { _id: opId, payload } as Doc<"ops">];
+  const r = await recomputeThread(ctx, args.thread._id, {
+    batch: effectiveBatch,
+    thread: args.thread,
+    pendingOps: nextOps,
+  });
   return { opId, rev: r?.rev ?? 0 };
 }
 
@@ -152,7 +203,7 @@ export async function enqueueThreadAction(
  * time an action needs it, so the folder is created lazily at the provider (§5.1). Inserted before the
  * thread op that waits for it.
  */
-async function ensureLabelCreate(
+export async function ensureLabelCreate(
   ctx: MutationCtx,
   userId: string,
   account: Doc<"mailAccounts">,

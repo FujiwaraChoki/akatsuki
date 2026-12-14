@@ -60,6 +60,24 @@ impl Backend {
         }
     }
 
+    /// Save to the account profile so all clients use the same name.
+    pub fn save_name(self: &Arc<Self>, name: String) {
+        let Some(r) = self.remote() else {
+            self.toast("Connect to save your name.", false);
+            return;
+        };
+        let me = self.clone();
+        self.rt.spawn(async move {
+            match r.api.update_name(&name).await {
+                Ok(()) => {
+                    me.refresh_me(&r).await;
+                    me.toast("Name saved.", false);
+                }
+                Err(e) => me.toast(safe(&e), false),
+            }
+        });
+    }
+
     /// Sends the device's changed synced settings (`me.updatePrefs`); `Event::PrefsSynced`
     /// reports what the server stored.
     pub fn sync_prefs(self: &Arc<Self>, local: Synced, patch: PrefsPatch) {

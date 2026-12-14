@@ -760,8 +760,46 @@ impl AccountActor {
         cursor.to_updates(|id| sink.label_key(id))
     }
 
+    /// Only the cursor updates that changed relative to `prev`, so `commit` does not send
+    /// redundant `set_cursor` RPCs for folders whose cursor did not advance.
+    fn cursor_updates_diff(&self, prev: Option<&Cursor>, next: &Cursor) -> Vec<CursorUpdate> {
+        let sink = self.sink.clone();
+        match (prev, next) {
+            (Some(Cursor::Gmail { history_id: old }), Cursor::Gmail { history_id: new }) if old == new => Vec::new(),
+            (Some(Cursor::Graph { folders: old }), Cursor::Graph { folders: new }) => new
+                .iter()
+                .filter(|(id, c)| old.get(*id) != Some(*c))
+                .filter_map(|(id, c)| {
+                    Some(CursorUpdate::Folder {
+                        remote_folder_id: id.clone(),
+                        label_key: sink.label_key(id)?,
+                        uid_validity: None,
+                        uid_next: None,
+                        highest_mod_seq: None,
+                        delta_link: c.delta_link.clone(),
+                    })
+                })
+                .collect(),
+            (Some(Cursor::Imap { folders: old }), Cursor::Imap { folders: new }) => new
+                .iter()
+                .filter(|(id, c)| old.get(*id) != Some(*c))
+                .filter_map(|(id, c)| {
+                    Some(CursorUpdate::Folder {
+                        remote_folder_id: id.clone(),
+                        label_key: sink.label_key(id)?,
+                        uid_validity: Some(c.uid_validity),
+                        uid_next: Some(c.uid_next),
+                        highest_mod_seq: c.highest_modseq.map(|m| m.to_string()),
+                        delta_link: None,
+                    })
+                })
+                .collect(),
+            _ => self.cursor_updates(next),
+        }
+    }
+
     /// Commits `cursor` together with `threads`: the first update rides on the last upsert batch,
-    /// the remaining folder cursors follow with `worker.setCursor`.
+    /// the remaining changed folder cursors follow with `worker.setCursor`.
     async fn commit(
         &mut self,
         threads: Vec<akatsuki_providers::FetchedThread>,
@@ -770,7 +808,8 @@ impl AccountActor {
         cursor: Option<&Cursor>,
         first_batch: usize,
     ) -> Result<u32, StepError> {
-        let mut updates = cursor.map(|c| self.cursor_updates(c)).unwrap_or_default().into_iter();
+        let mut updates =
+            cursor.map(|c| self.cursor_updates_diff(self.cursor.as_ref(), c)).unwrap_or_default().into_iter();
         let first = updates.next();
         let upserts = self.sink.to_upserts(&threads);
         let n = upserts.len() as u64;

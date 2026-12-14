@@ -61,10 +61,8 @@ fn field(t: &crate::theme::Theme, f: &Entity<TextField>, window: &Window, cx: &g
 impl Workspace {
     pub(crate) fn labels_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let (accounts, labels) = {
-            let store = self.store();
-            (store.accounts().unwrap_or_default(), store.labels(None).unwrap_or_default())
-        };
+        let accounts = self.accounts.clone();
+        let labels = self.labels.clone();
         let mut page = div().flex().flex_col().child(div().pt(px(12.)).text_color(t.tertiary).child(
             "Labels live in your mailbox (Gmail labels, Outlook categories, IMAP keywords). Folders come from the provider.",
         ));
@@ -100,7 +98,7 @@ impl Workspace {
                         .child(field(&t, &self.forms.label_name, window, cx).flex_1())
                         .child(button(&t, "label-create", "Create", true).on_click(cx.listener(|this, _, _, cx| {
                             let name = this.forms.label_name.read(cx).content.clone();
-                            let accounts = this.store().accounts().unwrap_or_default();
+                            let accounts = &this.accounts;
                             if let Some(a) =
                                 accounts.get(this.forms.label_account.min(accounts.len().saturating_sub(1)))
                             {

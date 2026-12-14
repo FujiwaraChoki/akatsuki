@@ -145,6 +145,11 @@ export function createConvexBackend(env: AppEnv): Backend {
       ? { kind: "move", to: SYS.snoozed }
       : { kind: "modify", add: [SYS.snoozed], remove: [SYS.inbox] };
   };
+  const optimistic = {
+    apply: applyOptimisticUpdate({ contextFor }),
+    undo: undoOptimisticUpdate(contextFor),
+    snooze: snoozeOptimisticUpdate({ contextFor, snoozeActionFor }),
+  };
 
   function Provider({ children }: { children: React.ReactNode }) {
     return (
@@ -407,33 +412,50 @@ export function createConvexBackend(env: AppEnv): Backend {
       return useQuery(api.contacts.search, q === null ? "skip" : { q, limit: 6 });
     },
     useMutations(): Mutations {
-      const apply = useMutation(api.mail.apply).withOptimisticUpdate(applyOptimisticUpdate({ contextFor }));
-      const undo = useMutation(api.mail.undo).withOptimisticUpdate(undoOptimisticUpdate(contextFor));
-      const snooze = useMutation(api.mail.snooze).withOptimisticUpdate(
-        snoozeOptimisticUpdate({ contextFor, snoozeActionFor }),
+      const applyBase = useMutation(api.mail.apply);
+      const apply = useMemo(
+        () => applyBase.withOptimisticUpdate(optimistic.apply),
+        [applyBase, optimistic.apply],
+      );
+      const undoBase = useMutation(api.mail.undo);
+      const undo = useMemo(() => undoBase.withOptimisticUpdate(optimistic.undo), [undoBase, optimistic.undo]);
+      const snoozeBase = useMutation(api.mail.snooze);
+      const snooze = useMemo(
+        () => snoozeBase.withOptimisticUpdate(optimistic.snooze),
+        [snoozeBase, optimistic.snooze],
       );
       const unsnooze = useMutation(api.mail.unsnooze);
       const setReminder = useMutation(api.mail.setReminder);
       const bootstrap = useMutation(api.me.bootstrap);
-      const updatePrefs = useMutation(api.me.updatePrefs).withOptimisticUpdate((store, { patch }) => {
-        const me = store.getQuery(api.me.get, {});
-        if (me)
-          store.setQuery(
-            api.me.get,
-            {},
-            { ...me, profile: { ...me.profile, prefs: { ...me.profile.prefs, ...patch } } },
-          );
-      });
+      const updatePrefsBase = useMutation(api.me.updatePrefs);
+      const updatePrefs = useMemo(
+        () =>
+          updatePrefsBase.withOptimisticUpdate((store, { patch }) => {
+            const me = store.getQuery(api.me.get, {});
+            if (me)
+              store.setQuery(
+                api.me.get,
+                {},
+                { ...me, profile: { ...me.profile, prefs: { ...me.profile.prefs, ...patch } } },
+              );
+          }),
+        [updatePrefsBase],
+      );
       const updateProfile = useMutation(api.me.updateProfile);
-      const ackFailure = useMutation(api.ops.ackFailure).withOptimisticUpdate((store, { opIds }) => {
-        const cur = store.getQuery(api.ops.failures, {});
-        if (cur)
-          store.setQuery(
-            api.ops.failures,
-            {},
-            cur.filter((f) => !opIds.includes(f._id)),
-          );
-      });
+      const ackFailureBase = useMutation(api.ops.ackFailure);
+      const ackFailure = useMemo(
+        () =>
+          ackFailureBase.withOptimisticUpdate((store, { opIds }) => {
+            const cur = store.getQuery(api.ops.failures, {});
+            if (cur)
+              store.setQuery(
+                api.ops.failures,
+                {},
+                cur.filter((f) => !opIds.includes(f._id)),
+              );
+          }),
+        [ackFailureBase],
+      );
       const retryOp = useMutation(api.ops.retry);
       const setSenderPref = useMutation(api.senderPrefs.set);
       const registerDevice = useMutation(api.devices.register);
@@ -444,52 +466,72 @@ export function createConvexBackend(env: AppEnv): Backend {
       const resolveUnknownSend = useMutation(api.sends.resolveUnknown);
       const saveSplit = useMutation(api.splits.save);
       const removeSplit = useMutation(api.splits.remove);
-      const reorderSplits = useMutation(api.splits.reorder).withOptimisticUpdate((store, { order }) => {
-        const cur = store.getQuery(api.splits.list, {});
-        if (cur)
-          store.setQuery(
-            api.splits.list,
-            {},
-            cur.map((s) => ({ ...s, order: Math.max(0, order.indexOf(s._id)) })),
-          );
-      });
+      const reorderSplitsBase = useMutation(api.splits.reorder);
+      const reorderSplits = useMemo(
+        () =>
+          reorderSplitsBase.withOptimisticUpdate((store, { order }) => {
+            const cur = store.getQuery(api.splits.list, {});
+            if (cur)
+              store.setQuery(
+                api.splits.list,
+                {},
+                cur.map((s) => ({ ...s, order: Math.max(0, order.indexOf(s._id)) })),
+              );
+          }),
+        [reorderSplitsBase],
+      );
       const saveRule = useMutation(api.rules.save);
       const removeRule = useMutation(api.rules.remove);
       const saveSnippet = useMutation(api.snippets.save);
       const removeSnippet = useMutation(api.snippets.remove);
       const markSnippetUsed = useMutation(api.snippets.markUsed);
       const createLabel = useMutation(api.labels.create);
-      const renameLabel = useMutation(api.labels.rename).withOptimisticUpdate((store, { labelId, name }) => {
-        const cur = store.getQuery(api.labels.list, {});
-        if (cur)
-          store.setQuery(
-            api.labels.list,
-            {},
-            cur.map((l) => (l._id === labelId ? { ...l, name } : l)),
-          );
-      });
-      const removeLabel = useMutation(api.labels.remove).withOptimisticUpdate((store, { labelId }) => {
-        const cur = store.getQuery(api.labels.list, {});
-        if (cur)
-          store.setQuery(
-            api.labels.list,
-            {},
-            cur.filter((l) => l._id !== labelId),
-          );
-      });
+      const renameLabelBase = useMutation(api.labels.rename);
+      const renameLabel = useMemo(
+        () =>
+          renameLabelBase.withOptimisticUpdate((store, { labelId, name }) => {
+            const cur = store.getQuery(api.labels.list, {});
+            if (cur)
+              store.setQuery(
+                api.labels.list,
+                {},
+                cur.map((l) => (l._id === labelId ? { ...l, name } : l)),
+              );
+          }),
+        [renameLabelBase],
+      );
+      const removeLabelBase = useMutation(api.labels.remove);
+      const removeLabel = useMemo(
+        () =>
+          removeLabelBase.withOptimisticUpdate((store, { labelId }) => {
+            const cur = store.getQuery(api.labels.list, {});
+            if (cur)
+              store.setQuery(
+                api.labels.list,
+                {},
+                cur.filter((l) => l._id !== labelId),
+              );
+          }),
+        [removeLabelBase],
+      );
       const updateIdentity = useMutation(api.identities.update);
       const updateAccount = useMutation(api.accounts.update);
       const setBackfillHorizon = useMutation(api.accounts.setBackfillHorizon);
       const removeAccount = useMutation(api.accounts.remove);
-      const saveAiSettings = useMutation(api.ai.saveSettings).withOptimisticUpdate((store, patch) => {
-        const cur = store.getQuery(api.ai.getSettings, {});
-        if (!cur) return;
-        const { voiceProfile, ...rest } = patch;
-        const next = { ...cur, ...rest };
-        if (voiceProfile === null) delete (next as { voiceProfile?: string }).voiceProfile;
-        else if (voiceProfile !== undefined) next.voiceProfile = voiceProfile;
-        store.setQuery(api.ai.getSettings, {}, next);
-      });
+      const saveAiSettingsBase = useMutation(api.ai.saveSettings);
+      const saveAiSettings = useMemo(
+        () =>
+          saveAiSettingsBase.withOptimisticUpdate((store, patch) => {
+            const cur = store.getQuery(api.ai.getSettings, {});
+            if (!cur) return;
+            const { voiceProfile, ...rest } = patch;
+            const next = { ...cur, ...rest };
+            if (voiceProfile === null) delete (next as { voiceProfile?: string }).voiceProfile;
+            else if (voiceProfile !== undefined) next.voiceProfile = voiceProfile;
+            store.setQuery(api.ai.getSettings, {}, next);
+          }),
+        [saveAiSettingsBase],
+      );
       const removeDevice = useMutation(api.devices.remove);
       const deleteAccount = useMutation(api.me.deleteAccount);
       const claimTriage = useMutation(api.ai.claimTriage);

@@ -150,7 +150,7 @@ describe("write with AI and rewrite", () => {
   });
   it("requires an instruction", () => {
     expect(instructionProblem("  ")).toMatch(/Say what to write/);
-    expect(instructionProblem("x".repeat(2001))).toMatch(/under 2,000/);
+    expect(instructionProblem("x".repeat(2001))).toMatch(/2,000 characters/);
     expect(instructionProblem("Decline politely")).toBeNull();
   });
 });

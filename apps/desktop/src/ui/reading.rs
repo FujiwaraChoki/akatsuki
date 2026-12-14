@@ -118,7 +118,10 @@ impl Workspace {
                 let mut row = div().flex().flex_wrap().gap(px(8.));
                 for (i, r) in replies.iter().enumerate() {
                     let label_text = r.get("label").and_then(|v| v.as_str()).unwrap_or("Reply").to_owned();
-                    let body_text = r.get("body").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                    let body_text = crate::vm::ai::finish_sign_off(
+                        r.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+                        &self.user_name(),
+                    );
                     row = row.child(
                         pill(&t, ("ai-reply", i), label_text, Kind::Secondary)
                             .max_w(px(280.))
@@ -217,17 +220,13 @@ impl Workspace {
 
     pub(crate) fn render_reading(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let t = self.theme;
-        let Some(open) = self.vm.open.clone() else { return div().into_any_element() };
-        let thread = self.store().thread(&open).ok().flatten();
-        let labels = self.store().labels(None).unwrap_or_default();
-        let summary = self.store().summary(&open).ok().flatten();
-        let subject = thread
-            .as_ref()
-            .map(|t| t.subject.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "(no subject)".into());
+        let Some(_open) = self.vm.open.as_deref() else { return div().into_any_element() };
+        let thread = self.open_thread.as_ref();
+        let labels = &self.labels;
+        let summary = self.open_summary.as_ref();
+        let subject =
+            thread.map(|t| t.subject.clone()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no subject)".into());
         let chips: Vec<String> = summary
-            .as_ref()
             .map(|s| {
                 s.label_keys
                     .iter()
@@ -246,13 +245,13 @@ impl Workspace {
         {
             crumb_parts.push(tab.name.clone());
         }
-        if let Some(c) = summary.as_ref().and_then(|s| s.triage.clone()) {
+        if let Some(c) = summary.and_then(|s| s.triage.clone()) {
             crumb_parts.push(triage_label(&c));
         }
         let narrow = !self.three_panes(window);
         let now = akatsuki_core::time::now_ms();
 
-        let accounts = self.store().accounts().unwrap_or_default();
+        let accounts = &self.accounts;
         // The sender's avatar; the user's own messages wear their account's tint.
         let face = |m: &akatsuki_core::convex::MessageMeta, size: f32| {
             let account = accounts.iter().find(|a| a.id == m.account_id).map(|a| a.email.as_str());
@@ -427,7 +426,7 @@ impl Workspace {
                                     ),
                             );
                         }
-                        let images = &r.inline_images;
+                        let images = &r.decoded_images;
                         // The body in ink, with open leading and ~0.8 em between paragraphs.
                         msg = msg.child(
                             div()
@@ -511,7 +510,7 @@ impl Workspace {
             width - akatsuki_tokens::layout::SIDEBAR_WIDTH
         };
         let bar_width = reader_width.min(akatsuki_tokens::layout::CONTENT_MAX_WIDTH) - 36.;
-        let mine = accounts.into_iter().map(|a| a.email).collect::<Vec<_>>();
+        let mine = self.accounts.iter().map(|a| a.email.clone()).collect::<Vec<_>>();
         let target = self
             .thread
             .as_ref()

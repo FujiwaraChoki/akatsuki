@@ -1,6 +1,6 @@
 {
   "id": "thread_brief",
-  "version": 1,
+  "version": 2,
   "tier": "fast",
   "mode": "object",
   "stream": true,

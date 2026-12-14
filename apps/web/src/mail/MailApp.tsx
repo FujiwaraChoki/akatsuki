@@ -98,6 +98,8 @@ const NO_ACCOUNTS: MailAccountView[] = [];
 const NO_LABELS: LabelView[] = [];
 const NO_SPLITS: SplitView[] = [];
 const NO_IDS: ThreadId[] = [];
+const NO_CONTACTS: { email: string; name?: string }[] = [];
+const EMPTY_PALETTE_ITEMS: PaletteItem[] = [];
 const RECENT_KEY = "ak:palette-recent";
 const APP_VERSION = "0.0.0";
 
@@ -191,7 +193,12 @@ export function MailApp({ route, me }: MailAppProps) {
     [accounts, identities],
   );
   const dayStart = useDayStart(tz);
-  const home = useHomeState({ dayStart, ...(accountId && { accountId }), myEmails: homeEmails });
+  const home = useHomeState({
+    dayStart,
+    ...(accountId && { accountId }),
+    myEmails: homeEmails,
+    enabled: isHome,
+  });
   const homeRows = useMemo(() => home.items.map((i) => i.thread), [home.items]);
   const ai = useAi();
 
@@ -306,18 +313,20 @@ export function MailApp({ route, me }: MailAppProps) {
     (v: MailboxView) => routeTo({ name: "mail", view: v, ...(accountId && { accountId }) }),
     [routeTo, accountId],
   );
+  const routeRef = useRef(route);
+  routeRef.current = route;
   const openThread = useCallback(
     (id: string) => {
       setCursor(id);
-      routeTo({ ...route, threadId: id });
+      routeTo({ ...routeRef.current, threadId: id });
     },
-    [route, routeTo, setCursor],
+    [routeTo, setCursor],
   );
   const closeThread = useCallback(() => {
-    const { threadId: _t, ...rest } = route;
+    const { threadId: _t, ...rest } = routeRef.current;
     routeTo(rest as Route);
     queueMicrotask(() => listEl.current?.focus());
-  }, [route, routeTo]);
+  }, [routeTo]);
 
   // Mark a thread read when it opens (once per open).
   const markedRead = useRef<string | null>(null);
@@ -723,7 +732,15 @@ export function MailApp({ route, me }: MailAppProps) {
       r ? { top: r.top, bottom: r.bottom, left: sender ? sender.left : r.left + 24, right: r.right } : null,
     );
   }, [pickerKind]);
-  const onRowAction = (id: string, a: RowAction) => {
+  const onToggleSelect = useCallback((id: string) => {
+    setSelection((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  }, []);
+  const onRowActionImpl = (id: string, a: RowAction) => {
     const row = rowById.get(id as ThreadId);
     if (!row) return;
     if (a === "archive") {
@@ -735,6 +752,9 @@ export function MailApp({ route, me }: MailAppProps) {
         );
     } else setPicker({ kind: a === "snooze" ? "snooze" : "label", rows: [row] });
   };
+  const onRowActionRef = useRef(onRowActionImpl);
+  onRowActionRef.current = onRowActionImpl;
+  const onRowAction = useCallback((id: string, a: RowAction) => onRowActionRef.current(id, a), []);
   // When a dialog closes and focus fell back to the page, the list takes it again, so keys and screen readers
   // keep working (the list announces its active row through aria-activedescendant).
   // Two ticks: a closing dialog gives focus back first (Radix does it in a timeout after the content unmounts,
@@ -816,107 +836,108 @@ export function MailApp({ route, me }: MailAppProps) {
   });
 
   // ───────────── palette ─────────────
-  // Rebuilt every render (a few dozen items), so it always offers exactly what this screen can do.
-  const paletteItems = ((): PaletteItem[] => {
-    const defined = Object.fromEntries(Object.entries(handlers).filter(([, v]) => v !== undefined)) as Record<
-      string,
-      () => void
-    >;
-    const items = paletteItemsFromShortcuts(defined, { platform: ui.platform, keymap: ui.keymap });
-    for (const s of splits)
-      items.push({
-        id: `split:${s._id}`,
-        label: `Go to ${s.name}`,
-        section: "Splits",
-        run: () => go({ kind: "inbox", split: s.labelKey }),
-      });
-    items.push({
-      id: "split:other",
-      label: "Go to Other",
-      section: "Splits",
-      run: () => go({ kind: "inbox", split: SPLIT_OTHER }),
-    });
-    for (const l of visibleLabels(labels))
-      items.push({
-        id: `label:${l._id}`,
-        label: `Go to ${l.name}`,
-        section: "Labels",
-        keywords: ["label"],
-        run: () => go({ kind: "label", labelId: l._id }),
-      });
-    if (accounts.length > 1) {
-      items.push({
-        id: "account:all",
-        label: "Show all accounts",
-        section: "Accounts",
-        run: () => routeTo({ ...route, accountId: undefined, threadId: undefined } as Route),
-      });
-      for (const a of accounts)
+  // Only built while the palette is open, so normal renders never allocate or rank commands.
+  const paletteItems: PaletteItem[] = paletteOpen
+    ? (() => {
+        const defined = Object.fromEntries(
+          Object.entries(handlers).filter(([, v]) => v !== undefined),
+        ) as Record<string, () => void>;
+        const items = paletteItemsFromShortcuts(defined, { platform: ui.platform, keymap: ui.keymap });
+        for (const s of splits)
+          items.push({
+            id: `split:${s._id}`,
+            label: `Go to ${s.name}`,
+            section: "Splits",
+            run: () => go({ kind: "inbox", split: s.labelKey }),
+          });
         items.push({
-          id: `account:${a._id}`,
-          label: `Show only ${a.email}`,
-          section: "Accounts",
-          run: () => routeTo({ ...route, accountId: a._id, threadId: undefined } as Route),
+          id: "split:other",
+          label: "Go to Other",
+          section: "Splits",
+          run: () => go({ kind: "inbox", split: SPLIT_OTHER }),
         });
-    }
-    items.push({
-      id: "account:connect",
-      label: "Connect a mailbox",
-      section: "Accounts",
-      keywords: ["add", "gmail", "outlook", "imap"],
-      run: () => navigate("/onboarding"),
-    });
-    for (const a of accounts.filter((x) => x.status === "reauth_required"))
-      items.push({
-        id: `account:reconnect:${a._id}`,
-        label: `Reconnect ${a.email}`,
-        section: "Accounts",
-        run: () => void reconnect(a),
-      });
-    for (const t of ["light", "dark", "system"] as const)
-      items.push({
-        id: `theme:${t}`,
-        label: `Use ${t === "system" ? "the system" : t} theme`,
-        section: "Appearance",
-        keywords: ["theme", "appearance", `${t} mode`],
-        disabled: theme.pref === t,
-        run: () => setTheme(t),
-      });
-    items.push(
-      {
-        id: "density:compact",
-        label: "Use compact rows",
-        section: "Appearance",
-        keywords: ["density"],
-        disabled: density === "compact",
-        run: () => setDensity("compact"),
-      },
-      {
-        id: "density:comfortable",
-        label: "Use comfortable rows",
-        section: "Appearance",
-        keywords: ["density"],
-        disabled: density === "comfortable",
-        run: () => setDensity("comfortable"),
-      },
-    );
-    if (isSearch && searchArgs)
-      items.push({
-        id: "search:full",
-        label: "Search the full mailbox",
-        section: "Search",
-        run: () => void runFullSearch(),
-      });
-    items.push({
-      id: "session:signout",
-      label: "Sign out",
-      section: "Account",
-      keywords: ["log out", "logout", "sign off"],
-      run: () => void backend.auth.signOut(),
-    });
-    for (const e of extensions()) items.push(...(e.paletteItems?.(commandCtx) ?? []));
-    return items;
-  })();
+        for (const l of visibleLabels(labels))
+          items.push({
+            id: `label:${l._id}`,
+            label: `Go to ${l.name}`,
+            section: "Labels",
+            keywords: ["label"],
+            run: () => go({ kind: "label", labelId: l._id }),
+          });
+        if (accounts.length > 1) {
+          items.push({
+            id: "account:all",
+            label: "Show all accounts",
+            section: "Accounts",
+            run: () => routeTo({ ...route, accountId: undefined, threadId: undefined } as Route),
+          });
+          for (const a of accounts)
+            items.push({
+              id: `account:${a._id}`,
+              label: `Show only ${a.email}`,
+              section: "Accounts",
+              run: () => routeTo({ ...route, accountId: a._id, threadId: undefined } as Route),
+            });
+        }
+        items.push({
+          id: "account:connect",
+          label: "Connect a mailbox",
+          section: "Accounts",
+          keywords: ["add", "gmail", "outlook", "imap"],
+          run: () => navigate("/onboarding"),
+        });
+        for (const a of accounts.filter((x) => x.status === "reauth_required"))
+          items.push({
+            id: `account:reconnect:${a._id}`,
+            label: `Reconnect ${a.email}`,
+            section: "Accounts",
+            run: () => void reconnect(a),
+          });
+        for (const t of ["light", "dark", "system"] as const)
+          items.push({
+            id: `theme:${t}`,
+            label: `Use ${t === "system" ? "the system" : t} theme`,
+            section: "Appearance",
+            keywords: ["theme", "appearance", `${t} mode`],
+            disabled: theme.pref === t,
+            run: () => setTheme(t),
+          });
+        items.push(
+          {
+            id: "density:compact",
+            label: "Use compact rows",
+            section: "Appearance",
+            keywords: ["density"],
+            disabled: density === "compact",
+            run: () => setDensity("compact"),
+          },
+          {
+            id: "density:comfortable",
+            label: "Use comfortable rows",
+            section: "Appearance",
+            keywords: ["density"],
+            disabled: density === "comfortable",
+            run: () => setDensity("comfortable"),
+          },
+        );
+        if (isSearch && searchArgs)
+          items.push({
+            id: "search:full",
+            label: "Search the full mailbox",
+            section: "Search",
+            run: () => void runFullSearch(),
+          });
+        items.push({
+          id: "session:signout",
+          label: "Sign out",
+          section: "Account",
+          keywords: ["log out", "logout", "sign off"],
+          run: () => void backend.auth.signOut(),
+        });
+        for (const e of extensions()) items.push(...(e.paletteItems?.(commandCtx) ?? []));
+        return items;
+      })()
+    : EMPTY_PALETTE_ITEMS;
 
   const rememberRun = (item: PaletteItem) => {
     const next = [item.id, ...recent.filter((x) => x !== item.id)].slice(0, 5);
@@ -930,10 +951,19 @@ export function MailApp({ route, me }: MailAppProps) {
 
   // ───────────── render ─────────────
   const sidebarCounts = useMemo(
-    () => (home.loading ? counts : { ...counts, home: home.items.length }),
-    [counts, home.loading, home.items.length],
+    () => (isHome && !home.loading ? { ...counts, home: home.items.length } : counts),
+    [isHome, counts, home.loading, home.items.length],
   );
-  const homeNow = useMinute();
+  const now = useMinute();
+  const searchContext = useMemo(
+    () => ({
+      contacts: contacts ?? NO_CONTACTS,
+      labels: visibleLabels(labels).map((l) => l.name),
+      splits: splits.map((s) => s.name),
+      recent: lastSearch,
+    }),
+    [contacts, labels, splits, lastSearch],
+  );
   const title = isHome
     ? "Home"
     : isSearch
@@ -1124,12 +1154,7 @@ export function MailApp({ route, me }: MailAppProps) {
               inputRef={searchInput}
               timezone={tz}
               onContactQuery={setContactQ}
-              context={{
-                contacts: contacts ?? [],
-                labels: visibleLabels(labels).map((l) => l.name),
-                splits: splits.map((s) => s.name),
-                recent: lastSearch,
-              }}
+              context={searchContext}
             />
             <Button
               variant="ink"
@@ -1169,7 +1194,7 @@ export function MailApp({ route, me }: MailAppProps) {
               loading={home.loading}
               handled={home.handled}
               cursorId={cursorId}
-              now={homeNow}
+              now={now}
               listRef={listEl}
               onCursor={(id) => {
                 setCursor(id);
@@ -1207,7 +1232,7 @@ export function MailApp({ route, me }: MailAppProps) {
               selected={selection}
               density={density}
               timezone={tz}
-              now={Date.now()}
+              now={now}
               myEmails={myEmails}
               labelsByKey={labelsByKey}
               showSnoozedUntil={
@@ -1216,14 +1241,7 @@ export function MailApp({ route, me }: MailAppProps) {
               ariaLabel={`${title} conversations`}
               empty={empty}
               onActivate={openThread}
-              onToggleSelect={(id) =>
-                setSelection((s) => {
-                  const n = new Set(s);
-                  if (n.has(id)) n.delete(id);
-                  else n.add(id);
-                  return n;
-                })
-              }
+              onToggleSelect={onToggleSelect}
               onRowAction={onRowAction}
               listRef={listEl}
             />

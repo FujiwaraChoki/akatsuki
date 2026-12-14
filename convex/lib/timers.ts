@@ -25,12 +25,14 @@ export async function returnToInbox(
 ): Promise<void> {
   const { thread, account, clientOpId, fromSnooze, markUnread } = args;
   const now = Date.now();
-  await ctx.db.patch(thread._id, {
+  const sortAt = Math.max(thread.lastMessageAt, now);
+  const patch = {
     ...(fromSnooze ? { snoozedUntil: undefined } : { reminderAt: undefined }),
     returnedAt: now,
-    sortAt: Math.max(thread.lastMessageAt, now),
-  });
-  const fresh = (await ctx.db.get(thread._id))!;
+    sortAt,
+  };
+  await ctx.db.patch(thread._id, patch);
+  const fresh: Doc<"threads"> = { ...thread, ...patch };
   if (account.caps.multiLabel) {
     const add = [SYS.inbox, ...(markUnread ? [SYS.unread] : [])];
     const remove = fromSnooze ? [SYS.snoozed] : [];
@@ -48,19 +50,18 @@ export async function returnToInbox(
       thread: fresh,
       clientOpId,
       action: { kind: "move", to: SYS.inbox },
+      skipRecompute: markUnread,
     });
     if (markUnread) {
-      const again = (await ctx.db.get(thread._id))!;
       await enqueueThreadAction(ctx, {
         userId: thread.userId,
         account,
-        thread: again,
+        thread: fresh,
         clientOpId,
         action: { kind: "modify", add: [SYS.unread], remove: [] },
       });
     }
   }
-  await recomputeThread(ctx, thread._id);
 }
 
 export async function activeTimer(ctx: MutationCtx, threadId: Id<"threads">, kind: "snooze" | "reminder") {

@@ -5,7 +5,7 @@
 // Fetching goes through `BodyLoader`: one in-flight thread stream per thread, so opening a thread that is
 // already being prefetched never starts a second request.
 import type { MessageBody, MessageId, ThreadId, WorkerApi } from "../backend/types.ts";
-import { defaultStore, type KvStore } from "../lib/kv.ts";
+import { defaultStore, type KvStore, kvDeleteMany, kvGetMany, kvPutMany } from "../lib/kv.ts";
 
 export const WEB_BODY_CACHE_BYTES = 250 * 1024 * 1024;
 const VERSION_KEY = "ak:sanitizer-version";
@@ -14,6 +14,12 @@ export interface CachedBody {
   body: MessageBody;
   size: number;
   lastAccess: number;
+}
+
+interface CacheMeta {
+  size: number;
+  lastAccess: number;
+  sanitizerVersion: number;
 }
 
 function sizeOf(b: MessageBody): number {
@@ -31,6 +37,11 @@ function readVersion(): number {
 
 export class BodyCache {
   private mem = new Map<string, MessageBody>();
+  /** In-memory LRU metadata index (oldest first), hydrated lazily once from the store. */
+  private index = new Map<string, CacheMeta>();
+  private totalBytes = 0;
+  private hydrated = false;
+  private hydrating: Promise<void> | null = null;
   private store: KvStore<CachedBody>;
   private persist: boolean;
   private capBytes: number;
@@ -45,8 +56,59 @@ export class BodyCache {
 
   /** `prefs.cacheBodiesOnDevice`. Turning it off clears what is on disk. */
   setPersist(persist: boolean) {
-    if (this.persist && !persist) void this.store.clear().catch(() => undefined);
+    if (this.persist && !persist) {
+      this.index.clear();
+      this.totalBytes = 0;
+      this.hydrated = true;
+      void this.store.clear().catch(() => undefined);
+    }
     this.persist = persist;
+  }
+
+  private setMem(id: string, body: MessageBody) {
+    if (this.mem.has(id)) this.mem.delete(id);
+    this.mem.set(id, body);
+    if (this.mem.size > 400) this.mem.delete(this.mem.keys().next().value as string);
+  }
+
+  private recordIndex(id: string, meta: CacheMeta) {
+    const prev = this.index.get(id);
+    if (prev) {
+      this.totalBytes -= prev.size;
+      this.index.delete(id);
+    }
+    this.index.set(id, meta);
+    this.totalBytes += meta.size;
+  }
+
+  private async ensureHydrated(): Promise<void> {
+    if (this.hydrated) return;
+    if (this.hydrating) return this.hydrating;
+    this.hydrating = (async () => {
+      const all = await this.store.entries().catch(() => [] as [string, CachedBody][]);
+      const merged = new Map<string, CacheMeta>();
+      for (const [k, v] of all) {
+        merged.set(k, {
+          size: v.size,
+          lastAccess: v.lastAccess,
+          sanitizerVersion: v.body.sanitizerVersion,
+        });
+      }
+      // Keep any newer in-session metadata updates on top of what was on disk.
+      for (const [k, meta] of this.index) merged.set(k, meta);
+      const sorted = [...merged.entries()].sort((a, b) => a[1].lastAccess - b[1].lastAccess);
+      this.index.clear();
+      let total = 0;
+      for (const [k, meta] of sorted) {
+        this.index.set(k, meta);
+        total += meta.size;
+      }
+      this.totalBytes = total;
+      this.hydrated = true;
+    })().finally(() => {
+      this.hydrating = null;
+    });
+    return this.hydrating;
   }
 
   peek(id: MessageId): MessageBody | undefined {
@@ -55,16 +117,66 @@ export class BodyCache {
 
   async get(id: MessageId): Promise<MessageBody | undefined> {
     const hit = this.mem.get(id);
-    if (hit) return hit;
+    if (hit) {
+      this.setMem(id, hit);
+      const meta = this.index.get(id);
+      if (meta) this.recordIndex(id, { ...meta, lastAccess: Date.now() });
+      return hit;
+    }
     if (!this.persist) return undefined;
     const row = await this.store.get(id).catch(() => undefined);
     if (!row || row.body.sanitizerVersion < this.minVersion) return undefined;
-    this.mem.set(id, row.body);
-    void this.store.put(id, { ...row, lastAccess: Date.now() }).catch(() => undefined);
+    const now = Date.now();
+    this.setMem(id, row.body);
+    this.recordIndex(id, {
+      size: row.size,
+      lastAccess: now,
+      sanitizerVersion: row.body.sanitizerVersion,
+    });
+    void this.store.put(id, { ...row, lastAccess: now }).catch(() => undefined);
     return row.body;
   }
 
-  async put(body: MessageBody): Promise<void> {
+  /** Batched lookup for `BodyLoader.loadThread`: memory first, then one IDB transaction for misses. */
+  async getMany(ids: readonly MessageId[]): Promise<(MessageBody | undefined)[]> {
+    const out: (MessageBody | undefined)[] = new Array(ids.length);
+    const missIdx: number[] = [];
+    const missIds: string[] = [];
+    const now = Date.now();
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const hit = this.mem.get(id);
+      if (hit) {
+        this.setMem(id, hit);
+        const meta = this.index.get(id);
+        if (meta) this.recordIndex(id, { ...meta, lastAccess: now });
+        out[i] = hit;
+      } else if (this.persist) {
+        missIdx.push(i);
+        missIds.push(id);
+      }
+    }
+    if (missIds.length === 0) return out;
+    const rows = await kvGetMany(this.store, missIds).catch(() => [] as (CachedBody | undefined)[]);
+    const touchWrites: [string, CachedBody][] = [];
+    for (let j = 0; j < missIds.length; j++) {
+      const row = rows[j];
+      if (!row || row.body.sanitizerVersion < this.minVersion) continue;
+      const id = missIds[j]!;
+      this.setMem(id, row.body);
+      this.recordIndex(id, {
+        size: row.size,
+        lastAccess: now,
+        sanitizerVersion: row.body.sanitizerVersion,
+      });
+      touchWrites.push([id, { ...row, lastAccess: now }]);
+      out[missIdx[j]!] = row.body;
+    }
+    if (touchWrites.length > 0) void kvPutMany(this.store, touchWrites).catch(() => undefined);
+    return out;
+  }
+
+  async put(body: MessageBody, opts?: { deferEvict?: boolean }): Promise<void> {
     if (body.sanitizerVersion > this.minVersion) {
       // A newer sanitizer invalidates every older cached body.
       this.minVersion = body.sanitizerVersion;
@@ -75,34 +187,44 @@ export class BodyCache {
       }
       for (const [k, b] of this.mem) if (b.sanitizerVersion < this.minVersion) this.mem.delete(k);
     }
-    this.mem.set(body.messageId, body);
-    if (this.mem.size > 400) this.mem.delete(this.mem.keys().next().value as string);
+    this.setMem(body.messageId, body);
     if (!this.persist) return;
-    await this.store
-      .put(body.messageId, { body, size: sizeOf(body), lastAccess: Date.now() })
-      .catch(() => undefined);
-    if (++this.writes % 25 === 0) await this.evict();
+    const size = sizeOf(body);
+    const lastAccess = Date.now();
+    this.recordIndex(body.messageId, {
+      size,
+      lastAccess,
+      sanitizerVersion: body.sanitizerVersion,
+    });
+    await this.store.put(body.messageId, { body, size, lastAccess }).catch(() => undefined);
+    if (++this.writes % 25 === 0) {
+      if (opts?.deferEvict) void this.evict();
+      else await this.evict();
+    }
   }
 
   /** Drops least-recently used entries over the cap, and entries from an older sanitizer. */
   async evict(): Promise<void> {
-    const all = await this.store.entries().catch(() => [] as [string, CachedBody][]);
-    let total = 0;
-    const live: [string, CachedBody][] = [];
-    for (const e of all) {
-      if (e[1].body.sanitizerVersion < this.minVersion) await this.store.delete(e[0]).catch(() => undefined);
-      else {
-        live.push(e);
-        total += e[1].size;
+    await this.ensureHydrated();
+    const toDelete: string[] = [];
+    for (const [k, meta] of this.index) {
+      if (meta.sanitizerVersion < this.minVersion) {
+        toDelete.push(k);
+        this.index.delete(k);
+        this.mem.delete(k);
+        this.totalBytes -= meta.size;
       }
     }
-    live.sort((a, b) => a[1].lastAccess - b[1].lastAccess);
-    for (const [k, v] of live) {
-      if (total <= this.capBytes) break;
-      await this.store.delete(k).catch(() => undefined);
-      this.mem.delete(k);
-      total -= v.size;
+    if (this.totalBytes > this.capBytes) {
+      for (const [k, meta] of this.index) {
+        if (this.totalBytes <= this.capBytes) break;
+        toDelete.push(k);
+        this.index.delete(k);
+        this.mem.delete(k);
+        this.totalBytes -= meta.size;
+      }
     }
+    if (toDelete.length > 0) await kvDeleteMany(this.store, toDelete).catch(() => undefined);
   }
 
   clearMemory() {
@@ -151,8 +273,9 @@ export class BodyLoader {
   ): Promise<void> {
     if (opts.force) this.failedAt.delete(threadId);
     else if (this.errorFor(threadId) !== undefined) return;
+    const cached = await this.cache.getMany(messageIds);
     const missing: MessageId[] = [];
-    for (const id of messageIds) if (!(await this.cache.get(id))) missing.push(id);
+    for (let i = 0; i < messageIds.length; i++) if (!cached[i]) missing.push(messageIds[i]!);
     if (missing.length === 0) {
       this.emit();
       return;
@@ -161,10 +284,12 @@ export class BodyLoader {
     if (running) return running;
     const p = (async () => {
       try {
+        const pendingPuts: Promise<void>[] = [];
         for await (const body of this.worker.threadBodies(threadId)) {
-          await this.cache.put(body);
+          pendingPuts.push(this.cache.put(body, { deferEvict: true }));
           this.emit();
         }
+        await Promise.all(pendingPuts);
         this.failedAt.delete(threadId);
         this.completed.add(threadId);
       } catch (error) {

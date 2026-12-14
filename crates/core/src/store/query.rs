@@ -1,9 +1,9 @@
 //! List and thread reads. These run on the UI thread for every frame that shows a list, so they
 //! only touch indexed columns and decode at most one page of documents.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{OptionalExtension, params_from_iter, types::Value as SqlValue};
+use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 
 use super::{Result, Store};
 use crate::convex::rows::{MessageMeta, ThreadMirror};
@@ -62,8 +62,7 @@ pub struct ThreadSummary {
 }
 
 impl ThreadSummary {
-    fn from_row(doc: &str, visible: &str, overlay: i64) -> Result<Self> {
-        let t: ThreadMirror = serde_json::from_str(doc)?;
+    fn from_mirror(t: ThreadMirror, visible: &str, overlay: i64) -> Result<Self> {
         let keys: Vec<String> = serde_json::from_str(visible)?;
         Ok(Self {
             unread: keys.iter().any(|k| k == "sys:unread"),
@@ -85,6 +84,55 @@ impl ThreadSummary {
             snoozed_until: t.snoozed_until,
         })
     }
+
+    fn from_mirror_ref(t: &ThreadMirror, visible: &str, overlay: i64) -> Result<Self> {
+        let keys: Vec<String> = serde_json::from_str(visible)?;
+        Ok(Self {
+            unread: keys.iter().any(|k| k == "sys:unread"),
+            starred: keys.iter().any(|k| k == "sys:starred"),
+            pending: overlay > 0 || t.pending_op_count > 0,
+            triage: t.triage.as_ref().map(|tr| tr.category.as_str().to_owned()),
+            needs_reply: t.triage.as_ref().is_some_and(|tr| tr.needs_reply),
+            id: t.id.as_str().to_owned(),
+            account_id: t.account_id.as_str().to_owned(),
+            subject: t.subject.clone(),
+            snippet: t.snippet.clone(),
+            last_from: t.last_from.clone(),
+            participants: t.participants.clone(),
+            sort_at: t.sort_at,
+            message_count: t.message_count,
+            draft_count: t.draft_count,
+            label_keys: keys,
+            has_attachments: t.has_attachments,
+            snoozed_until: t.snoozed_until,
+        })
+    }
+
+    fn from_row(doc: &str, visible: &str, overlay: i64) -> Result<Self> {
+        let t: ThreadMirror = serde_json::from_str(doc)?;
+        Self::from_mirror(t, visible, overlay)
+    }
+
+    fn from_row_with_mirror(doc: &str, visible: &str, overlay: i64) -> Result<(Self, ThreadMirror)> {
+        let t: ThreadMirror = serde_json::from_str(doc)?;
+        let summary = Self::from_mirror_ref(&t, visible, overlay)?;
+        Ok((summary, t))
+    }
+}
+
+/// Maximum number of thread ids fetched in a single batched `IN (...)` query.
+const SUMMARY_CHUNK_SIZE: usize = 500;
+
+fn placeholders(n: usize) -> String {
+    let mut s = String::with_capacity(n * 4);
+    for i in 1..=n {
+        if i > 1 {
+            s.push(',');
+        }
+        s.push('?');
+        s.push_str(&i.to_string());
+    }
+    s
 }
 
 impl Store {
@@ -129,26 +177,106 @@ impl Store {
 
     /// Threads with a reminder set, soonest first (the "Reminders" list).
     pub fn reminder_ids(&self, account_id: Option<&str>) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM threads WHERE visible_deleted = 0 AND json_extract(doc, '$.reminderAt') IS NOT NULL
-             AND (?1 IS NULL OR account_id = ?1) ORDER BY json_extract(doc, '$.reminderAt'), id",
-        )?;
-        let ids = stmt.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let ids = match account_id {
+            Some(aid) => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT id FROM threads WHERE visible_deleted = 0 AND reminder_at IS NOT NULL
+                     AND account_id = ?1 ORDER BY reminder_at, id",
+                )?;
+                stmt.query_map([aid], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT id FROM threads WHERE visible_deleted = 0 AND reminder_at IS NOT NULL
+                     ORDER BY reminder_at, id",
+                )?;
+                stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            }
+        };
         Ok(ids)
+    }
+
+    fn fetch_raw_summary_chunk(&self, chunk: &[String]) -> Result<HashMap<String, (String, String, i64)>> {
+        let ph = placeholders(chunk.len());
+        let sql = format!(
+            "SELECT t.id, t.doc, t.visible_keys, COALESCE(o.cnt, 0)
+             FROM threads t
+             LEFT JOIN (
+                 SELECT thread_id, count(*) AS cnt
+                 FROM pending_overlay
+                 WHERE thread_id IN ({ph})
+                 GROUP BY thread_id
+             ) o ON o.thread_id = t.id
+             WHERE t.id IN ({ph})"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))
+        })?;
+        let mut map = HashMap::with_capacity(chunk.len());
+        for row in rows {
+            let (id, val) = row?;
+            map.insert(id, val);
+        }
+        Ok(map)
     }
 
     /// Summaries of the given threads, in the given order; unknown ids are skipped.
     pub fn summaries(&self, ids: &[String]) -> Result<Vec<ThreadSummary>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT doc, visible_keys, (SELECT count(*) FROM pending_overlay o WHERE o.thread_id = t.id)
-             FROM threads t WHERE id = ?1",
-        )?;
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() == 1 {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT doc, visible_keys, (SELECT count(*) FROM pending_overlay o WHERE o.thread_id = t.id)
+                 FROM threads t WHERE id = ?1",
+            )?;
             let row: Option<(String, String, i64)> =
-                stmt.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
-            if let Some((doc, visible, overlay)) = row {
-                out.push(ThreadSummary::from_row(&doc, &visible, overlay)?);
+                stmt.query_row([&ids[0]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            return match row {
+                Some((doc, visible, overlay)) => Ok(vec![ThreadSummary::from_row(&doc, &visible, overlay)?]),
+                None => Ok(Vec::new()),
+            };
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(SUMMARY_CHUNK_SIZE) {
+            let map = self.fetch_raw_summary_chunk(chunk)?;
+            for id in chunk {
+                if let Some((doc, visible, overlay)) = map.get(id) {
+                    out.push(ThreadSummary::from_row(doc, visible, *overlay)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Summaries and server mirrors of the given threads, in the given order; unknown ids are
+    /// skipped. Parses each stored JSON document only once.
+    pub fn summaries_with_mirrors(&self, ids: &[String]) -> Result<Vec<(ThreadSummary, ThreadMirror)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() == 1 {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT doc, visible_keys, (SELECT count(*) FROM pending_overlay o WHERE o.thread_id = t.id)
+                 FROM threads t WHERE id = ?1",
+            )?;
+            let row: Option<(String, String, i64)> =
+                stmt.query_row([&ids[0]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            return match row {
+                Some((doc, visible, overlay)) => {
+                    Ok(vec![ThreadSummary::from_row_with_mirror(&doc, &visible, overlay)?])
+                }
+                None => Ok(Vec::new()),
+            };
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(SUMMARY_CHUNK_SIZE) {
+            let map = self.fetch_raw_summary_chunk(chunk)?;
+            for id in chunk {
+                if let Some((doc, visible, overlay)) = map.get(id) {
+                    out.push(ThreadSummary::from_row_with_mirror(doc, visible, *overlay)?);
+                }
             }
         }
         Ok(out)
@@ -156,7 +284,16 @@ impl Store {
 
     /// One thread's summary.
     pub fn summary(&self, id: &str) -> Result<Option<ThreadSummary>> {
-        Ok(self.summaries(&[id.to_owned()])?.pop())
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT doc, visible_keys, (SELECT count(*) FROM pending_overlay o WHERE o.thread_id = t.id)
+             FROM threads t WHERE id = ?1",
+        )?;
+        let row: Option<(String, String, i64)> =
+            stmt.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        match row {
+            Some((doc, visible, overlay)) => Ok(Some(ThreadSummary::from_row(&doc, &visible, overlay)?)),
+            None => Ok(None),
+        }
     }
 
     /// The server row of a thread.
@@ -188,14 +325,28 @@ impl Store {
         account_id: Option<&str>,
         cap: usize,
     ) -> Result<BTreeMap<String, usize>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT count(*) FROM (SELECT 1 FROM thread_labels
-              WHERE label_key = ?1 AND is_unread = 1 AND (?2 IS NULL OR account_id = ?2) LIMIT ?3)",
-        )?;
         let mut out = BTreeMap::new();
-        for key in keys {
-            let n: i64 = stmt.query_row(rusqlite::params![key, account_id, cap as i64], |r| r.get(0))?;
-            out.insert(key.clone(), usize::try_from(n).unwrap_or(0));
+        match account_id {
+            Some(aid) => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT count(*) FROM (SELECT 1 FROM thread_labels
+                      WHERE label_key = ?1 AND account_id = ?2 AND is_unread = 1 LIMIT ?3)",
+                )?;
+                for key in keys {
+                    let n: i64 = stmt.query_row(params![key, aid, cap as i64], |r| r.get(0))?;
+                    out.insert(key.clone(), usize::try_from(n).unwrap_or(0));
+                }
+            }
+            None => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT count(*) FROM (SELECT 1 FROM thread_labels
+                      WHERE label_key = ?1 AND is_unread = 1 LIMIT ?2)",
+                )?;
+                for key in keys {
+                    let n: i64 = stmt.query_row(params![key, cap as i64], |r| r.get(0))?;
+                    out.insert(key.clone(), usize::try_from(n).unwrap_or(0));
+                }
+            }
         }
         Ok(out)
     }

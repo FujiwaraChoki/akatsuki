@@ -34,7 +34,7 @@ pub mod quota;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,10 +53,10 @@ use self::convert::{
 use self::quota::{AccountQuota, Lane, Method};
 use crate::labels::{SNOOZED_LABEL_NAME, gmail_system_label};
 use crate::{
-    ByteStream, ChangePage, Cursor, FetchDepth, FetchedThread, LabelRole, LabelTarget, MailProvider, OpEffect, OpId,
-    OutgoingMime, ProviderCaps, ProviderError, ProviderKind, ProviderOp, PushKind, RemoteDraftRef, RemoteLabel,
-    RemoteMessageRef, RemoteThreadId, RemoteThreadRef, SentRef, SysLabel, TokenSource, UnixMs, WatchKind, WatchState,
-    WindowPage, WindowRequest,
+    ByteStream, ChangePage, Cursor, FetchDepth, FetchedPart, FetchedThread, LabelRole, LabelTarget, MailProvider,
+    OpEffect, OpId, OutgoingMime, ProviderCaps, ProviderError, ProviderKind, ProviderOp, PushKind, RemoteDraftRef,
+    RemoteLabel, RemoteMessageRef, RemoteThreadId, RemoteThreadRef, SentRef, SysLabel, TokenSource, UnixMs, WatchKind,
+    WatchState, WindowPage, WindowRequest,
 };
 
 pub use akatsuki_search::gmail::{GmailQuery, TranslateError};
@@ -123,7 +123,7 @@ impl Default for GmailConfig {
             list_page_size: 100,
             history_page_size: 500,
             history_pages_per_call: 10,
-            batch_modify_min_threads: 5,
+            batch_modify_min_threads: 2,
             upload_threshold: 4 * 1024 * 1024,
         }
     }
@@ -403,9 +403,15 @@ impl GmailProvider {
         let mut out = Vec::with_capacity(ids.len());
         let mut seen = HashSet::new();
         let ids: Vec<&RemoteThreadId> = ids.iter().filter(|i| seen.insert(i.0.clone())).collect();
-        for chunk in ids.chunks(self.cfg.batch_size.clamp(1, 100)) {
-            let calls: Vec<Call> = chunk.iter().map(|id| self.thread_call(&id.0, depth, lane)).collect();
-            for r in self.client.batch_get(&calls).await? {
+        let chunk_size = self.cfg.batch_size.clamp(1, 100);
+        let chunks: Vec<Vec<Call>> = ids
+            .chunks(chunk_size)
+            .map(|chunk| chunk.iter().map(|id| self.thread_call(&id.0, depth, lane)).collect())
+            .collect();
+        let mut stream =
+            futures::stream::iter(chunks).map(|calls| async move { self.client.batch_get(&calls).await }).buffered(4);
+        while let Some(batch_res) = stream.next().await {
+            for r in batch_res? {
                 match r {
                     Ok(bytes) => {
                         let t: Thread = serde_json::from_slice(&bytes)
@@ -618,17 +624,110 @@ impl GmailProvider {
             Ok(p) => p,
             Err(e) => return fail(e),
         };
+        let by_id: HashMap<String, FetchedThread> =
+            posts.into_iter().map(|p| (p.provider_thread_id.clone(), p)).collect();
         group
             .iter()
             .zip(thread_ids)
             .map(|((op_id, _), tid)| {
-                let post = posts.iter().find(|p| p.provider_thread_id == tid.0).cloned();
+                let post = by_id.get(&tid.0).cloned();
                 (
                     op_id.clone(),
                     post.map(|p| OpEffect::Applied { post: Some(p), created: None }).ok_or(ProviderError::NotFound),
                 )
             })
             .collect()
+    }
+
+    async fn apply_batch_trash(
+        &self,
+        group: &[(OpId, ProviderOp)],
+        untrash: bool,
+    ) -> Vec<(OpId, Result<OpEffect, ProviderError>)> {
+        let tids: Vec<String> = group
+            .iter()
+            .map(|(_, op)| match op {
+                ProviderOp::Trash { thread } | ProviderOp::Untrash { thread } => thread.provider_thread_id.clone(),
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut results: Vec<Result<(), ProviderError>> = vec![Ok(()); group.len()];
+        {
+            let mut stream = futures::stream::iter(tids.iter().cloned().enumerate())
+                .map(|(idx, tid)| async move {
+                    let r = if untrash {
+                        match self.untrash_thread(&tid).await {
+                            Ok(()) => self.modify_thread(&tid, &["INBOX".to_owned()], &[]).await,
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        self.trash_thread(&tid).await
+                    };
+                    (idx, r)
+                })
+                .buffer_unordered(4);
+            while let Some((idx, r)) = stream.next().await {
+                results[idx] = r;
+            }
+        }
+        let ok_tids: Vec<RemoteThreadId> =
+            tids.iter().zip(&results).filter(|(_, r)| r.is_ok()).map(|(t, _)| RemoteThreadId(t.clone())).collect();
+        let posts = if ok_tids.is_empty() {
+            Ok(HashMap::new())
+        } else {
+            self.fetch_threads_lane(&ok_tids, FetchDepth::Metadata, Lane::Sync)
+                .await
+                .map(|v| v.into_iter().map(|p| (p.provider_thread_id.clone(), p)).collect::<HashMap<_, _>>())
+        };
+        group
+            .iter()
+            .zip(tids)
+            .zip(results)
+            .map(|(((op_id, _), tid), res)| {
+                let eff = match (res, &posts) {
+                    (Err(e), _) => Err(e),
+                    (Ok(()), Err(e)) => Err(e.clone()),
+                    (Ok(()), Ok(map)) => map
+                        .get(&tid)
+                        .cloned()
+                        .map(|p| OpEffect::Applied { post: Some(p), created: None })
+                        .ok_or(ProviderError::NotFound),
+                };
+                (op_id.clone(), eff)
+            })
+            .collect()
+    }
+
+    async fn part_content(&self, msg: &RemoteMessageRef, part_id: &str) -> Result<FetchedPart, ProviderError> {
+        let id = &msg.provider_message_id;
+        let call =
+            Call::get(&["messages", id], Method::MessagesGet { full: true }, Lane::Interactive).q("format", "full");
+        let m: Message = self.client.json(&call).await?;
+        if let Some(part) = m.payload.as_ref().and_then(|p| part_by_section(p, part_id)) {
+            let mime_type =
+                if part.mime_type.is_empty() { "application/octet-stream".to_owned() } else { part.mime_type.clone() };
+            let filename = (!part.filename.is_empty()).then(|| part.filename.clone());
+            let body = part.body.clone().unwrap_or_default();
+            if let Some(data) = body.data.as_deref().filter(|d| !d.is_empty()) {
+                let bytes =
+                    decode_b64(data).map_err(|_| ProviderError::Transient("gmail part is not base64".into(), None))?;
+                return Ok(FetchedPart { mime_type, filename, bytes });
+            }
+            if let Some(att) = body.attachment_id.as_deref() {
+                return Ok(FetchedPart { mime_type, filename, bytes: self.get_attachment(id, att).await? });
+            }
+            if body.size == Some(0) {
+                return Ok(FetchedPart { mime_type, filename, bytes: Vec::new() });
+            }
+        }
+        // The structure did not name the part (message/rfc822 children, odd trees): find it in
+        // the raw source with the same parser that assigned the part ids (D-095).
+        let raw = self.raw_bytes(id).await?;
+        match akatsuki_mime::part_content(&raw, part_id) {
+            Ok(Some(p)) => Ok(FetchedPart { mime_type: p.mime_type, filename: p.filename, bytes: p.bytes }),
+            Ok(None) => Err(ProviderError::NotFound),
+            Err(_) => Err(ProviderError::Invalid("message could not be parsed".into())),
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -917,52 +1016,69 @@ impl MailProvider for GmailProvider {
     }
 
     async fn fetch_part(&self, msg: &RemoteMessageRef, part_id: &str) -> Result<ByteStream, ProviderError> {
-        let id = &msg.provider_message_id;
-        let call =
-            Call::get(&["messages", id], Method::MessagesGet { full: true }, Lane::Interactive).q("format", "full");
-        let m: Message = self.client.json(&call).await?;
-        if let Some(part) = m.payload.as_ref().and_then(|p| part_by_section(p, part_id)) {
-            let body = part.body.clone().unwrap_or_default();
-            if let Some(data) = body.data.as_deref().filter(|d| !d.is_empty()) {
-                let bytes =
-                    decode_b64(data).map_err(|_| ProviderError::Transient("gmail part is not base64".into(), None))?;
-                return Ok(one_chunk(bytes));
-            }
-            if let Some(att) = body.attachment_id.as_deref() {
-                return Ok(one_chunk(self.get_attachment(id, att).await?));
-            }
-            if body.size == Some(0) {
-                return Ok(one_chunk(Vec::new()));
-            }
-        }
-        // The structure did not name the part (message/rfc822 children, odd trees): find it in
-        // the raw source with the same parser that assigned the part ids (D-095).
-        let raw = self.raw_bytes(id).await?;
-        match akatsuki_mime::part_content(&raw, part_id) {
-            Ok(Some(p)) => Ok(one_chunk(p.bytes)),
-            Ok(None) => Err(ProviderError::NotFound),
-            Err(_) => Err(ProviderError::Invalid("message could not be parsed".into())),
-        }
+        Ok(one_chunk(self.part_content(msg, part_id).await?.bytes))
+    }
+
+    async fn fetch_part_content(
+        &self,
+        msg: &RemoteMessageRef,
+        part_id: &str,
+    ) -> Result<Option<FetchedPart>, ProviderError> {
+        Ok(Some(self.part_content(msg, part_id).await?))
     }
 
     async fn apply(&self, ops: &[(OpId, ProviderOp)]) -> Vec<(OpId, Result<OpEffect, ProviderError>)> {
         let mut out = Vec::with_capacity(ops.len());
         let mut i = 0;
         while i < ops.len() {
-            let mut j = i + 1;
-            if let Some((_, add, remove)) = Self::batchable(&ops[i].1) {
-                while j < ops.len() && Self::batchable(&ops[j].1).is_some_and(|(_, a, r)| a == add && r == remove) {
+            if let Some((first_thread, add, remove)) = Self::batchable(&ops[i].1) {
+                let mut seen: HashSet<&str> = HashSet::new();
+                seen.insert(first_thread.provider_thread_id.as_str());
+                let mut j = i + 1;
+                while j < ops.len() {
+                    let Some((t, a, r)) = Self::batchable(&ops[j].1) else { break };
+                    if a != add || r != remove || !seen.insert(t.provider_thread_id.as_str()) {
+                        break;
+                    }
                     j += 1;
                 }
-            }
-            if j - i >= self.cfg.batch_modify_min_threads.max(2) {
-                out.extend(self.apply_batch(&ops[i..j]).await);
-            } else {
-                for (id, op) in &ops[i..j] {
-                    out.push((id.clone(), self.apply_one(op).await));
+                if j - i >= self.cfg.batch_modify_min_threads.max(2) {
+                    out.extend(self.apply_batch(&ops[i..j]).await);
+                } else {
+                    for (id, op) in &ops[i..j] {
+                        out.push((id.clone(), self.apply_one(op).await));
+                    }
                 }
+                i = j;
+                continue;
             }
-            i = j;
+            if let ProviderOp::Trash { thread } | ProviderOp::Untrash { thread } = &ops[i].1 {
+                let is_untrash = matches!(&ops[i].1, ProviderOp::Untrash { .. });
+                let mut seen: HashSet<&str> = HashSet::new();
+                seen.insert(thread.provider_thread_id.as_str());
+                let mut j = i + 1;
+                while j < ops.len() {
+                    let next_tid = match (&ops[j].1, is_untrash) {
+                        (ProviderOp::Trash { thread }, false) | (ProviderOp::Untrash { thread }, true) => {
+                            thread.provider_thread_id.as_str()
+                        }
+                        _ => break,
+                    };
+                    if !seen.insert(next_tid) {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j - i >= 2 {
+                    out.extend(self.apply_batch_trash(&ops[i..j], is_untrash).await);
+                } else {
+                    out.push((ops[i].0.clone(), self.apply_one(&ops[i].1).await));
+                }
+                i = j;
+                continue;
+            }
+            out.push((ops[i].0.clone(), self.apply_one(&ops[i].1).await));
+            i += 1;
         }
         out
     }

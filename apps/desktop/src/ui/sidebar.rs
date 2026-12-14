@@ -33,10 +33,8 @@ impl Workspace {
         let t = self.theme;
         let km = self.settings.keymap.keymap();
         let demo = matches!(self.session, SessionState::SignedIn { demo: true, .. });
-        let (labels, accounts) = {
-            let store = self.store();
-            (store.labels(None).unwrap_or_default(), store.accounts().unwrap_or_default())
-        };
+        let labels = &self.labels;
+        let accounts = &self.accounts;
         let mut folders = div().flex().flex_col().gap(px(2.)).mt(px(4.));
         let mut more = div().flex().flex_col().gap(px(2.));
         for (i, f) in Folder::SYSTEM.iter().enumerate() {

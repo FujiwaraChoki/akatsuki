@@ -10,7 +10,7 @@ import { ScrollView, View } from "react-native";
 import { ActionMenu } from "../../../src/components/ActionMenu";
 import { EgressLine } from "../../../src/components/Egress";
 import { Header, HeaderButton } from "../../../src/components/Header";
-import { SheetModal } from "../../../src/components/SheetModal";
+import { SettingsSheet } from "../../../src/components/SettingsSheet";
 import { Button, Field, Label, Row, Screen, Section, Toggle, Txt } from "../../../src/components/ui";
 import { testConnection } from "../../../src/lib/aiTest";
 import { getDeviceId } from "../../../src/lib/device";
@@ -153,109 +153,99 @@ function ProfileEditor({
   };
 
   return (
-    <SheetModal visible presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView
-        style={{ backgroundColor: t.colors.background }}
-        contentContainerStyle={{ padding: t.space[2], gap: t.space[2], paddingBottom: t.space[6] }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Txt variant="title">{choice.title}</Txt>
-        <Txt variant="body" tone="secondary">
-          {choice.description}
-        </Txt>
-        <EgressBadge text={egress.text} local={egress.egress === "device" || egress.egress === "network"} />
-        <Field label="Name" value={d.label} onChangeText={(v) => setD({ ...d, label: v })} />
-        {choice.baseUrl !== "none" ? (
+    <SettingsSheet title={choice.title} onClose={onClose}>
+      <Txt variant="body" tone="secondary">
+        {choice.description}
+      </Txt>
+      <EgressBadge text={egress.text} local={egress.egress === "device" || egress.egress === "network"} />
+      <Field label="Name" value={d.label} onChangeText={(v) => setD({ ...d, label: v })} />
+      {choice.baseUrl !== "none" ? (
+        <Field
+          label={d.kind === "ollama" ? "Ollama address" : "Server address"}
+          value={d.baseUrl}
+          onChangeText={(v) => setD({ ...d, baseUrl: v })}
+          placeholder={choice.baseUrlPlaceholder}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+        />
+      ) : null}
+      {choice.needsKey || d.kind === "openai_compatible" ? (
+        <View style={{ gap: t.space["0_5"] }}>
           <Field
-            label={d.kind === "ollama" ? "Ollama address" : "Server address"}
-            value={d.baseUrl}
-            onChangeText={(v) => setD({ ...d, baseUrl: v })}
-            placeholder={choice.baseUrlPlaceholder}
+            label={choice.needsKey ? "API key" : "API key (optional)"}
+            value={key}
+            onChangeText={setKey}
+            placeholder={hasLocalKey ? "Stored on this phone. Paste to replace." : choice.keyPlaceholder}
+            secureTextEntry
             autoCapitalize="none"
             autoCorrect={false}
-            keyboardType="url"
+            textContentType="password"
           />
-        ) : null}
-        {choice.needsKey || d.kind === "openai_compatible" ? (
-          <View style={{ gap: t.space["0_5"] }}>
-            <Field
-              label={choice.needsKey ? "API key" : "API key (optional)"}
-              value={key}
-              onChangeText={setKey}
-              placeholder={hasLocalKey ? "Stored on this phone. Paste to replace." : choice.keyPlaceholder}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              textContentType="password"
-            />
-            <Txt variant="meta" tone="muted">
-              Kept only in {SECURE_STORE_NAME}. It is never sent to Akatsuki or synced to your other devices.
-            </Txt>
-            {hasLocalKey ? (
-              <Button title="Remove the key from this phone" variant="ghost" compact onPress={forgetKey} />
-            ) : null}
-          </View>
-        ) : null}
-        {d.kind !== "akatsuki" ? (
-          <>
-            <Field
-              label={modelRequired(d.kind) ? "Model" : "Model (optional)"}
-              value={d.model}
-              onChangeText={(v) => setD({ ...d, model: v })}
-              placeholder={defaultModel(d.kind, "default") ?? (d.kind === "ollama" ? "llama3.3" : "model id")}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Field
-              label="Fast model for triage and search (optional)"
-              value={d.fastModel}
-              onChangeText={(v) => setD({ ...d, fastModel: v })}
-              placeholder={defaultModel(d.kind, "fast") ?? "same as above"}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            {canTranscribe(d.kind) ? (
-              <Field
-                label={
-                  d.kind === "openai"
-                    ? "Dictation model (optional)"
-                    : "Dictation model (for a Whisper server)"
-                }
-                value={d.transcriptionModel}
-                onChangeText={(v) => setD({ ...d, transcriptionModel: v })}
-                placeholder={defaultModel(d.kind, "transcription") ?? "whisper-1"}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-            ) : null}
-          </>
-        ) : null}
-        <Row
-          title="Use for all AI features"
-          right={
-            <Toggle
-              accessibilityLabel="Use for all AI features"
-              value={makeDefault}
-              onValueChange={setMakeDefault}
-            />
-          }
-        />
-        <Button title="Test connection" busy={test.busy} onPress={runTest} />
-        {test.result ? (
-          <Txt variant="meta" tone={test.ok ? "secondary" : "error"} accessibilityLiveRegion="polite">
-            {test.result}
+          <Txt variant="meta" tone="muted">
+            Kept only in {SECURE_STORE_NAME}. It is never sent to Akatsuki or synced to your other devices.
           </Txt>
-        ) : null}
-        {problems.map((p) => (
-          <Txt key={p} variant="meta" tone="error">
-            {p}
-          </Txt>
-        ))}
-        <Button title="Save" variant="primary" busy={saving} onPress={submit} />
-        {existing ? <Button title="Remove this provider" variant="ghost" onPress={remove} /> : null}
-        <Button title="Cancel" variant="ghost" onPress={onClose} />
-      </ScrollView>
-    </SheetModal>
+          {hasLocalKey ? (
+            <Button title="Remove the key from this phone" variant="ghost" compact onPress={forgetKey} />
+          ) : null}
+        </View>
+      ) : null}
+      {d.kind !== "akatsuki" ? (
+        <>
+          <Field
+            label={modelRequired(d.kind) ? "Model" : "Model (optional)"}
+            value={d.model}
+            onChangeText={(v) => setD({ ...d, model: v })}
+            placeholder={defaultModel(d.kind, "default") ?? (d.kind === "ollama" ? "llama3.3" : "model id")}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Field
+            label="Fast model for triage and search (optional)"
+            value={d.fastModel}
+            onChangeText={(v) => setD({ ...d, fastModel: v })}
+            placeholder={defaultModel(d.kind, "fast") ?? "same as above"}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {canTranscribe(d.kind) ? (
+            <Field
+              label={
+                d.kind === "openai" ? "Dictation model (optional)" : "Dictation model (for a Whisper server)"
+              }
+              value={d.transcriptionModel}
+              onChangeText={(v) => setD({ ...d, transcriptionModel: v })}
+              placeholder={defaultModel(d.kind, "transcription") ?? "whisper-1"}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          ) : null}
+        </>
+      ) : null}
+      <Row
+        title="Use for all AI features"
+        right={
+          <Toggle
+            accessibilityLabel="Use for all AI features"
+            value={makeDefault}
+            onValueChange={setMakeDefault}
+          />
+        }
+      />
+      <Button title="Test connection" busy={test.busy} onPress={runTest} />
+      {test.result ? (
+        <Txt variant="meta" tone={test.ok ? "secondary" : "error"} accessibilityLiveRegion="polite">
+          {test.result}
+        </Txt>
+      ) : null}
+      {problems.map((p) => (
+        <Txt key={p} variant="meta" tone="error">
+          {p}
+        </Txt>
+      ))}
+      <Button title="Save" variant="primary" busy={saving} onPress={submit} />
+      {existing ? <Button title="Remove this provider" variant="ghost" onPress={remove} /> : null}
+    </SettingsSheet>
   );
 }
 

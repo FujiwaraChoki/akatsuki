@@ -1,3 +1,4 @@
+import { promptVersion } from "@akatsuki/prompts";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -748,7 +749,7 @@ describe("service identity and config", () => {
 
 describe("managed AI charges what was streamed (D-406)", () => {
   const composeBody = JSON.stringify({
-    promptVersion: 1,
+    promptVersion: promptVersion("compose"),
     vars: { instruction: "hi", transcript: null, draft: null, voice: null, userName: "Sam" },
   });
   // 40 deltas of 100 characters, then a finish with usage that the client never waits for.

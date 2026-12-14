@@ -38,10 +38,13 @@ CREATE TABLE IF NOT EXISTS threads (
     sort_at INTEGER NOT NULL,
     visible_keys TEXT NOT NULL,
     visible_deleted INTEGER NOT NULL,
+    reminder_at INTEGER,
     doc TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS threads_account ON threads(account_id);
 CREATE INDEX IF NOT EXISTS threads_sort ON threads(sort_at DESC);
+CREATE INDEX IF NOT EXISTS threads_reminder ON threads(reminder_at, id) WHERE visible_deleted = 0 AND reminder_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS threads_reminder_account ON threads(account_id, reminder_at, id) WHERE visible_deleted = 0 AND reminder_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS thread_labels (
     thread_id TEXT NOT NULL,
     account_id TEXT NOT NULL,
@@ -50,8 +53,11 @@ CREATE TABLE IF NOT EXISTS thread_labels (
     is_unread INTEGER NOT NULL,
     PRIMARY KEY (thread_id, label_key)
 );
-CREATE INDEX IF NOT EXISTS thread_labels_list ON thread_labels(label_key, sort_at DESC);
-CREATE INDEX IF NOT EXISTS thread_labels_account ON thread_labels(account_id, label_key, sort_at DESC);
+DROP INDEX IF EXISTS thread_labels_list;
+DROP INDEX IF EXISTS thread_labels_account;
+CREATE INDEX IF NOT EXISTS thread_labels_list_cov ON thread_labels(label_key, sort_at DESC, thread_id DESC);
+CREATE INDEX IF NOT EXISTS thread_labels_account_cov ON thread_labels(account_id, label_key, sort_at DESC, thread_id DESC);
+CREATE INDEX IF NOT EXISTS thread_labels_unread ON thread_labels(label_key, account_id) WHERE is_unread = 1;
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL,
@@ -77,6 +83,7 @@ CREATE TABLE IF NOT EXISTS pending_overlay (
 );
 CREATE INDEX IF NOT EXISTS overlay_thread ON pending_overlay(thread_id, seq);
 CREATE INDEX IF NOT EXISTS overlay_op ON pending_overlay(client_op_id);
+CREATE INDEX IF NOT EXISTS pending_overlay_account ON pending_overlay(account_id);
 CREATE TABLE IF NOT EXISTS op_effects (
     client_op_id TEXT NOT NULL,
     thread_id TEXT NOT NULL,
@@ -86,6 +93,7 @@ CREATE TABLE IF NOT EXISTS op_effects (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (client_op_id, thread_id)
 );
+CREATE INDEX IF NOT EXISTS op_effects_created ON op_effects(created_at);
 CREATE TABLE IF NOT EXISTS outbox (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     client_op_id TEXT NOT NULL UNIQUE,
@@ -104,7 +112,8 @@ CREATE TABLE IF NOT EXISTS bodies (
     fetched_at INTEGER NOT NULL,
     last_access INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS bodies_lru ON bodies(last_access);
+DROP INDEX IF EXISTS bodies_lru;
+CREATE INDEX IF NOT EXISTS bodies_lru_cov ON bodies(last_access, size, message_id);
 CREATE TABLE IF NOT EXISTS ai_cache (
     key TEXT PRIMARY KEY,
     output_json TEXT NOT NULL,

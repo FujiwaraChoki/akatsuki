@@ -11,12 +11,15 @@ const SLACK = 4;
 
 export function MessageFrame({
   html,
+  measureHtml,
   syncOrigin,
   title,
   mode = "light",
   paper = false,
 }: {
   html: string;
+  /** Pre-computed `measurementHtml(html)` from `prepareHtml` to avoid a redundant DOMParser pass. */
+  measureHtml?: string;
   syncOrigin: string | null;
   title: string;
   /** Dark only for messages that set no colours of their own (`isPlainLooking`, D-399). */
@@ -37,7 +40,7 @@ export function MessageFrame({
     host.setAttribute("aria-hidden", "true");
     (host as HTMLElement & { inert: boolean }).inert = true;
     const root = host.attachShadow({ mode: "closed" });
-    root.innerHTML = `<style>${frameCss(".m", "light", paper)}</style><div class="m">${measurementHtml(html)}</div>`;
+    root.innerHTML = `<style>${frameCss(".m", "light", paper)}</style><div class="m">${measureHtml ?? measurementHtml(html)}</div>`;
     const body = root.querySelector(".m") as HTMLElement;
     document.body.appendChild(host);
     const measure = () => {
@@ -59,7 +62,7 @@ export function MessageFrame({
       ro?.disconnect();
       host.remove();
     };
-  }, [html, paper]);
+  }, [html, measureHtml, paper]);
 
   return (
     <iframe

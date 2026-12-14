@@ -12,6 +12,12 @@ export function searchNow(now: number): number {
 export const SEARCH_DEBOUNCE_MS = 250;
 export const MAX_QUERY_LENGTH = 500;
 
+/** Later local pages can contain hits the provider returned before they loaded. */
+export function additionalHits(local: readonly string[], provider: readonly string[]): string[] {
+  const known = new Set(local);
+  return [...new Set(provider)].filter((id) => !known.has(id)).slice(0, 30);
+}
+
 export interface Chip {
   label: string;
   negated: boolean;

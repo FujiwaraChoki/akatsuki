@@ -29,14 +29,24 @@ export async function prefetchInbox(
     if (Date.now() - last < EVERY_MS) return 0;
     await kvSet(KEY, Date.now());
     const ids: string[] = [];
-    for (const threadId of threadIds.slice(0, MAX_THREADS)) {
-      const t = await convex.query(api.mail.getThread, { threadId: threadId as Id<"threads"> });
-      const newest = t.messages
-        .filter((m) => !m.isDraft)
-        .slice(-4)
-        .map((m) => m._id as string);
-      ids.push(...newest);
-      if (ids.length >= MAX_BODIES) break;
+    const slice = threadIds.slice(0, MAX_THREADS);
+    const CONCURRENCY = 5;
+    for (let i = 0; i < slice.length && ids.length < MAX_BODIES; i += CONCURRENCY) {
+      const chunk = slice.slice(i, i + CONCURRENCY);
+      const details = await Promise.all(
+        chunk.map((threadId) =>
+          convex.query(api.mail.getThread, { threadId: threadId as Id<"threads"> }).catch(() => null),
+        ),
+      );
+      for (const t of details) {
+        if (!t) continue;
+        const newest = t.messages
+          .filter((m) => !m.isDraft)
+          .slice(-4)
+          .map((m) => m._id as string);
+        ids.push(...newest);
+        if (ids.length >= MAX_BODIES) break;
+      }
     }
     const have = await cachedIds(ids);
     const missing = ids.filter((id) => !have.has(id)).slice(0, MAX_BODIES);

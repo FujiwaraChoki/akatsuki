@@ -1,27 +1,33 @@
 // Compose, reply, forward (§7.3, §10.1–10.3). Autosave every 2 s to the provider draft through the worker; the local
 // copy in SQLite lets Undo reopen the composer. Send closes at once with "Sending… Undo"; Send later schedules.
 // Writing help (§12): Write with AI and Rewrite stream into the body with Undo; Dictate records and transcribes
-// with the user's dictation route; snippets insert from a picker or by typing `;shortcut` (D-295). Every AI
-// surface shows where its data goes.
+// with the user's dictation route; snippets insert from a picker or by typing `;shortcut` (D-295). Each completed edit can be undone.
 
 import { AiFeatureError, writeVars } from "@akatsuki/ai";
+import { finishSignOff, senderName } from "@akatsuki/ai/sender";
 import type { Id } from "@akatsuki/convex";
 import { api } from "@akatsuki/convex";
 import { applySnippet, snippetForTrigger, snippetTrigger } from "@akatsuki/mail-model/snippets";
 import { formatKeys, getShortcut, keysFor } from "@akatsuki/shortcuts";
 import { WireError } from "@akatsuki/wire";
 import { useMutation, useQuery } from "convex/react";
+import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams, usePreventRemove } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
-  KeyboardAvoidingView,
+  Keyboard,
+  type KeyboardEvent,
+  type LayoutChangeEvent,
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
-  TextInput,
+  type TextInputInstance,
+  useWindowDimensions,
   View,
+  type ViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionMenu } from "../../src/components/ActionMenu";
@@ -35,7 +41,7 @@ import { SheetModal } from "../../src/components/SheetModal";
 import { type SnippetRow, SnippetSheet } from "../../src/components/SnippetSheet";
 import { TimePicker } from "../../src/components/TimePicker";
 import { Toolbar, ToolbarButton } from "../../src/components/Toolbar";
-import { Button, Chip, NO_OUTLINE, Screen, Spinner, Txt } from "../../src/components/ui";
+import { AppTextInput, Button, Chip, NO_OUTLINE, Screen, Spinner, Txt } from "../../src/components/ui";
 import { aiStatusText, streamTextFeature, useAiEnv } from "../../src/lib/ai";
 import {
   type PickedFile,
@@ -53,11 +59,18 @@ import { newClientId } from "../../src/lib/ids";
 import { useMemory } from "../../src/lib/memory";
 import { useKeyboard, useShortcuts } from "../../src/state/keyboard";
 import { useMail } from "../../src/state/mail";
-import { composeKey, saveLocalCompose, startSend, toDraftContent } from "../../src/state/sendQueue";
+import {
+  composeKey,
+  reopenCompose,
+  saveLocalCompose,
+  startSend,
+  toDraftContent,
+} from "../../src/state/sendQueue";
 import { showToast } from "../../src/state/toasts";
 import { useTheme } from "../../src/theme/ThemeProvider";
 import { correspondentsFor, personOf, threadPeople } from "../../src/vm/assistant";
 import {
+  type Addr,
   AUTOSAVE_MS,
   addAttachment,
   attachmentsOf,
@@ -65,9 +78,11 @@ import {
   commitPending,
   composeFromThread,
   draftSignature,
+  editRecipient,
   emptyCompose,
   hasCcOrBcc,
   isBlank,
+  parseAddress,
   removeAttachment,
   removeRecipient,
   updateAttachment,
@@ -82,11 +97,70 @@ import {
   writeEdit,
 } from "../../src/vm/composeAi";
 import { insertTranscript } from "../../src/vm/dictation";
+import {
+  completeProviderDraft,
+  type DraftProgress,
+  draftRevision,
+  draftStatusText,
+} from "../../src/vm/draftStatus";
 import { displayName, fileSize } from "../../src/vm/format";
+import { focusedFieldOffset, sheetKeyboardInset } from "../../src/vm/keyboardLayout";
 import { sendLaterPresets } from "../../src/vm/snooze";
 import { threadForAi } from "../../src/vm/threadAi";
 
 type Field = "to" | "cc" | "bcc";
+type ComposeField = Field | "subject" | "body";
+
+// Measure in window coordinates so a centered iPad sheet only moves by the
+// overlapping part of the keyboard. Its frame also changes between input types.
+function useSheetKeyboard() {
+  const frame = useRef<ViewInstance>(null);
+  const [overlap, setOverlap] = useState(0);
+  const measurement = useRef(0);
+  const update = useCallback((event?: KeyboardEvent) => {
+    if (Platform.OS !== "ios") return;
+    const keyboard = event?.endCoordinates ?? Keyboard.metrics();
+    if (!keyboard) return;
+    const id = ++measurement.current;
+    frame.current?.measureInWindow((_, top, _width, height) => {
+      if (id !== measurement.current) return;
+      if (event?.duration) Keyboard.scheduleLayoutAnimation(event);
+      setOverlap(sheetKeyboardInset({ y: top, height }, keyboard));
+    });
+  }, []);
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
+    const show = Keyboard.addListener("keyboardWillShow", update);
+    const change = Keyboard.addListener("keyboardWillChangeFrame", update);
+    const shown = Keyboard.addListener("keyboardDidShow", () => update());
+    const hide = Keyboard.addListener("keyboardWillHide", (event) => {
+      measurement.current++;
+      Keyboard.scheduleLayoutAnimation(event);
+      setOverlap(0);
+    });
+    return () => {
+      show.remove();
+      change.remove();
+      shown.remove();
+      hide.remove();
+    };
+  }, [update]);
+  return { frame, overlap, update };
+}
+
+/** Continue the toolbar background behind the rounded corners of the docked keyboard.
+ * This layer spans the entire screen, including the Duo's side safe area. */
+function KeyboardBackdrop({ height }: { height: number }) {
+  const t = useTheme();
+  if (!height) return null;
+  const base = t.mode === "dark" ? "#25262A" : "#E2E3E9";
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}>
+      <LinearGradient colors={[t.colors.background, base]} style={{ height: 84 }} />
+      <View style={{ height, backgroundColor: base }} />
+    </View>
+  );
+}
 
 function ComposeAction({
   label,
@@ -139,6 +213,9 @@ function RecipientField({
   state,
   setState,
   onFocus,
+  onNext,
+  onLayout,
+  inputRef,
   autoFocus,
 }: {
   field: Field;
@@ -146,89 +223,165 @@ function RecipientField({
   state: ComposeState;
   setState: (f: (s: ComposeState) => ComposeState) => void;
   onFocus: () => void;
+  onNext: () => void;
+  onLayout: (event: LayoutChangeEvent) => void;
+  inputRef: RefObject<TextInputInstance | null>;
   autoFocus?: boolean;
 }) {
   const t = useTheme();
+  const [checked, setChecked] = useState(false);
+  const invalid = checked && !!state.pending[field].trim();
+  const commit = () => {
+    setChecked(true);
+    setState((s) => commitPending(s, field));
+  };
+  function inspect(a: Addr) {
+    const remove = {
+      text: "Remove recipient",
+      style: "destructive" as const,
+      onPress: () => setState((s) => removeRecipient(s, field, a.email)),
+    };
+    const cancel = { text: "Cancel", style: "cancel" as const };
+    if (Platform.OS === "web") {
+      if (window.confirm(`Remove ${a.email}?`)) remove.onPress();
+      return;
+    }
+    if (Platform.OS !== "ios") {
+      Alert.alert(a.name ?? "Recipient", a.email, [cancel, remove]);
+      return;
+    }
+    Alert.prompt(
+      "Edit recipient",
+      a.name,
+      [
+        cancel,
+        remove,
+        {
+          text: "Save",
+          onPress: (value) => {
+            const address = parseAddress(value ?? "");
+            if (!address) {
+              showToast({
+                id: "recipient-error",
+                text: "Invalid email. Kept the original address.",
+                tone: "error",
+              });
+              return;
+            }
+            setState((s) => editRecipient(s, field, a.email, address));
+          },
+        },
+      ],
+      "plain-text",
+      a.email,
+      "email-address",
+    );
+  }
+
   return (
     <View
+      onLayout={onLayout}
       style={{
         flexDirection: "row",
-        flexWrap: "wrap",
-        alignItems: "center",
+        alignItems: "flex-start",
         gap: 6,
         marginHorizontal: 20,
         paddingVertical: 5,
         minHeight: 54,
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: t.colors.borderSubtle,
+        borderBottomColor: invalid ? t.colors.accentText : t.colors.borderSubtle,
       }}
     >
-      <Txt variant="reading" tone="muted" style={{ minWidth: 32 }}>
-        {label}
-      </Txt>
-      {state[field].map((a) => (
-        <Pressable
-          key={a.email}
-          accessibilityRole="button"
-          accessibilityLabel={`Remove ${displayName(a)}`}
-          accessibilityHint={a.email}
-          onPress={() => setState((s) => removeRecipient(s, field, a.email))}
-          style={({ pressed }) => ({
-            minHeight: 44,
-            maxWidth: "100%",
-            flexDirection: "row",
-            alignItems: "center",
-            opacity: pressed ? 0.5 : 1,
-          })}
-        >
-          <View
-            style={{
-              alignItems: "center",
-              flexDirection: "row",
-              backgroundColor: t.colors.surface,
-              borderRadius: t.radius.full,
-              padding: 3,
-              paddingRight: 10,
-              gap: 7,
-              maxWidth: "100%",
-            }}
+      <Pressable
+        accessible={false}
+        hitSlop={6}
+        onPress={() => inputRef.current?.focus()}
+        style={{ minWidth: 32, minHeight: 44, justifyContent: "center" }}
+      >
+        <Txt variant="reading" tone="muted">
+          {label}
+        </Txt>
+      </Pressable>
+      <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 4 }}>
+        {state[field].map((a) => (
+          <Pressable
+            key={a.email}
+            accessibilityRole="button"
+            accessibilityLabel={a.name ? `${a.name}, ${a.email}` : a.email}
+            accessibilityHint={Platform.OS === "ios" ? "Edit or remove recipient" : "Review recipient"}
+            onPress={() => inspect(a)}
+            style={({ pressed }) => ({
+              minHeight: 44,
+              maxWidth: "86%",
+              justifyContent: "center",
+              opacity: pressed ? 0.5 : 1,
+            })}
           >
-            <SenderAvatar name={displayName(a)} email={a.email} size={26} />
-            <Txt variant="body" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {displayName(a)}
-            </Txt>
-            <Icon name="close" size={11} color={t.colors.muted} />
-          </View>
-        </Pressable>
-      ))}
-      <TextInput
-        accessibilityLabel={`${label} recipients`}
-        value={state.pending[field]}
-        onChangeText={(v) => {
-          setState((s) => {
-            const next = { ...s, pending: { ...s.pending, [field]: v } };
-            return /[,;\n]\s*$/.test(v) ? commitPending(next, field) : next;
-          });
-        }}
-        onBlur={() => setState((s) => commitPending(s, field))}
-        onSubmitEditing={() => setState((s) => commitPending(s, field))}
-        onFocus={onFocus}
-        autoFocus={autoFocus}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="email-address"
-        textContentType="emailAddress"
-        submitBehavior="submit"
-        placeholder={field === "to" && !state.to.length ? "Email address" : undefined}
-        placeholderTextColor={t.colors.muted}
-        selectionColor={t.colors.dawn}
-        cursorColor={t.colors.dawn}
-        style={[
-          t.text.reading,
-          { flex: 1, minWidth: state[field].length ? 32 : 110, minHeight: 44, color: t.colors.text },
-          NO_OUTLINE,
-        ]}
-      />
+            <View
+              style={{
+                alignItems: "center",
+                flexDirection: "row",
+                backgroundColor: t.colors.surface,
+                borderRadius: t.radius.full,
+                padding: 3,
+                paddingRight: 9,
+                gap: 6,
+              }}
+            >
+              <SenderAvatar name={displayName(a)} email={a.email} size={26} />
+              <Txt variant="body" numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1 }}>
+                {a.name?.trim() ? displayName(a) : a.email}
+              </Txt>
+              <Icon name="chevron-down" size={10} color={t.colors.muted} />
+            </View>
+          </Pressable>
+        ))}
+        <AppTextInput
+          ref={inputRef}
+          accessibilityLabel={`${label} recipients`}
+          value={state.pending[field]}
+          onChangeText={(v) => {
+            const separated = /[,;\n]\s*$/.test(v);
+            setChecked(separated);
+            setState((s) => {
+              const next = { ...s, pending: { ...s.pending, [field]: v } };
+              return separated ? commitPending(next, field) : next;
+            });
+          }}
+          onBlur={commit}
+          onSubmitEditing={() => {
+            commit();
+            if (!commitPending(state, field).pending[field].trim()) onNext();
+          }}
+          onFocus={onFocus}
+          autoFocus={autoFocus}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="email-address"
+          textContentType="emailAddress"
+          submitBehavior="submit"
+          returnKeyType="next"
+          placeholder={field === "to" && !state.to.length ? "Email address" : undefined}
+          placeholderTextColor={t.colors.muted}
+          selectionColor={t.colors.dawn}
+          cursorColor={t.colors.dawn}
+          style={[
+            t.text.reading,
+            { flex: 1, minWidth: state.pending[field] ? 92 : 16, minHeight: 44, color: t.colors.text },
+            NO_OUTLINE,
+          ]}
+        />
+        {invalid ? (
+          <Txt
+            variant="meta"
+            tone="error"
+            accessibilityRole="alert"
+            style={{ width: "100%", paddingBottom: 4 }}
+          >
+            Enter a valid email address.
+          </Txt>
+        ) : null}
+      </View>
       {field === "to" && !hasCcOrBcc(state) ? (
         <Pressable
           accessibilityRole="button"
@@ -266,16 +419,45 @@ export default function Compose() {
   );
   const discardDraft = useMutation(api.drafts.discard);
   const [state, setStateRaw] = useState<ComposeState | null>(null);
-  const [focus, setFocus] = useState<Field | "subject" | "body">("to");
+  const [focus, setFocus] = useState<ComposeField>("to");
+  const to = useRef<TextInputInstance>(null);
+  const cc = useRef<TextInputInstance>(null);
+  const bcc = useRef<TextInputInstance>(null);
+  const subject = useRef<TextInputInstance>(null);
+  const body = useRef<TextInputInstance>(null);
+  const sheetKeyboard = useSheetKeyboard();
+  const { width, height, fontScale } = useWindowDimensions();
+  const short = height - sheetKeyboard.overlap < 300;
+  const scroll = useRef<ScrollViewInstance>(null);
+  const scrollY = useRef(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const selection = useRef({ start: 0, end: 0 });
+  const stateRef = useRef<ComposeState | null>(null);
+  const fields = useRef<Partial<Record<ComposeField, { y: number; height: number }>>>({});
+  // Changing fields with Next leaves the keyboard open. Scroll only enough to show
+  // the focused field, including after recipients wrap or the keyboard resizes.
+  const revealField = useCallback(() => {
+    const box = fields.current[focus];
+    if (!box) return;
+    // UIKit reveals the tapped line. Wrapping text earlier in a long draft
+    // must not pull the viewport back to the bottom on each layout change.
+    if (focus === "body" && selection.current.end < (stateRef.current?.text.length ?? 0)) return;
+    const y = focusedFieldOffset(box, scrollY.current, viewportHeight);
+    if (Math.abs(y - scrollY.current) > 1) scroll.current?.scrollTo({ y, animated: true });
+  }, [focus, viewportHeight]);
+  useEffect(revealField, [revealField]);
+  const fieldLayout = (field: ComposeField) => (e: LayoutChangeEvent) => {
+    fields.current[field] = e.nativeEvent.layout;
+    if (field === focus) revealField();
+  };
   const [later, setLater] = useState(false);
   const [fromMenu, setFromMenu] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [draftProgress, setDraftProgress] = useState<DraftProgress | null>(null);
   const [sheet, setSheet] = useState<null | "more" | "ai" | "snippets" | "dictate">(null);
   const [aiRun, setAiRun] = useState<{ edit: AiEdit; controller: AbortController } | null>(null);
   const [aiUndo, setAiUndo] = useState<string | null>(null);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | null>(null);
-  const selection = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const [cursorAt, setCursorAt] = useState(0);
   const ai = useAiEnv();
   const memory = useMemory();
@@ -283,7 +465,8 @@ export default function Compose() {
   const markSnippetUsed = useMutation(api.snippets.markUsed);
   const deviceId = useRef<string | null>(null);
   const savedSig = useRef<string>("");
-  const stateRef = useRef<ComposeState | null>(null);
+  const syncingRevision = useRef<string | null>(null);
+  const restoredRevision = useRef<string | null>(null);
 
   const setState = useCallback((f: (s: ComposeState) => ComposeState) => {
     setStateRaw((s) => {
@@ -312,7 +495,10 @@ export default function Compose() {
             mail.defaultIdentity?.email ?? null,
           );
         stateRef.current = s;
-        savedSig.current = draftSignature(s);
+        if (saved) {
+          restoredRevision.current = draftRevision(saved);
+          setDraftProgress({ revision: restoredRevision.current, phase: "local" });
+        }
         setStateRaw(s);
       });
       return;
@@ -366,46 +552,74 @@ export default function Compose() {
     setState((s) => (s.accountId ? s : { ...s, accountId: id.accountId as string, identityEmail: id.email }));
   }, [mail.defaultIdentity, state, setState]);
 
-  const signature = state ? draftSignature(state) : "";
+  const revision = useMemo(() => (state ? draftRevision(state) : ""), [state]);
+  const draftStatus = draftStatusText(revision, draftProgress);
 
-  const save = useCallback(async (): Promise<void> => {
-    const s = stateRef.current;
-    if (!s || isBlank(s) || !s.accountId || !s.identityEmail || !deviceId.current) return;
-    const sig = draftSignature(s);
-    await saveLocalCompose(s);
-    if (sig === savedSig.current) return;
-    setSaving(true);
-    try {
-      const saved = await requireWorker().putDraft(s.clientDraftId, {
-        baseVersion: s.baseVersion,
-        draft: toDraftContent(s),
-        deviceId: deviceId.current,
-      });
-      savedSig.current = sig;
-      setState((cur) => ({ ...cur, baseVersion: saved.version }));
-    } catch (err) {
-      // Another device saved this draft meanwhile: keep this text and write over it next time (D-336).
-      if (
-        err instanceof WireError &&
-        err.code === "draft_version_conflict" &&
-        typeof err.version === "number"
-      ) {
-        const version = err.version;
-        setState((cur) => ({ ...cur, baseVersion: version }));
+  const save = useCallback(
+    async (onStored?: (synced: boolean) => void): Promise<void> => {
+      const s = stateRef.current;
+      if (!s || isBlank(s)) return;
+      const revision = draftRevision(s);
+      const finish = (phase: DraftProgress["phase"]) =>
+        setDraftProgress((p) => (p?.revision === revision ? { revision, phase } : p));
+      setDraftProgress({ revision, phase: "saving" });
+      try {
+        await saveLocalCompose(s);
+      } catch {
+        finish("failed");
+        return;
       }
-    } finally {
-      setSaving(false);
-    }
-  }, [setState]);
+      const sig = draftSignature(s);
+      const complete = completeProviderDraft(s);
+      const synced = sig === savedSig.current;
+      // Close after the local write, without waiting on the network or losing newer edits.
+      if (onStored && stateRef.current && draftRevision(stateRef.current) === revision)
+        onStored(synced && complete);
+      if (synced || !s.accountId || !s.identityEmail || !deviceId.current) {
+        finish(synced && complete ? "synced" : "local");
+        return;
+      }
+      // Closing during autosave must not submit the same provider version twice.
+      if (syncingRevision.current === revision) return;
+      syncingRevision.current = revision;
+      try {
+        const saved = await requireWorker().putDraft(s.clientDraftId, {
+          baseVersion: s.baseVersion,
+          draft: toDraftContent(s),
+          deviceId: deviceId.current,
+        });
+        savedSig.current = sig;
+        setState((cur) => ({ ...cur, baseVersion: saved.version }));
+        finish(complete ? "synced" : "local");
+      } catch (err) {
+        finish("local");
+        // Another device saved this draft meanwhile: keep this text and write over it next time (D-336).
+        if (
+          err instanceof WireError &&
+          err.code === "draft_version_conflict" &&
+          typeof err.version === "number"
+        ) {
+          const version = err.version;
+          savedSig.current = "";
+          setState((cur) => ({ ...cur, baseVersion: version }));
+        }
+      } finally {
+        if (syncingRevision.current === revision) syncingRevision.current = null;
+      }
+    },
+    [setState],
+  );
 
   // Autosave (§10.1): 2 s after the last change.
   useEffect(() => {
-    if (!signature) return;
+    if (revision === restoredRevision.current) return;
+    restoredRevision.current = null;
+    if (!revision || aiRun) return;
     const id = setTimeout(() => {
-      save().catch(() => {});
+      void save();
     }, AUTOSAVE_MS);
     return () => clearTimeout(id);
-  }, [signature, save]);
+  }, [revision, save, aiRun]);
 
   const contactQuery =
     state && (focus === "to" || focus === "cc" || focus === "bcc") ? state.pending[focus].trim() : "";
@@ -419,13 +633,23 @@ export default function Compose() {
   /** Set before the composer closes itself, so the swipe-down prompt below stays out of the way. */
   const leaving = useRef(false);
 
-  const keepDraft = useCallback(() => {
-    const s = stateRef.current;
-    if (s && !isBlank(s)) {
-      save().catch(() => {});
-      showToast({ id: `draft:${s.clientDraftId}`, text: "Draft saved" });
-    }
-  }, [save]);
+  const keepDraft = useCallback(
+    (proceed: () => void) => {
+      const s = stateRef.current;
+      if (!s || isBlank(s)) return proceed();
+      void save((synced) => {
+        if (leaving.current) return;
+        leaving.current = true;
+        proceed();
+        showToast({
+          id: `draft:${s.clientDraftId}`,
+          text: synced ? "Draft saved" : "Draft saved on this device",
+          actions: synced ? undefined : [{ label: "Reopen", run: () => reopenCompose(s.clientDraftId) }],
+        });
+      });
+    },
+    [save],
+  );
 
   const dropDraft = useCallback(() => {
     const s = stateRef.current;
@@ -440,20 +664,31 @@ export default function Compose() {
   const leaveRef = useRef<() => void>(() => router.back());
 
   const close = useCallback(() => {
-    keepDraft();
-    leaveRef.current();
+    keepDraft(() => leaveRef.current());
   }, [keepDraft]);
 
   const discard = useCallback(() => {
-    leaveRef.current();
-    dropDraft();
+    const s = stateRef.current;
+    if (!s || isBlank(s)) return leaveRef.current();
+    const confirm = () => {
+      leaveRef.current();
+      dropDraft();
+    };
+    if (Platform.OS === "web") {
+      if (window.confirm("Discard this draft?")) confirm();
+      return;
+    }
+    Alert.alert("Discard this draft?", undefined, [
+      { text: "Keep editing", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: confirm },
+    ]);
   }, [dropDraft]);
 
-  // Swiping the sheet down (iOS) or Back (Android) with something written asks what to do with the draft.
+  // Swiping down (iOS) or Back (Android) with something written asks what to do with the draft.
   const dirty = Platform.OS !== "web" && !!state && !isBlank(state);
   const disablePrevention = usePreventRemove(dirty, ({ repeat }) => {
     if (leaving.current) return repeat();
-    Alert.alert("Keep this draft?", "Kept drafts stay in Drafts on every device.", [
+    Alert.alert("Keep this draft?", "You can keep your changes or discard them.", [
       {
         text: "Discard",
         style: "destructive",
@@ -465,12 +700,9 @@ export default function Compose() {
       },
       {
         text: "Keep draft",
-        onPress: () => {
-          leaving.current = true;
-          keepDraft();
-          repeat();
-        },
+        onPress: () => keepDraft(repeat),
       },
+      { text: "Keep editing", style: "cancel" },
     ]);
   });
   const leave = useCallback(() => {
@@ -483,7 +715,7 @@ export default function Compose() {
   const send = useCallback(
     (sendAt?: number) => {
       const s = stateRef.current;
-      if (!s || !deviceId.current) return;
+      if (!s || !deviceId.current || aiRun || leaving.current) return;
       const p = validateCompose(s);
       if (p.errors.length > 0) {
         showToast({ id: "compose-error", text: p.errors[0]!, tone: "error" });
@@ -507,7 +739,7 @@ export default function Compose() {
         ]);
       else go();
     },
-    [mail.prefs?.undoSendSeconds, mail.timeZone],
+    [mail.prefs?.undoSendSeconds, mail.timeZone, aiRun],
   );
 
   // Attachments (§10.4): each picked file shows at once as "Uploading…" and joins the draft once the worker has it.
@@ -571,6 +803,11 @@ export default function Compose() {
     });
   }, []);
 
+  const sender =
+    ai.userName ||
+    senderName(
+      mail.identities.find((i) => i.accountId === state?.accountId && i.email === state?.identityEmail)?.name,
+    );
   const runAiEdit = useCallback(
     async (
       feature: "write" | "rewrite",
@@ -598,7 +835,8 @@ export default function Compose() {
           if (!controller.signal.aborted) setState((s) => ({ ...s, text: bodyWithAi(edit, out) }));
         });
         if (controller.signal.aborted) return;
-        const body = bodyWithAi(edit, final.trim() ? final.replace(/\s+$/, "") : final);
+        const text = feature === "write" ? finishSignOff(final, sender) : final;
+        const body = bodyWithAi(edit, text.trim() ? text.trimEnd() : text);
         setState((s) => ({ ...s, text: body }));
         setAiUndo(edit.before);
       } catch (e) {
@@ -609,7 +847,7 @@ export default function Compose() {
         setAiRun((cur) => (cur?.controller === controller ? null : cur));
       }
     },
-    [ai, aiRun, aiProblem, setState],
+    [ai, aiRun, aiProblem, setState, sender],
   );
 
   /** The conversation a reply answers, as a transcript from bodies already on this phone (else snippets). */
@@ -661,13 +899,13 @@ export default function Compose() {
           instruction,
           thread: reply?.thread ?? null,
           draft: s.text.trim() ? s.text : null,
-          person: personOf(ai.userName, mail.selfEmails),
+          person: personOf(sender, mail.selfEmails),
           memory: memory.memory,
           correspondents: await correspondents(reply?.people ?? null),
         });
       });
     },
-    [runAiEdit, ai.userName, mail.selfEmails, memory.memory, replyTranscript, correspondents],
+    [runAiEdit, sender, mail.selfEmails, memory.memory, replyTranscript, correspondents],
   );
 
   const rewrite = useCallback(
@@ -715,23 +953,52 @@ export default function Compose() {
     [setState],
   );
 
-  useShortcuts("compose", {
-    "compose.snippet": () => setSheet("snippets"),
-    "compose.aiWrite": () => setSheet("ai"),
-    "compose.rewrite": () => setSheet("ai"),
-    "compose.dictate": () => setSheet("dictate"),
-    "compose.attach": () => setAttachMenu(true),
-    "compose.send": () => send(),
-    "compose.sendLater": () => setLater(true),
-    "compose.discard": discard,
-    "compose.close": () => {
-      if (aiRun) stopAi();
-      else if (sheet) setSheet(null);
-      else close();
-    },
-    "compose.cc": () => setState((s) => ({ ...s, showCcBcc: true })),
-    "compose.bcc": () => setState((s) => ({ ...s, showCcBcc: true })),
-  });
+  function focusRecipient(field: "cc" | "bcc") {
+    setState((s) => ({ ...s, showCcBcc: true }));
+    setFocus(field);
+    // Already mounted fields need an explicit focus. New ones use autoFocus.
+    (field === "cc" ? cc : bcc).current?.focus();
+  }
+
+  function openTool(tool: "ai" | "snippets" | "dictate" | "attach" | "later" | "from") {
+    if (tool === "later" && aiRun) return;
+    Keyboard.dismiss();
+    if (tool === "attach") setAttachMenu(true);
+    else if (tool === "later") setLater(true);
+    else if (tool === "from") setFromMenu(true);
+    else setSheet(tool);
+  }
+
+  const dialogOpen = later || fromMenu || attachMenu || (sheet && sheet !== "more");
+  useShortcuts(
+    "compose",
+    dialogOpen
+      ? {
+          "compose.close": () => {
+            setLater(false);
+            setFromMenu(false);
+            setAttachMenu(false);
+            setSheet(null);
+          },
+        }
+      : {
+          "compose.snippet": () => openTool("snippets"),
+          "compose.aiWrite": () => openTool("ai"),
+          "compose.rewrite": () => openTool("ai"),
+          "compose.dictate": () => openTool("dictate"),
+          "compose.attach": () => openTool("attach"),
+          "compose.send": () => send(),
+          "compose.sendLater": () => openTool("later"),
+          "compose.discard": discard,
+          "compose.close": () => {
+            if (aiRun) stopAi();
+            else if (sheet) setSheet(null);
+            else close();
+          },
+          "compose.cc": () => focusRecipient("cc"),
+          "compose.bcc": () => focusRecipient("bcc"),
+        },
+  );
 
   if (!state)
     return (
@@ -750,7 +1017,9 @@ export default function Compose() {
   const title = { new: "New message", reply: "Reply", replyAll: "Reply all", forward: "Forward" }[state.kind];
   const sendKey = keysFor(getShortcut("compose.send"), keyboard.platform, keyboard.keymap)[0];
   const sendHint =
-    sendKey && Platform.OS === "ios" && Platform.isPad ? formatKeys(sendKey, keyboard.platform) : null;
+    sendKey && Platform.OS === "ios" && Platform.isPad && width >= 460
+      ? formatKeys(sendKey, keyboard.platform)
+      : null;
   const actionWidth = sendHint ? 112 : 44;
   // A reply or forward stays in its thread's account; a new message may go out from any identity.
   const accountIdentities =
@@ -761,16 +1030,66 @@ export default function Compose() {
     (i) => i.accountId === state.accountId && i.email === state.identityEmail,
   )?.signatureHtml;
 
+  const suggestions = (field: Field) =>
+    contacts?.length && focus === field ? (
+      <View
+        style={{
+          marginHorizontal: 20,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: t.colors.borderSubtle,
+        }}
+      >
+        {contacts.map((c) => (
+          <Pressable
+            key={c.email}
+            accessibilityRole="button"
+            onPress={() =>
+              setState((s) => ({
+                ...s,
+                [field]: [...s[field].filter((a) => a.email !== c.email), c],
+                pending: { ...s.pending, [field]: "" },
+              }))
+            }
+            style={({ pressed }) => ({
+              minHeight: 54,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              paddingVertical: t.space[1],
+              backgroundColor: pressed ? t.colors.selected : "transparent",
+            })}
+          >
+            <SenderAvatar name={displayName(c)} email={c.email} size={34} />
+            <View style={{ flex: 1 }}>
+              <Txt variant="body" numberOfLines={1}>
+                {c.name ?? c.email}
+              </Txt>
+              {c.name ? (
+                <Txt variant="meta" tone="muted" numberOfLines={1} ellipsizeMode="middle">
+                  {c.email}
+                </Txt>
+              ) : null}
+            </View>
+          </Pressable>
+        ))}
+      </View>
+    ) : null;
+
   return (
     <Screen edges={["top", "left", "right"]}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
+      <KeyboardBackdrop height={sheetKeyboard.overlap} />
+      <View
+        ref={sheetKeyboard.frame}
+        onLayout={() => sheetKeyboard.update()}
+        style={{ flex: 1, paddingBottom: sheetKeyboard.overlap }}
+      >
         <GlassGroup
           style={{
             flexDirection: "row",
             alignItems: "center",
-            minHeight: 70,
+            minHeight: short ? 48 : 60,
             paddingHorizontal: t.space[2],
-            paddingVertical: 10,
+            paddingVertical: short ? 2 : 8,
             gap: t.space[1],
           }}
         >
@@ -781,9 +1100,18 @@ export default function Compose() {
             <Txt variant="title" accessibilityRole="header" numberOfLines={1}>
               {title}
             </Txt>
-            {saving || state.baseVersion > 0 ? (
-              <Txt variant="caption" tone="muted">
-                {saving ? "Saving…" : "Draft saved"}
+            {draftStatus ? (
+              <Txt
+                variant="caption"
+                numberOfLines={1}
+                style={
+                  short || fontScale > 1.1
+                    ? undefined
+                    : { position: "absolute", top: t.text.title.lineHeight }
+                }
+                tone={draftProgress?.phase === "failed" ? "error" : "muted"}
+              >
+                {draftStatus}
               </Txt>
             ) : null}
           </View>
@@ -805,11 +1133,17 @@ export default function Compose() {
               label="Send"
               hint={sendHint ?? undefined}
               onPress={() => send()}
-              disabled={problems.errors.length > 0}
+              disabled={!!aiRun || problems.errors.length > 0}
             />
           </View>
         </GlassGroup>
         <ScrollView
+          ref={scroll}
+          onLayout={(e) => setViewportHeight(e.nativeEvent.layout.height)}
+          onScroll={(e) => {
+            scrollY.current = e.nativeEvent.contentOffset.y;
+          }}
+          scrollEventThrottle={16}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           contentContainerStyle={{ flexGrow: 1 }}
@@ -817,16 +1151,20 @@ export default function Compose() {
           <RecipientField
             field="to"
             label="To"
+            inputRef={to}
             state={state}
             setState={setState}
             onFocus={() => setFocus("to")}
+            onLayout={fieldLayout("to")}
+            onNext={() => (showCcBcc ? cc : subject).current?.focus()}
             autoFocus={focus === "to"}
           />
+          {suggestions("to")}
           {canChangeFrom || !state.identityEmail || showCcBcc || mail.accounts.length > 1 ? (
             <Pressable
               accessibilityRole={canChangeFrom ? "button" : undefined}
               accessibilityHint={canChangeFrom ? "Change sender" : undefined}
-              onPress={() => setFromMenu(true)}
+              onPress={() => openTool("from")}
               disabled={!canChangeFrom}
               style={{
                 flexDirection: "row",
@@ -854,55 +1192,36 @@ export default function Compose() {
                 state={state}
                 setState={setState}
                 onFocus={() => setFocus("cc")}
+                onLayout={fieldLayout("cc")}
+                inputRef={cc}
+                autoFocus={focus === "cc"}
+                onNext={() => bcc.current?.focus()}
               />
+              {suggestions("cc")}
               <RecipientField
                 field="bcc"
                 label="Bcc"
                 state={state}
                 setState={setState}
                 onFocus={() => setFocus("bcc")}
+                onLayout={fieldLayout("bcc")}
+                inputRef={bcc}
+                autoFocus={focus === "bcc"}
+                onNext={() => subject.current?.focus()}
               />
+              {suggestions("bcc")}
             </>
           ) : null}
-          {contacts && contacts.length > 0 && (focus === "to" || focus === "cc" || focus === "bcc") ? (
-            <View
-              style={{
-                marginHorizontal: 20,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: t.colors.borderSubtle,
-              }}
-            >
-              {contacts.map((c) => (
-                <Pressable
-                  key={c.email}
-                  accessibilityRole="button"
-                  onPress={() =>
-                    setState((s) => ({
-                      ...s,
-                      [focus]: [...s[focus as Field].filter((a) => a.email !== c.email), c],
-                      pending: { ...s.pending, [focus]: "" },
-                    }))
-                  }
-                  style={({ pressed }) => ({
-                    paddingVertical: t.space[1],
-                    backgroundColor: pressed ? t.colors.selected : "transparent",
-                  })}
-                >
-                  <Txt variant="body">{c.name ?? c.email}</Txt>
-                  {c.name ? (
-                    <Txt variant="meta" tone="muted">
-                      {c.email}
-                    </Txt>
-                  ) : null}
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-          <TextInput
+          <AppTextInput
+            ref={subject}
             accessibilityLabel="Subject"
             value={state.subject}
             onChangeText={(v) => setState((s) => ({ ...s, subject: v }))}
             onFocus={() => setFocus("subject")}
+            onLayout={fieldLayout("subject")}
+            onSubmitEditing={() => body.current?.focus()}
+            returnKeyType="next"
+            submitBehavior="submit"
             placeholder="Subject"
             placeholderTextColor={t.colors.muted}
             selectionColor={t.colors.dawn}
@@ -910,19 +1229,18 @@ export default function Compose() {
             style={[
               t.text.title,
               {
-                fontSize: 21,
-                lineHeight: 27,
+                fontSize: 20,
                 letterSpacing: -0.35,
                 color: t.colors.text,
                 marginHorizontal: 20,
-                paddingTop: 16,
-                paddingBottom: 8,
-                minHeight: 54,
+                paddingVertical: 10,
+                minHeight: 50,
               },
               NO_OUTLINE,
             ]}
           />
-          <TextInput
+          <AppTextInput
+            ref={body}
             accessibilityLabel="Message"
             value={state.text}
             onChangeText={(v) => {
@@ -930,6 +1248,7 @@ export default function Compose() {
               setState((s) => ({ ...s, text: v }));
             }}
             onFocus={() => setFocus("body")}
+            onLayout={fieldLayout("body")}
             onSelectionChange={(e) => {
               selection.current = e.nativeEvent.selection;
               setCursorAt(e.nativeEvent.selection.end);
@@ -951,12 +1270,13 @@ export default function Compose() {
               t.text.reading,
               {
                 flex: 1,
-                minHeight: 160,
+                // Leave room for both the subject and a single recipient row on short phones.
+                minHeight: Math.min(96, viewportHeight || 96),
                 fontSize: 17,
                 lineHeight: 25,
                 color: t.colors.text,
                 paddingHorizontal: 20,
-                paddingVertical: 8,
+                paddingVertical: 4,
               },
               NO_OUTLINE,
             ]}
@@ -1012,43 +1332,7 @@ export default function Compose() {
             </Txt>
           ) : null}
         </ScrollView>
-        {aiRun ? (
-          <View
-            accessibilityLiveRegion="polite"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: t.space[1],
-              paddingHorizontal: t.space[2],
-              paddingVertical: t.space["0_5"],
-              backgroundColor: t.colors.surface,
-            }}
-          >
-            <Spinner />
-            <Txt variant="meta" tone="secondary" style={{ flex: 1 }} numberOfLines={2}>
-              {aiRun.edit.kind === "write" ? "Writing…" : "Rewriting…"}{" "}
-              {ai.egress(aiRun.edit.kind === "write" ? "write" : "rewrite") ?? ""}
-            </Txt>
-            <Button title="Stop" variant="ghost" compact onPress={stopAi} />
-          </View>
-        ) : aiUndo !== null ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: t.space[1],
-              paddingHorizontal: t.space[2],
-              paddingVertical: t.space["0_5"],
-              backgroundColor: t.colors.surface,
-            }}
-          >
-            <Txt variant="meta" tone="secondary" style={{ flex: 1 }}>
-              Written with AI. Read it before you send.
-            </Txt>
-            <Button title="Undo" variant="ghost" compact onPress={undoAi} />
-            <Button title="Keep" variant="ghost" compact onPress={() => setAiUndo(null)} />
-          </View>
-        ) : trigger ? (
+        {trigger && !aiRun && aiUndo === null ? (
           <View
             style={{
               flexDirection: "row",
@@ -1065,28 +1349,55 @@ export default function Compose() {
             />
           </View>
         ) : null}
-        <Toolbar label="Compose">
-          {sheet === "more" ? (
-            <>
-              <ToolbarButton label="Snippets" icon="bookmark" onPress={() => setSheet("snippets")} />
-              <ToolbarButton label="Dictate" icon="mic" onPress={() => setSheet("dictate")} />
-              <ToolbarButton label="Discard" icon="trash" destructive onPress={discard} />
-              <ToolbarButton label="Back" icon="chevron-left" onPress={() => setSheet(null)} />
-            </>
-          ) : (
-            <>
-              <ToolbarButton label="Attach" icon="paperclip" onPress={() => setAttachMenu(true)} />
-              <ToolbarButton label="Send later" icon="clock" onPress={() => setLater(true)} />
-              {!aiRun ? (
-                <>
-                  <ToolbarButton label="Write with AI" icon="sparkle" onPress={() => setSheet("ai")} />
-                  <ToolbarButton label="More" icon="more" onPress={() => setSheet("more")} />
-                </>
-              ) : null}
-            </>
-          )}
-        </Toolbar>
-      </KeyboardAvoidingView>
+        <View style={{ opacity: sheet === "ai" ? 0 : 1 }}>
+          <Toolbar label="Compose" aboveKeyboard={sheetKeyboard.overlap > 0}>
+            {aiRun ? (
+              <View
+                accessibilityLiveRegion="polite"
+                style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 12 }}
+              >
+                <Spinner />
+                <Txt variant="body" style={{ flex: 1 }} numberOfLines={1}>
+                  {aiRun.edit.kind === "write" ? "Writing…" : "Rewriting…"}
+                </Txt>
+                <Button title="Stop" variant="ghost" compact onPress={stopAi} />
+              </View>
+            ) : aiUndo !== null ? (
+              <>
+                <Button
+                  title="Undo"
+                  variant="ghost"
+                  icon={<Icon name="undo" size={17} />}
+                  compact
+                  onPress={undoAi}
+                />
+                <ToolbarButton label="Write with AI" icon="sparkle" onPress={() => openTool("ai")} />
+                <Button
+                  title="Keep"
+                  variant="primary"
+                  compact
+                  onPress={() => setAiUndo(null)}
+                  style={{ paddingHorizontal: 22, minHeight: 42 }}
+                />
+              </>
+            ) : sheet === "more" ? (
+              <>
+                <ToolbarButton label="Snippets" icon="bookmark" onPress={() => openTool("snippets")} />
+                <ToolbarButton label="Dictate" icon="mic" onPress={() => openTool("dictate")} />
+                <ToolbarButton label="Discard" icon="trash" destructive onPress={discard} />
+                <ToolbarButton label="Back" icon="chevron-left" onPress={() => setSheet(null)} />
+              </>
+            ) : (
+              <>
+                <ToolbarButton label="Attach" icon="paperclip" onPress={() => openTool("attach")} />
+                <ToolbarButton label="Send later" icon="clock" onPress={() => openTool("later")} />
+                <ToolbarButton label="Write with AI" icon="sparkle" onPress={() => openTool("ai")} />
+                <ToolbarButton label="More" icon="more" onPress={() => setSheet("more")} />
+              </>
+            )}
+          </Toolbar>
+        </View>
+      </View>
 
       <SheetModal visible={later} transparent onRequestClose={() => setLater(false)}>
         <Pressable
@@ -1094,11 +1405,15 @@ export default function Compose() {
           style={{ flex: 1, backgroundColor: t.colors.scrim }}
           onPress={() => setLater(false)}
         />
-        <View
+        <ScrollView
           style={{
+            flexGrow: 0,
+            maxHeight: "90%",
             backgroundColor: t.colors.background,
             borderTopLeftRadius: t.radius.xl,
             borderTopRightRadius: t.radius.xl,
+          }}
+          contentContainerStyle={{
             paddingTop: t.space[2],
             paddingBottom: insets.bottom + t.space[2],
           }}
@@ -1115,7 +1430,7 @@ export default function Compose() {
               send(at);
             }}
           />
-        </View>
+        </ScrollView>
       </SheetModal>
 
       <ActionMenu
@@ -1123,12 +1438,11 @@ export default function Compose() {
         onClose={() => setAttachMenu(false)}
         title="Attach"
         items={[
-          // iOS cannot present the picker while the menu is still closing.
-          { key: "files", label: "Files", onPress: () => setTimeout(() => void attach(pickDocuments), 350) },
+          { key: "files", label: "Files", onPress: () => void attach(pickDocuments) },
           {
             key: "photos",
             label: "Photos and videos",
-            onPress: () => setTimeout(() => void attach(pickPhotos), 350),
+            onPress: () => void attach(pickPhotos),
           },
         ]}
       />
@@ -1137,10 +1451,8 @@ export default function Compose() {
         <ComposeAiSheet
           isReply={state.kind === "reply" || state.kind === "replyAll"}
           canRewrite={rewriteRange(state.text, selection.current) !== null}
-          rewriteScope={
-            selection.current.end > selection.current.start ? "the selected text" : "your message"
-          }
-          egress={{ compose: ai.egress("write"), rewrite: ai.egress("rewrite") }}
+          ai={ai}
+          hasSelection={selection.current.end > selection.current.start}
           onWrite={write}
           onRewrite={rewrite}
           onClose={() => setSheet(null)}

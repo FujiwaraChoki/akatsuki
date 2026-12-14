@@ -19,7 +19,7 @@ pub mod dns;
 pub mod domains;
 pub mod raster;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -161,11 +161,15 @@ pub enum CacheKey {
 struct Entry {
     png: Option<Arc<Vec<u8>>>,
     until: Instant,
+    seq: u64,
 }
 
 #[derive(Default)]
 struct CacheMap {
     map: HashMap<CacheKey, Entry>,
+    /// Ordered by `(until, seq)` for O(log N) expired and soonest-expiring eviction.
+    by_expiry: BTreeMap<(Instant, u64), CacheKey>,
+    next_seq: u64,
     bytes: usize,
 }
 
@@ -173,7 +177,16 @@ impl CacheMap {
     fn remove(&mut self, k: &CacheKey) {
         if let Some(e) = self.map.remove(k) {
             self.bytes -= e.png.as_ref().map_or(0, |p| p.len());
+            self.by_expiry.remove(&(e.until, e.seq));
         }
+    }
+
+    fn pop_soonest(&mut self) -> bool {
+        let Some((_, k)) = self.by_expiry.pop_first() else { return false };
+        if let Some(e) = self.map.remove(&k) {
+            self.bytes -= e.png.as_ref().map_or(0, |p| p.len());
+        }
+        true
     }
 }
 
@@ -199,18 +212,22 @@ impl AvatarCache {
     /// Stores a result for `ttl`, evicting expired and then the soonest-expiring entries over the caps.
     pub fn put(&self, key: CacheKey, png: Option<Arc<Vec<u8>>>, ttl: Duration) {
         let now = Instant::now();
+        let until = now + ttl;
         let mut c = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         c.remove(&key);
+        let seq = c.next_seq;
+        c.next_seq = c.next_seq.wrapping_add(1);
         c.bytes += png.as_ref().map_or(0, |p| p.len());
-        c.map.insert(key, Entry { png, until: now + ttl });
+        c.by_expiry.insert((until, seq), key.clone());
+        c.map.insert(key, Entry { png, until, seq });
         if c.map.len() > CACHE_MAX_ENTRIES || c.bytes > CACHE_MAX_BYTES {
-            let expired: Vec<CacheKey> = c.map.iter().filter(|(_, e)| e.until <= now).map(|(k, _)| k.clone()).collect();
-            for k in &expired {
-                c.remove(k);
+            while c.by_expiry.first_key_value().is_some_and(|((u, _), _)| *u <= now) {
+                c.pop_soonest();
             }
             while c.map.len() > CACHE_MAX_ENTRIES || c.bytes > CACHE_MAX_BYTES {
-                let Some(k) = c.map.iter().min_by_key(|(_, e)| e.until).map(|(k, _)| k.clone()) else { break };
-                c.remove(&k);
+                if !c.pop_soonest() {
+                    break;
+                }
             }
         }
     }

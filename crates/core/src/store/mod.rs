@@ -25,6 +25,7 @@ pub mod schema;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -56,6 +57,7 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// The mirror. One connection; callers share it behind a mutex.
 pub struct Store {
     conn: Connection,
+    body_bytes: Cell<Option<u64>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -81,6 +83,8 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.pragma_update(None, "cache_size", -16384)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         let version: Option<i64> = conn
             .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get::<_, String>(0))
@@ -92,12 +96,38 @@ impl Store {
                 conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
             }
         }
+        // Safe in-place migration for v1 mirrors created before `threads.reminder_at` existed.
+        let threads_exists: bool = conn
+            .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threads'", [], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+        if threads_exists {
+            let has_reminder_at = {
+                let mut stmt = conn.prepare("PRAGMA table_info(threads)")?;
+                let mut rows = stmt.query([])?;
+                let mut found = false;
+                while let Some(row) = rows.next()? {
+                    if row.get::<_, String>(1)? == "reminder_at" {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            if !has_reminder_at {
+                conn.execute_batch(
+                    "ALTER TABLE threads ADD COLUMN reminder_at INTEGER;
+                     UPDATE threads SET reminder_at = json_extract(doc, '$.reminderAt')
+                      WHERE json_extract(doc, '$.reminderAt') IS NOT NULL;",
+                )?;
+            }
+        }
         conn.execute_batch(schema::SCHEMA)?;
         conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
             [schema::SCHEMA_VERSION.to_string()],
         )?;
-        Ok(Self { conn })
+        Ok(Self { conn, body_bytes: Cell::new(None) })
     }
 
     /// Replaces the account list (`accounts.list`). Accounts that disappeared lose their mirrored
@@ -165,6 +195,7 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.commit()?;
+        self.body_bytes.set(Some(0));
         Ok(())
     }
 }

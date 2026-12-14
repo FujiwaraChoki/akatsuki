@@ -213,7 +213,7 @@ impl Backend {
         let mut vars = serde_json::Map::new();
         vars.insert("instruction".into(), json!(instruction));
         vars.insert("draft".into(), if draft.trim().is_empty() { Value::Null } else { json!(draft) });
-        vars.insert("voice".into(), Value::Null);
+        vars.insert("voice".into(), json!(self.ai_settings().and_then(|s| s.voice_profile)));
         vars.insert("userName".into(), json!(user_name));
         vars.insert("transcript".into(), Value::Null);
         if let Some(t) = thread_id {
@@ -264,7 +264,7 @@ impl Backend {
                     return Err("Akatsuki AI is part of Pro.".into());
                 }
             }
-            AiProviderKind::Openai if self.key_for(resolved.profile).is_none() => {
+            AiProviderKind::Openai if !self.has_ai_key(&resolved.profile.profile_id) => {
                 return Err("Key not set on this device.".into());
             }
             AiProviderKind::Openai | AiProviderKind::OpenaiCompatible => {}

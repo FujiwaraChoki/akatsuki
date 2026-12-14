@@ -8,9 +8,10 @@ import type { Scope } from "@akatsuki/shortcuts";
 import { useMutation } from "convex/react";
 import { router, useLocalSearchParams } from "expo-router";
 import { useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, TextInput, View } from "react-native";
+import { FlatList, KeyboardAvoidingView, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { NO_OUTLINE, Txt } from "../../src/components/ui";
+import { HeaderButton } from "../../src/components/Header";
+import { AppTextInput, NO_OUTLINE, showKeyHints, Txt } from "../../src/components/ui";
 import { errorText } from "../../src/lib/errors";
 import { useOverlayFrame } from "../../src/lib/fold";
 import { newClientId } from "../../src/lib/ids";
@@ -33,11 +34,13 @@ import {
 } from "../../src/vm/palette";
 
 type Mode = "commands" | "labels" | "label" | "move";
+const ROW_HEIGHT = 48;
 
 export default function Palette() {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const frame = useOverlayFrame();
+  const { width, height } = useWindowDimensions();
   const mail = useMail();
   const keyboard = useKeyboard();
   const actions = useThreadActions();
@@ -57,6 +60,8 @@ export default function Palette() {
     params.mode === "labels" || params.mode === "label" || params.mode === "move" ? params.mode : "commands";
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const list = useRef<FlatList<PaletteItem>>(null);
+  const closing = useRef(false);
   // Scopes of the screen that opened the palette (captured once, before this screen registers its own).
   const scopes = useRef<Set<Scope>>(
     new Set(
@@ -142,9 +147,15 @@ export default function Palette() {
   );
   const createLabel = useMutation(api.labels.create);
 
-  const choose = (item: PaletteItem | undefined) => {
-    if (!item) return;
+  const close = () => {
+    if (closing.current) return;
+    closing.current = true;
     router.back();
+  };
+  const choose = (item: PaletteItem | undefined) => {
+    // Physical Return can fire both the native submit event and the shortcut.
+    if (!item || closing.current) return;
+    close();
     if (mode === "commands") {
       // Run after the palette closed, so the screen underneath has focus and its handlers again.
       setTimeout(
@@ -193,10 +204,16 @@ export default function Palette() {
     finishPickerTargets();
   };
 
+  const move = (delta: number) => {
+    if (!filtered.length) return;
+    const next = movePaletteCursor(filtered.length, cursor, delta);
+    setCursor(next);
+    list.current?.scrollToIndex({ index: next, animated: false, viewPosition: 0.5 });
+  };
   useShortcuts("palette", {
-    "palette.close": () => router.back(),
-    "palette.next": () => setCursor((c) => movePaletteCursor(filtered.length, c, 1)),
-    "palette.prev": () => setCursor((c) => movePaletteCursor(filtered.length, c, -1)),
+    "palette.close": close,
+    "palette.next": () => move(1),
+    "palette.prev": () => move(-1),
     "palette.run": () => choose(filtered[cursor]),
   });
 
@@ -214,10 +231,11 @@ export default function Palette() {
             : "Add a label";
 
   return (
-    <View
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
       style={{
         flex: 1,
-        paddingTop: insets.top + t.space[4],
+        paddingTop: insets.top + (height < 500 ? t.space[1] : t.space[4]),
         // Clear of the vertical bar rail; on an open iPhone Duo, on the page beside the fold.
         paddingLeft: frame.left + t.space[2],
         paddingRight: frame.right + t.space[2],
@@ -225,8 +243,8 @@ export default function Palette() {
       }}
     >
       <Pressable
-        accessibilityLabel="Close command palette"
-        onPress={() => router.back()}
+        accessible={false}
+        onPress={close}
         style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
       />
       <View
@@ -235,7 +253,9 @@ export default function Palette() {
           alignSelf: "center",
           width: "100%",
           maxWidth: 640,
-          maxHeight: "75%",
+          maxHeight: "100%",
+          flexShrink: 1,
+          marginBottom: insets.bottom + t.space[1],
           borderRadius: t.radius.lg,
           backgroundColor: t.colors.background,
           borderWidth: 1,
@@ -244,38 +264,53 @@ export default function Palette() {
           boxShadow: t.shadow.pop,
         }}
       >
-        <TextInput
-          accessibilityLabel={placeholder}
-          value={query}
-          onChangeText={(v) => {
-            setQuery(v);
-            setCursor(0);
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            borderBottomWidth: 1,
+            borderBottomColor: t.colors.borderSubtle,
+            paddingRight: t.space[1],
           }}
-          onSubmitEditing={() => choose(filtered[cursor])}
-          placeholder={placeholder}
-          placeholderTextColor={t.colors.muted}
-          selectionColor={t.colors.dawn}
-          cursorColor={t.colors.dawn}
-          autoFocus
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="go"
-          style={[
-            t.text.reading,
-            {
-              color: t.colors.text,
-              minHeight: 52,
-              paddingHorizontal: t.space[2],
-              borderBottomWidth: 1,
-              borderBottomColor: t.colors.borderSubtle,
-            },
-            NO_OUTLINE,
-          ]}
-        />
+        >
+          <AppTextInput
+            accessibilityLabel={placeholder}
+            value={query}
+            onChangeText={(v) => {
+              setQuery(v);
+              setCursor(0);
+              list.current?.scrollToOffset({ offset: 0, animated: false });
+            }}
+            onSubmitEditing={() => choose(filtered[cursor])}
+            placeholder={placeholder}
+            placeholderTextColor={t.colors.muted}
+            selectionColor={t.colors.dawn}
+            cursorColor={t.colors.dawn}
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="go"
+            submitBehavior="submit"
+            style={[
+              t.text.reading,
+              {
+                color: t.colors.text,
+                flex: 1,
+                minHeight: 52,
+                paddingHorizontal: t.space[2],
+              },
+              NO_OUTLINE,
+            ]}
+          />
+          <HeaderButton label="Close command palette" icon="close" onPress={close} />
+        </View>
         <FlatList
+          ref={list}
           data={filtered}
           keyExtractor={(i) => i.id}
+          getItemLayout={(_, index) => ({ index, length: ROW_HEIGHT, offset: index * ROW_HEIGHT })}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           ListEmptyComponent={
             <Txt variant="body" tone="muted" style={{ padding: t.space[2] }}>
               {mode === "commands" ? "No matching command" : "Nothing found"}
@@ -289,7 +324,7 @@ export default function Palette() {
               style={({ pressed }) => ({
                 flexDirection: "row",
                 alignItems: "center",
-                minHeight: 48,
+                height: ROW_HEIGHT,
                 paddingHorizontal: t.space[2],
                 gap: t.space[1],
                 backgroundColor: pressed || index === cursor ? t.colors.selected : "transparent",
@@ -298,10 +333,10 @@ export default function Palette() {
               <Txt variant="body" style={{ flex: 1 }} numberOfLines={1}>
                 {item.label}
               </Txt>
-              <Txt variant="meta" tone="muted">
+              <Txt variant="meta" tone="muted" style={{ maxWidth: "40%" }} numberOfLines={1}>
                 {item.group}
               </Txt>
-              {item.hint ? (
+              {item.hint && showKeyHints(width) ? (
                 <Txt variant="code" tone="muted" style={{ minWidth: 40, textAlign: "right" }}>
                   {item.hint}
                 </Txt>
@@ -310,6 +345,6 @@ export default function Palette() {
           )}
         />
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }

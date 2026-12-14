@@ -65,24 +65,52 @@ export function useMailActions({ accounts, labels, onUndone }: MailActionsDeps) 
     void outbox.replay(m);
   }, [outbox, m]);
 
-  const accountOf = useCallback((id: string) => accounts.find((a) => a._id === id), [accounts]);
-  const labelsOf = useCallback((id: string) => labels.filter((l) => l.accountId === id), [labels]);
-  const contextFor = useCallback(
-    (accountId: string) => {
-      const a = accountOf(accountId);
-      const exclusive = labelsOf(accountId)
+  const onUndoneRef = useRef(onUndone);
+  onUndoneRef.current = onUndone;
+
+  const accountById = useMemo(
+    () => new Map<string, MailAccountView>(accounts.map((a) => [a._id, a])),
+    [accounts],
+  );
+  const labelsByAccount = useMemo(() => {
+    const map = new Map<string, LabelView[]>();
+    for (const l of labels) {
+      let arr = map.get(l.accountId);
+      if (!arr) {
+        arr = [];
+        map.set(l.accountId, arr);
+      }
+      arr.push(l);
+    }
+    return map;
+  }, [labels]);
+  const defaultContext = useMemo(() => applyContextFor("gmail", []), []);
+  const contextByAccount = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof applyContextFor>>();
+    for (const a of accounts) {
+      const exclusive = (labelsByAccount.get(a._id) ?? [])
         .filter((l) => l.exclusive && l.kind !== "system")
         .map((l) => l._id);
-      return applyContextFor(a?.provider ?? "gmail", exclusive);
-    },
-    [accountOf, labelsOf],
+      map.set(a._id, applyContextFor(a.provider, exclusive));
+    }
+    return map;
+  }, [accounts, labelsByAccount]);
+  const helpersByAccount = useMemo(() => {
+    const map = new Map<string, ThreadActions>();
+    for (const a of accounts) {
+      map.set(a._id, actionsFor(a, labelsByAccount.get(a._id) ?? []));
+    }
+    return map;
+  }, [accounts, labelsByAccount]);
+
+  const accountOf = useCallback((id: string) => accountById.get(id), [accountById]);
+  const contextFor = useCallback(
+    (accountId: string) => contextByAccount.get(accountId) ?? defaultContext,
+    [contextByAccount, defaultContext],
   );
   const helpersFor = useCallback(
-    (accountId: string): ThreadActions | null => {
-      const a = accountOf(accountId);
-      return a ? actionsFor(a, labelsOf(accountId)) : null;
-    },
-    [accountOf, labelsOf],
+    (accountId: string): ThreadActions | null => helpersByAccount.get(accountId) ?? null,
+    [helpersByAccount],
   );
 
   /** Whether `name` is possible for every row (e.g. archive needs an archive folder on IMAP). */
@@ -265,9 +293,9 @@ export function useMailActions({ accounts, labels, onUndone }: MailActionsDeps) 
       fail(e);
       return null;
     }
-    onUndone(g);
+    onUndoneRef.current(g);
     return g;
-  }, [dismiss, outbox, m, toast, fail, onUndone]);
+  }, [dismiss, outbox, m, toast, fail]);
   undoRef.current = undoLast;
 
   // Op failures (§5.7): one toast per opId with Retry and Dismiss. The thread already rolled back.
@@ -309,17 +337,25 @@ export function useMailActions({ accounts, labels, onUndone }: MailActionsDeps) 
     [m, toast, fail],
   );
 
-  return {
-    perform,
-    snooze,
-    undoLast,
-    leaving,
-    available,
-    helpersFor,
-    setReminder,
-    contextFor,
-    isFolder: (id: string) => isFolderProvider(accountOf(id)?.provider ?? "gmail"),
-  };
+  const isFolder = useCallback(
+    (id: string) => isFolderProvider(accountById.get(id)?.provider ?? "gmail"),
+    [accountById],
+  );
+
+  return useMemo(
+    () => ({
+      perform,
+      snooze,
+      undoLast,
+      leaving,
+      available,
+      helpersFor,
+      setReminder,
+      contextFor,
+      isFolder,
+    }),
+    [perform, snooze, undoLast, leaving, available, helpersFor, setReminder, contextFor, isFolder],
+  );
 }
 
 export type MailActions = ReturnType<typeof useMailActions>;

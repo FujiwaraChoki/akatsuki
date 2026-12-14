@@ -57,14 +57,7 @@ export const INSTRUCTION_MAX = 2000;
 
 export function instructionProblem(instruction: string): string | null {
   const s = instruction.trim();
-  if (!s) return "Say what to write, for example “accept and suggest Tuesday”.";
-  if (s.length > INSTRUCTION_MAX) return "Keep the instruction under 2,000 characters.";
+  if (!s) return "Say what to write.";
+  if (s.length > INSTRUCTION_MAX) return "Use 2,000 characters or fewer.";
   return null;
-}
-
-/** Quick prompts under the instruction box (tapping one fills the box). */
-export function writeSuggestions(isReply: boolean): string[] {
-  return isReply
-    ? ["Say yes and thank them", "Politely decline", "Ask for more details", "Suggest a time to talk"]
-    : ["Introduce myself", "Ask for a meeting next week", "Follow up on my last email"];
 }

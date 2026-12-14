@@ -7,6 +7,7 @@ import { appError, appErrorValue } from "./lib/errors";
 import type { ThreadActionLike } from "./lib/model";
 import { checkClientOpId, enqueueThreadAction, insertOp, opsForClientOp } from "./lib/ops";
 import { vOpFailure } from "./lib/rows";
+import { shardCount } from "./lib/shards";
 import { recomputeThread } from "./lib/threads";
 
 export const failures = userQuery({
@@ -128,11 +129,16 @@ export const reapLeases = internalMutation({
         verifyOnly,
       });
     }
-    // Accounts waiting for reauth are few; a bounded scan is fine for a once-a-minute cron.
-    const reauth = await ctx.db
-      .query("mailAccounts")
-      .filter((q) => q.eq(q.field("status"), "reauth_required"))
-      .take(200);
+    const shards = shardCount();
+    const reauthChunks = await Promise.all(
+      Array.from({ length: shards }, (_, shard) =>
+        ctx.db
+          .query("mailAccounts")
+          .withIndex("by_shard_status", (q) => q.eq("shard", shard).eq("status", "reauth_required"))
+          .take(200),
+      ),
+    );
+    const reauth = reauthChunks.flat().slice(0, 200);
     for (const account of reauth) {
       const stale = await ctx.db
         .query("ops")

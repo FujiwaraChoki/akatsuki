@@ -20,6 +20,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use futures::StreamExt as _;
 use serde_json::json;
 
 use super::{Services, convex_api_error, provider_api_error, services};
@@ -179,43 +180,53 @@ async fn attachments(
     user_id: &str,
     draft: &DraftContent,
 ) -> Result<(Vec<ComposeAttachment>, Vec<String>), ApiError> {
-    let mut out = Vec::new();
+    let items = draft.attachments.clone();
+    let mut stream = futures::stream::iter(items)
+        .map(|a| async move {
+            match a {
+                DraftAttachment::Upload { upload_id } => {
+                    let spool = svc.spool.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+                    let up = spool.get(user_id, &upload_id).await.map_err(|_| {
+                        ApiError::with_message(ErrorCode::NotFound, "An attachment expired. Attach it again.")
+                    })?;
+                    Ok::<_, ApiError>((
+                        ComposeAttachment {
+                            filename: up.meta.filename,
+                            mime_type: up.meta.content_type,
+                            content: up.content,
+                            inline_content_id: None,
+                        },
+                        Some(upload_id),
+                    ))
+                }
+                DraftAttachment::FromMessage { from_message_id, part_id } => {
+                    let m = svc.resolve_message(user_id, &from_message_id).await?;
+                    let handle = svc.handle(user_id, &m.account_id)?;
+                    let part = svc.fetch_part_content(user_id, &handle, &m, &part_id).await?;
+                    Ok((
+                        ComposeAttachment {
+                            filename: part.filename.unwrap_or_else(|| "attachment".into()),
+                            mime_type: part.mime_type,
+                            content: part.bytes,
+                            inline_content_id: None,
+                        },
+                        None,
+                    ))
+                }
+            }
+        })
+        .buffered(4);
+    let mut out = Vec::with_capacity(draft.attachments.len());
     let mut uploads = Vec::new();
     let mut total = 0usize;
-    for a in &draft.attachments {
-        let att = match a {
-            DraftAttachment::Upload { upload_id } => {
-                let spool = svc.spool.as_ref().ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-                let up = spool.get(user_id, upload_id).await.map_err(|_| {
-                    ApiError::with_message(ErrorCode::NotFound, "An attachment expired. Attach it again.")
-                })?;
-                uploads.push(upload_id.clone());
-                ComposeAttachment {
-                    filename: up.meta.filename,
-                    mime_type: up.meta.content_type,
-                    content: up.content,
-                    inline_content_id: None,
-                }
-            }
-            DraftAttachment::FromMessage { from_message_id, part_id } => {
-                let m = svc.resolve_message(user_id, from_message_id).await?;
-                let handle = svc.handle(user_id, &m.account_id)?;
-                let raw = svc.fetch_raw(user_id, &handle, &m).await?;
-                let part = akatsuki_mime::part_content(&raw, part_id)
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
-                ComposeAttachment {
-                    filename: part.filename.unwrap_or_else(|| "attachment".into()),
-                    mime_type: part.mime_type,
-                    content: part.bytes,
-                    inline_content_id: None,
-                }
-            }
-        };
+    while let Some(res) = stream.next().await {
+        let (att, upload_id) = res?;
         total += att.content.len();
         if total > akatsuki_mime::compose::MAX_ATTACHMENTS_BYTES {
             return Err(ApiError::new(ErrorCode::PayloadTooLarge));
+        }
+        if let Some(id) = upload_id {
+            uploads.push(id);
         }
         out.push(att);
     }
@@ -236,8 +247,13 @@ pub async fn save_draft(
 ) -> Result<SavedDraft, SaveError> {
     let ctx = svc.entitled_with_account(user_id, &draft.account_id).await?;
     let handle = svc.handle(user_id, &draft.account_id)?;
-    let existing: Option<DraftMeta> =
-        svc.user_convex.draft_get(jwt, client_draft_id).await.map_err(|e| ApiError::new(e.code()))?;
+    let (existing_res, identities_res, reply_res, atts_res) = tokio::join!(
+        svc.user_convex.draft_get(jwt, client_draft_id),
+        svc.user_convex.identities(jwt, &draft.account_id),
+        reply_context(svc, user_id, draft),
+        attachments(svc, user_id, draft),
+    );
+    let existing: Option<DraftMeta> = existing_res.map_err(|e| ApiError::new(e.code()))?;
     if let Some(d) = &existing {
         if d.account_id != draft.account_id {
             return Err(
@@ -251,7 +267,7 @@ pub async fn save_draft(
         return Err(SaveError::Conflict(0));
     }
     // The From address must be one of the account's identities (§7.3).
-    let identities = svc.user_convex.identities(jwt, &draft.account_id).await.map_err(|e| ApiError::new(e.code()))?;
+    let identities = identities_res.map_err(|e| ApiError::new(e.code()))?;
     let identity =
         identities.iter().find(|i| i.email.eq_ignore_ascii_case(draft.identity_email.trim())).ok_or_else(|| {
             ApiError::with_message(ErrorCode::InvalidArgument, "Send from one of this account's addresses.")
@@ -261,8 +277,8 @@ pub async fn save_draft(
         .as_ref()
         .map(|d| d.rfc_message_id.trim_matches(|c| c == '<' || c == '>').to_owned())
         .unwrap_or_else(|| akatsuki_mime::mint_message_id(&domain));
-    let reply = reply_context(svc, user_id, draft).await?;
-    let (atts, uploads) = attachments(svc, user_id, draft).await?;
+    let reply = reply_res?;
+    let (atts, uploads) = atts_res?;
     let read_receipt = match (
         draft.read_receipt == Some(true) && ctx.prefs.read_receipts.enabled,
         &state.config.read_receipt_key,

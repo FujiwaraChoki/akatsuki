@@ -23,7 +23,7 @@ use akatsuki_core::ids::{AccountId, MessageId};
 use akatsuki_core::sync::budget::TokenBucket;
 use akatsuki_core::time::now_ms;
 use akatsuki_core::wire::ErrorCode;
-use akatsuki_providers::{ProviderError, RemoteMessageRef};
+use akatsuki_providers::{FetchedPart, ProviderError, RemoteMessageRef};
 use futures::StreamExt as _;
 
 use crate::config::Config;
@@ -40,6 +40,10 @@ use crate::user_convex::UserConvex;
 
 /// How long an ownership check is trusted (§6.5).
 pub const RESOLVE_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Maximum entries kept in the message ownership cache before pruning.
+const RESOLVE_CACHE_MAX: usize = 50_000;
+/// Maximum entries kept in the user context cache before pruning.
+const CONTEXT_CACHE_MAX: usize = 10_000;
 /// Largest raw message the worker reads into memory.
 pub const MAX_RAW_BYTES: usize = 64 * 1024 * 1024;
 /// Image proxy requests per user hash per minute.
@@ -130,10 +134,14 @@ impl Services {
         let mut missing = Vec::new();
         {
             let mut cache = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
-            cache.retain(|_, (_, at)| now.duration_since(*at) < RESOLVE_CACHE_TTL);
             for id in ids {
-                match cache.get(&(user_id.to_owned(), id.as_str().to_owned())) {
-                    Some((r, _)) => found.push(r.clone()),
+                let key = (user_id.to_owned(), id.as_str().to_owned());
+                match cache.get(&key) {
+                    Some((r, at)) if now.duration_since(*at) < RESOLVE_CACHE_TTL => found.push(r.clone()),
+                    Some(_) => {
+                        cache.remove(&key);
+                        missing.push(id.clone());
+                    }
                     None => missing.push(id.clone()),
                 }
             }
@@ -144,9 +152,16 @@ impl Services {
                 .resolve_messages(&ResolveMessagesArgs { user_id: user_id.to_owned(), message_ids: missing })
                 .await
                 .map_err(|e| convex_api_error(&e))?;
+            let insert_at = Instant::now();
             let mut cache = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.len() + rows.len() > RESOLVE_CACHE_MAX {
+                cache.retain(|_, (_, at)| insert_at.duration_since(*at) < RESOLVE_CACHE_TTL);
+                if cache.len() + rows.len() > RESOLVE_CACHE_MAX {
+                    cache.clear();
+                }
+            }
             for r in rows {
-                cache.insert((user_id.to_owned(), r.message_id.as_str().to_owned()), (r.clone(), now));
+                cache.insert((user_id.to_owned(), r.message_id.as_str().to_owned()), (r.clone(), insert_at));
                 found.push(r);
             }
         }
@@ -178,7 +193,15 @@ impl Services {
             .user_context(&UserContextArgs { user_id: user_id.to_owned() })
             .await
             .map_err(|e| convex_api_error(&e))?;
-        self.contexts.lock().unwrap_or_else(|e| e.into_inner()).insert(user_id.to_owned(), (c.clone(), now));
+        let insert_at = Instant::now();
+        let mut cache = self.contexts.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= CONTEXT_CACHE_MAX && !cache.contains_key(user_id) {
+            cache.retain(|_, (_, at)| insert_at.duration_since(*at) < RESOLVE_CACHE_TTL);
+            if cache.len() >= CONTEXT_CACHE_MAX {
+                cache.clear();
+            }
+        }
+        cache.insert(user_id.to_owned(), (c.clone(), insert_at));
         Ok(c)
     }
 
@@ -273,6 +296,40 @@ impl Services {
     ) -> Result<Vec<u8>, ApiError> {
         let _slot = self.limits.raw_slot(user_id).await?;
         fetch_raw(handle, msg).await
+    }
+
+    /// Fetches one decoded MIME part using provider-native part reads when supported (IMAP, Gmail),
+    /// falling back to [`fetch_raw`] + offloaded MIME extraction otherwise.
+    pub async fn fetch_part_content(
+        &self,
+        user_id: &str,
+        handle: &AccountHandle,
+        msg: &ResolvedMessage,
+        part_id: &str,
+    ) -> Result<FetchedPart, ApiError> {
+        let _slot = self.limits.raw_slot(user_id).await?;
+        let r = RemoteMessageRef {
+            provider_message_id: msg.provider_message_id.clone(),
+            imap: msg.imap_locations.clone().unwrap_or_default(),
+        };
+        match handle.provider.fetch_part_content(&r, part_id).await {
+            Ok(Some(part)) => {
+                if part.bytes.len() > MAX_RAW_BYTES {
+                    return Err(ApiError::new(ErrorCode::PayloadTooLarge));
+                }
+                return Ok(part);
+            }
+            Ok(None) | Err(ProviderError::Unsupported(_)) => {}
+            Err(e) => return Err(provider_api_error(&e)),
+        }
+        let raw = fetch_raw(handle, msg).await?;
+        let pid = part_id.to_owned();
+        let part = tokio::task::spawn_blocking(move || akatsuki_mime::part_content(&raw, &pid))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal))?
+            .map_err(|_| ApiError::new(ErrorCode::NotFound))?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+        Ok(FetchedPart { mime_type: part.mime_type, filename: part.filename, bytes: part.bytes })
     }
 }
 

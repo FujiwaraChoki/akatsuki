@@ -76,11 +76,14 @@ pub struct AppState {
     pub services: Option<Arc<Services>>,
     /// Worker counters (`/metrics`).
     pub metrics: Arc<Metrics>,
+    /// Derived once from `IMG_PROXY_KEY` for avatar capability tokens.
+    pub avatar_keys: Option<Arc<crate::avatars::TokenKeys>>,
 }
 
 impl AppState {
     /// State for a configuration.
     pub fn new(config: Config, verifier: Option<Arc<dyn VerifyUser>>) -> Self {
+        let avatar_keys = config.img_proxy_key.as_ref().map(|k| Arc::new(crate::avatars::TokenKeys::derive(&k.0)));
         Self {
             config: Arc::new(config),
             verifier,
@@ -89,6 +92,7 @@ impl AppState {
             started: Instant::now(),
             services: None,
             metrics: Arc::new(Metrics::default()),
+            avatar_keys,
         }
     }
 

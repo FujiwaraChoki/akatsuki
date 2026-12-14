@@ -328,6 +328,19 @@ fn outgoing_html_keeps_remote_images_and_links() {
 
 #[test]
 fn text_conversion() {
-    assert_eq!(html_to_text("<p>One</p><p>Two<br>Three</p><script>x</script><style>p{}</style>"), "One\nTwo\nThree");
-    assert_eq!(html_to_text("a&nbsp;&amp;&lt;b"), "a &<b");
+    let cases = [
+        "<p>One</p><p>Two<br>Three</p><script>x</script><style>p{}</style>",
+        "a&nbsp;&amp;&lt;b",
+        "<div>Hello <b>Ada</b><img src=\"https://t.example/pixel.gif\" width=\"1\" height=\"1\"><p>Line 2</p></div>",
+    ];
+    assert_eq!(html_to_text(cases[0]), "One\nTwo\nThree");
+    assert_eq!(html_to_text(cases[1]), "a &<b");
+    for html in cases {
+        let s = sanitize_html(html, &SanitizeOptions::default());
+        assert_eq!(akatsuki_mime::sanitize::tree_to_text(&s.tree), html_to_text(html));
+    }
+    let parsed = parse_message(HOSTILE).unwrap();
+    let html = parsed.html.as_deref().unwrap();
+    let s = sanitize_html(html, &SanitizeOptions::default());
+    assert_eq!(akatsuki_mime::sanitize::tree_to_text(&s.tree), html_to_text(html));
 }

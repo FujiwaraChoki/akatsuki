@@ -9,6 +9,7 @@
 //! for Convex and the worker.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -25,8 +26,10 @@ use akatsuki_core::convex::client::{
     MailApplyArgs, MailSnoozeArgs, MailUndoArgs, MeView, RegisterDeviceArgs, SaveAiSettingsArgs, SendsCancelArgs,
     SnippetView, SplitView, SyncChangesArgs,
 };
-use akatsuki_core::convex::rows::{AiProfile, AiRoute, AiRouteFeature, AiSettings, OpFailure, ScheduledSendView};
-use akatsuki_core::convex::{AiFeature, DeviceKind, SendState};
+use akatsuki_core::convex::rows::{
+    AiProfile, AiRoute, AiRouteFeature, AiSettings, MailAccountView, OpFailure, ScheduledSendView,
+};
+use akatsuki_core::convex::{AiFeature, AiProviderKind, DeviceKind, SendState};
 use akatsuki_core::store::{BODY_CACHE_MAX_BYTES, FeedOutcome, Store};
 use akatsuki_core::time::now_ms;
 use akatsuki_mime::SANITIZER_VERSION;
@@ -263,12 +266,17 @@ pub struct Backend {
     outbox_ready: Notify,
     undo: Mutex<Vec<Undoable>>,
     ai_settings: RwLock<Option<AiSettings>>,
+    ai_keys: RwLock<HashMap<String, bool>>,
     ai_seq: Mutex<u64>,
     cache_bodies: RwLock<bool>,
     me: RwLock<Option<MeView>>,
     snippets: RwLock<Vec<SnippetView>>,
     failures: Mutex<Vec<OpFailure>>,
     dictation: Mutex<Option<ai_extra::DictationSession>>,
+    mirror_rev: AtomicU64,
+    last_accounts: Mutex<Option<Vec<MailAccountView>>>,
+    last_splits: Mutex<Option<Vec<SplitView>>>,
+    last_identities: Mutex<Option<Vec<String>>>,
 }
 
 impl std::fmt::Debug for Backend {
@@ -373,14 +381,28 @@ impl Backend {
             outbox_ready: Notify::new(),
             undo: Mutex::new(Vec::new()),
             ai_settings: RwLock::new(None),
+            ai_keys: RwLock::new(HashMap::new()),
             ai_seq: Mutex::new(0),
             cache_bodies: RwLock::new(cache_bodies),
             me: RwLock::new(None),
             snippets: RwLock::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
             dictation: Mutex::new(None),
+            mirror_rev: AtomicU64::new(0),
+            last_accounts: Mutex::new(None),
+            last_splits: Mutex::new(None),
+            last_identities: Mutex::new(None),
         });
         (b, rx)
+    }
+
+    fn bump_mirror(&self) {
+        self.mirror_rev.fetch_add(1, Ordering::Release);
+    }
+
+    /// Monotonically increasing mirror revision counter so the UI can skip redundant refreshes.
+    pub fn mirror_rev(&self) -> u64 {
+        self.mirror_rev.load(Ordering::Acquire)
     }
 
     fn emit(&self, e: Event) {
@@ -393,7 +415,9 @@ impl Backend {
 
     fn spawn(&self, f: impl Future<Output = ()> + Send + 'static) {
         let h = self.rt.spawn(f);
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).push(h.abort_handle());
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(h.abort_handle());
     }
 
     fn remote(&self) -> Option<Remote> {
@@ -662,6 +686,11 @@ impl Backend {
         self.snippets.write().unwrap_or_else(|e| e.into_inner()).clear();
         self.failures.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.ai_settings.write().unwrap_or_else(|e| e.into_inner()) = None;
+        self.ai_keys.write().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.last_accounts.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_splits.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_identities.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.bump_mirror();
         self.emit(Event::MirrorChanged);
         self.emit(Event::Session(SessionState::SignedOut { reason }));
     }
@@ -689,22 +718,70 @@ impl Backend {
 
     async fn refresh_accounts(self: &Arc<Self>, r: &Remote) {
         let Ok(accounts) = r.api.list_accounts().await else { return };
-        {
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = store.set_accounts(&accounts);
+        let accounts_changed = {
+            let mut prev = self.last_accounts.lock().unwrap_or_else(|e| e.into_inner());
+            if prev.as_ref() != Some(&accounts) {
+                *prev = Some(accounts.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if accounts_changed {
+            let store = self.store.clone();
+            let to_store = accounts.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = store.set_accounts(&to_store);
+            })
+            .await;
+            self.bump_mirror();
+            self.emit(Event::AccountsChanged);
         }
-        self.emit(Event::AccountsChanged);
         if let Ok(splits) = r.api.list_splits().await {
-            self.emit(Event::Splits(splits));
+            let changed = {
+                let mut prev = self.last_splits.lock().unwrap_or_else(|e| e.into_inner());
+                if prev.as_ref() != Some(&splits) {
+                    *prev = Some(splits.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                self.emit(Event::Splits(splits));
+            }
         }
         if let Ok(ai) = r.api.ai_settings().await {
             let ai = trusted_ai_settings(ai);
-            *self.ai_settings.write().unwrap_or_else(|e| e.into_inner()) = ai.clone();
-            self.emit(Event::AiSettings(ai));
+            self.warm_ai_key_cache(ai.as_ref()).await;
+            let changed = {
+                let mut cur = self.ai_settings.write().unwrap_or_else(|e| e.into_inner());
+                if *cur != ai {
+                    *cur = ai.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                self.emit(Event::AiSettings(ai));
+            }
         }
         self.refresh_me(r).await;
         if let Ok(ids) = r.home.identity_emails().await {
-            self.emit(Event::Identities(ids));
+            let changed = {
+                let mut prev = self.last_identities.lock().unwrap_or_else(|e| e.into_inner());
+                if prev.as_ref() != Some(&ids) {
+                    *prev = Some(ids.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                self.emit(Event::Identities(ids));
+            }
         }
         self.refresh_snippets_now(r).await;
         for a in accounts {
@@ -717,10 +794,51 @@ impl Backend {
         }
     }
 
+    async fn warm_ai_key_cache(&self, ai: Option<&AiSettings>) {
+        let Some(ai) = ai else { return };
+        let missing: Vec<String> = {
+            let cache = self.ai_keys.read().unwrap_or_else(|e| e.into_inner());
+            ai.profiles
+                .iter()
+                .filter(|p| !matches!(p.kind, AiProviderKind::Ollama | AiProviderKind::Akatsuki))
+                .filter(|p| !cache.contains_key(&p.profile_id))
+                .map(|p| p.profile_id.clone())
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let secrets = self.secrets.clone();
+        if let Ok(results) = tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .map(|id| {
+                    let has = secrets.get(config::AI_KEY_SERVICE, &id).ok().flatten().is_some();
+                    (id, has)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        {
+            let mut cache = self.ai_keys.write().unwrap_or_else(|e| e.into_inner());
+            for (id, has) in results {
+                cache.insert(id, has);
+            }
+        }
+    }
+
     async fn feed_loop(self: Arc<Self>, r: Remote, account: String) {
         let mut backoff = Duration::from_secs(1);
         loop {
-            let since = self.store.lock().unwrap_or_else(|e| e.into_inner()).account_rev(&account).unwrap_or(0);
+            let since = {
+                let store = self.store.clone();
+                let account = account.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.lock().unwrap_or_else(|e| e.into_inner()).account_rev(&account).unwrap_or(0)
+                })
+                .await
+                .unwrap_or(0)
+            };
             let args = SyncChangesArgs { account_id: account.as_str().into(), since_rev: since, limit: 500 };
             let mut sub = match r.api.sync_changes(&args).await {
                 Ok(s) => s,
@@ -733,28 +851,44 @@ impl Backend {
             let mut progressed = false;
             while let Some(item) = sub.next().await {
                 let Ok(batch) = item else { break };
-                let outcome =
-                    self.store.lock().unwrap_or_else(|e| e.into_inner()).apply_changes(&account, since, &batch);
+                let outcome = {
+                    let store = self.store.clone();
+                    let account = account.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.lock().unwrap_or_else(|e| e.into_inner()).apply_changes(&account, since, &batch)
+                    })
+                    .await
+                };
                 match outcome {
-                    Ok(FeedOutcome::Applied { threads, .. }) => {
+                    Ok(Ok(FeedOutcome::Applied { threads, .. })) => {
                         progressed = true;
+                        self.bump_mirror();
                         self.emit(Event::MirrorChanged);
-                        self.index_threads(&threads);
+                        if !threads.is_empty() {
+                            let me = self.clone();
+                            let _ = tokio::task::spawn_blocking(move || me.index_threads(&threads)).await;
+                        }
                         break;
                     }
-                    Ok(FeedOutcome::Stale { .. }) => continue,
-                    Ok(FeedOutcome::Gap { .. }) => break,
-                    Ok(FeedOutcome::Reset) => {
+                    Ok(Ok(FeedOutcome::Stale { .. })) => continue,
+                    Ok(Ok(FeedOutcome::Gap { .. })) => break,
+                    Ok(Ok(FeedOutcome::Reset)) => {
                         // The mirror re-pulls from 0 (missed deletions, D-391); search entries of
                         // deleted mail must not outlive it, so the account's index is rebuilt too.
-                        if let Ok(mut s) = self.search.lock() {
-                            let _ = s.remove_account(&account);
-                        }
+                        let search = self.search.clone();
+                        let account = account.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(mut s) = search.lock() {
+                                let _ = s.remove_account(&account);
+                            }
+                        })
+                        .await;
                         progressed = true;
+                        self.bump_mirror();
                         self.emit(Event::MirrorChanged);
                         break;
                     }
-                    Err(_) => break,
+                    Ok(Err(_)) | Err(_) => break,
                 }
             }
             if progressed {
@@ -768,40 +902,40 @@ impl Backend {
 
     /// Indexes the headers (and cached bodies) of threads for local search (§11.2).
     fn index_threads(&self, thread_ids: &[String]) {
+        if thread_ids.is_empty() {
+            return;
+        }
         let docs: Vec<IndexDoc> = {
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             let accounts = store.accounts().unwrap_or_default();
             let labels = store.labels(None).unwrap_or_default();
-            let mut docs = Vec::new();
-            for t in thread_ids {
-                let (Ok(Some(summary)), Ok(Some(mirror)), Ok(messages)) =
-                    (store.summary(t), store.thread(t), store.messages(t))
-                else {
+            let account_map: HashMap<&str, &str> = accounts.iter().map(|a| (a.id.as_str(), a.email.as_str())).collect();
+            let label_map: HashMap<&str, &str> =
+                labels.iter().map(|l| (l.label_key.as_str(), l.name.as_str())).collect();
+            let pairs = store.summaries_with_mirrors(thread_ids).unwrap_or_default();
+            let mut docs = Vec::with_capacity(pairs.len());
+            for (summary, mirror) in pairs {
+                let Ok(messages) = store.messages(&summary.id) else {
                     continue;
                 };
-                let account_email = accounts
-                    .iter()
-                    .find(|a| a.id.as_str() == summary.account_id)
-                    .map(|a| a.email.clone())
-                    .unwrap_or_default();
+                let account_email = account_map.get(summary.account_id.as_str()).copied().unwrap_or_default();
                 let label_names: Vec<String> = summary
                     .label_keys
                     .iter()
-                    .filter_map(|k| labels.iter().find(|l| &l.label_key == k).map(|l| l.name.clone()))
+                    .filter_map(|k| label_map.get(k.as_str()).map(|n| (*n).to_owned()))
                     .collect();
                 for m in messages {
                     let body = store
-                        .body(m.id.as_str(), SANITIZER_VERSION)
+                        .body_text(m.id.as_str(), SANITIZER_VERSION)
                         .ok()
                         .flatten()
-                        .and_then(|b| b.text)
                         .unwrap_or_else(|| m.snippet.clone());
                     let fmt = |a: &akatsuki_core::Addr| format!("{} {}", a.name.clone().unwrap_or_default(), a.email);
                     docs.push(IndexDoc {
                         message_id: m.id.as_str().to_owned(),
-                        thread_id: t.clone(),
+                        thread_id: summary.id.clone(),
                         account_id: summary.account_id.clone(),
-                        account_email: account_email.clone(),
+                        account_email: account_email.to_owned(),
                         date: m.date,
                         subject: m.subject.clone(),
                         from: m.from.as_ref().map(fmt).unwrap_or_default(),
@@ -822,9 +956,9 @@ impl Backend {
             }
             docs
         };
-        let mut search = self.search.lock().unwrap_or_else(|e| e.into_inner());
-        for d in &docs {
-            let _ = search.upsert(d);
+        if !docs.is_empty() {
+            let mut search = self.search.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = search.upsert_batch(&docs);
         }
     }
 
@@ -832,6 +966,10 @@ impl Backend {
     pub fn reindex_all(self: &Arc<Self>) {
         let me = self.clone();
         self.rt.spawn_blocking(move || {
+            let is_empty = me.search.lock().unwrap_or_else(|e| e.into_inner()).is_empty().unwrap_or(true);
+            if !is_empty {
+                return;
+            }
             let ids =
                 me.store.lock().unwrap_or_else(|e| e.into_inner()).list_ids(&Default::default()).unwrap_or_default();
             for chunk in ids.chunks(100) {
@@ -901,6 +1039,7 @@ impl Backend {
                     }
                     let _ = store.outbox_remove(&e.client_op_id);
                 }
+                self.bump_mirror();
                 self.emit(Event::MirrorChanged);
             }
             // notify_one retains a permit if an action arrived while a request was in flight.
@@ -948,6 +1087,7 @@ impl Backend {
         if failed {
             self.toast("Some changes could not be saved on this device.", false);
         }
+        self.bump_mirror();
         self.emit(Event::MirrorChanged);
     }
 
@@ -979,6 +1119,7 @@ impl Backend {
                     let _ = store.add_undo(&undone, &client_op_id);
                 }
                 self.outbox_ready.notify_one();
+                self.bump_mirror();
                 self.emit(Event::MirrorChanged);
                 if failed.is_empty() {
                     self.toast("Undone", false);
@@ -991,6 +1132,7 @@ impl Backend {
             Some(Undoable::Snooze { op, thread_ids, applied, .. }) => {
                 // Restore locally now, but wait for the timer before firing it on the server.
                 let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).drop_overlay(&op);
+                self.bump_mirror();
                 self.emit(Event::MirrorChanged);
                 let me = self.clone();
                 self.rt.spawn(async move {
@@ -1002,6 +1144,7 @@ impl Backend {
                         Ok(()) => me.toast("Back in the inbox", false),
                         Err(_) => me.toast("The snooze could not be undone. Try again from Snoozed.", false),
                     }
+                    me.bump_mirror();
                     me.emit(Event::MirrorChanged);
                 });
                 true
@@ -1058,6 +1201,7 @@ impl Backend {
                 let _ = store.add_overlay(&client_op_id, &ids, &snooze_overlay(&ctx));
             }
         }
+        self.bump_mirror();
         self.emit(Event::MirrorChanged);
         let (ack, applied) = oneshot::channel();
         self.undo.lock().unwrap_or_else(|e| e.into_inner()).push(Undoable::Snooze {
@@ -1096,6 +1240,7 @@ impl Backend {
             } else {
                 let _ = ack.send(());
             }
+            me.bump_mirror();
             me.emit(Event::MirrorChanged);
         });
     }
@@ -1166,7 +1311,16 @@ impl Backend {
         let me = self.clone();
         let id = message_id.to_owned();
         self.rt.spawn(async move {
-            let cached = me.store.lock().unwrap_or_else(|e| e.into_inner()).raw_body(&id).ok().flatten();
+            let cached = {
+                let store = me.store.clone();
+                let id = id.clone();
+                tokio::task::spawn_blocking(move || {
+                    store.lock().unwrap_or_else(|e| e.into_inner()).raw_body(&id).ok().flatten()
+                })
+                .await
+                .ok()
+                .flatten()
+            };
             let raw = match cached {
                 Some(raw) => Ok(raw),
                 None => match me.remote() {
@@ -1176,43 +1330,44 @@ impl Backend {
             };
             let result = match raw {
                 Ok(raw) => {
-                    let rendered = tokio::task::spawn_blocking(move || render_raw(&raw).map(|r| (r, raw))).await;
-                    match rendered {
-                        Ok(Ok((r, raw))) => {
-                            let r = Arc::new(r);
-                            if *me.cache_bodies.read().unwrap_or_else(|e| e.into_inner()) {
-                                let mut store = me.store.lock().unwrap_or_else(|e| e.into_inner());
-                                let _ = store.put_body(
-                                    &id,
-                                    r.sanitizer_version,
-                                    r.html.as_deref(),
-                                    r.text.as_deref(),
-                                    Some(&raw),
-                                    BODY_CACHE_MAX_BYTES,
-                                );
-                            }
-                            me.remember(&id, r.clone());
-                            Ok(r)
+                    let me2 = me.clone();
+                    let id2 = id.clone();
+                    let rendered = tokio::task::spawn_blocking(move || {
+                        let r = Arc::new(render_raw(&raw)?);
+                        if *me2.cache_bodies.read().unwrap_or_else(|e| e.into_inner()) {
+                            let mut store = me2.store.lock().unwrap_or_else(|e| e.into_inner());
+                            let _ = store.put_body(
+                                &id2,
+                                r.sanitizer_version,
+                                r.html.as_deref(),
+                                r.text.as_deref(),
+                                Some(&raw),
+                                BODY_CACHE_MAX_BYTES,
+                            );
                         }
+                        me2.remember(&id2, r.clone());
+                        let thread = me2
+                            .store
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .message(&id2)
+                            .ok()
+                            .flatten()
+                            .map(|m| m.thread_id.as_str().to_owned());
+                        if let Some(t) = thread {
+                            me2.index_threads(&[t]);
+                        }
+                        Ok::<Arc<Rendered>, akatsuki_mime::MimeError>(r)
+                    })
+                    .await;
+                    match rendered {
+                        Ok(Ok(r)) => Ok(r),
                         _ => Err("This message could not be read.".to_owned()),
                     }
                 }
                 Err(e) => Err(e),
             };
             me.inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            if result.is_ok() {
-                let thread = me
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .message(&id)
-                    .ok()
-                    .flatten()
-                    .map(|m| m.thread_id.as_str().to_owned());
-                if let Some(t) = thread {
-                    me.index_threads(&[t]);
-                }
-            }
             me.emit(Event::Body { message_id: id, result });
         });
     }
@@ -1431,6 +1586,7 @@ impl Backend {
                 self.toast(e.to_string(), false);
                 return;
             }
+            self.ai_keys.write().unwrap_or_else(|e| e.into_inner()).insert(profile.profile_id.clone(), true);
             if !profile.key_on_devices.contains(&self.device_id) {
                 profile.key_on_devices.push(self.device_id.clone());
             }
@@ -1469,6 +1625,7 @@ impl Backend {
     pub fn remove_ai_profile(self: &Arc<Self>, profile_id: &str) {
         let Some(r) = self.remote() else { return };
         let _ = self.secrets.delete(config::AI_KEY_SERVICE, profile_id);
+        self.ai_keys.write().unwrap_or_else(|e| e.into_inner()).insert(profile_id.to_owned(), false);
         let mut settings = self.ai_settings().unwrap_or_default();
         settings.profiles.retain(|p| p.profile_id != profile_id);
         settings.routes.retain(|r| r.profile_id != profile_id);
@@ -1486,16 +1643,23 @@ impl Backend {
         });
     }
 
-    /// Whether this device holds a key for a profile.
+    /// Whether this device holds a key for a profile (cached in memory to avoid keychain IPC in render).
     pub fn has_ai_key(&self, profile_id: &str) -> bool {
-        self.secrets.get(config::AI_KEY_SERVICE, profile_id).ok().flatten().is_some()
+        if let Some(&present) = self.ai_keys.read().unwrap_or_else(|e| e.into_inner()).get(profile_id) {
+            return present;
+        }
+        let present = self.secrets.get(config::AI_KEY_SERVICE, profile_id).ok().flatten().is_some();
+        self.ai_keys.write().unwrap_or_else(|e| e.into_inner()).insert(profile_id.to_owned(), present);
+        present
     }
 
     fn key_for(&self, profile: &AiProfile) -> Option<String> {
         if profile.kind == akatsuki_core::convex::AiProviderKind::Akatsuki {
             return self.jwt.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.token.clone());
         }
-        self.secrets.get(config::AI_KEY_SERVICE, &profile.profile_id).ok().flatten()
+        let key = self.secrets.get(config::AI_KEY_SERVICE, &profile.profile_id).ok().flatten();
+        self.ai_keys.write().unwrap_or_else(|e| e.into_inner()).insert(profile.profile_id.clone(), key.is_some());
+        key
     }
 
     /// "Test connection" from this device.
@@ -1536,7 +1700,7 @@ impl Backend {
             }
             AiFeature::InstantReply => {
                 vars.insert("userName".into(), json!(user_name));
-                vars.insert("voice".into(), Value::Null);
+                vars.insert("voice".into(), json!(self.ai_settings().and_then(|s| s.voice_profile)));
             }
             AiFeature::ExtractActions => {
                 vars.insert("today".into(), json!(today));
@@ -1932,5 +2096,130 @@ mod tests {
             b.send(Draft::new("d2".into(), crate::demo::GMAIL, crate::demo::ME), 0, None).is_err(),
             "no recipients"
         );
+    }
+
+    struct CountingSecrets {
+        inner: MemoryStore,
+        gets: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SecretStore for CountingSecrets {
+        fn get(&self, service: &str, account: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            self.gets.fetch_add(1, Ordering::Relaxed);
+            self.inner.get(service, account)
+        }
+        fn set(&self, service: &str, account: &str, value: &str) -> Result<(), crate::secrets::SecretError> {
+            self.inner.set(service, account, value)
+        }
+        fn delete(&self, service: &str, account: &str) -> Result<(), crate::secrets::SecretError> {
+            self.inner.delete(service, account)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ai_key_presence_is_cached_and_updated_on_save_and_remove() {
+        use akatsuki_core::convex::rows::AiModels;
+        let secrets =
+            Arc::new(CountingSecrets { inner: MemoryStore::default(), gets: std::sync::atomic::AtomicUsize::new(0) });
+        let paths = Paths {
+            data_dir: std::env::temp_dir().join(format!("akatsuki-keycache-{}", uuid::Uuid::new_v4())),
+            config_file: std::env::temp_dir().join("unused.json"),
+        };
+        let (b, _rx) = Backend::new(
+            Handle::current(),
+            Store::open_in_memory().unwrap(),
+            SearchIndex::open_in_memory().unwrap(),
+            secrets.clone(),
+            Endpoints::default(),
+            paths,
+            "dev-1".into(),
+            true,
+        );
+        b.start_demo();
+
+        assert!(!b.has_ai_key("prof-1"));
+        assert!(!b.has_ai_key("prof-1"));
+        assert_eq!(secrets.gets.load(Ordering::Relaxed), 1, "second check must hit in-memory cache");
+
+        let profile = AiProfile {
+            profile_id: "prof-1".into(),
+            label: "OpenAI".into(),
+            kind: AiProviderKind::Openai,
+            base_url: None,
+            models: AiModels::default(),
+            key_on_devices: vec![],
+        };
+        b.save_ai_profile(profile, Some("sk-test".into()), true);
+        assert!(b.has_ai_key("prof-1"));
+        assert_eq!(secrets.gets.load(Ordering::Relaxed), 1, "save updates cache without keychain read");
+
+        b.remove_ai_profile("prof-1");
+        assert!(!b.has_ai_key("prof-1"));
+        assert_eq!(secrets.gets.load(Ordering::Relaxed), 1, "remove updates cache without keychain read");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refresh_accounts_skips_duplicate_events_when_unchanged() {
+        let (b, mut rx) = demo_backend();
+        b.start_demo();
+        // Wait for initial sync events.
+        next_matching(&mut rx, |e| matches!(e, Event::Identities(_))).await;
+        // Drain any remaining initial events.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        while rx.try_recv().is_ok() {}
+
+        let r = b.remote().unwrap();
+        b.refresh_accounts(&r).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut emitted = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            emitted.push(e);
+        }
+        assert!(
+            !emitted.iter().any(|e| matches!(e, Event::AccountsChanged | Event::Splits(_) | Event::Identities(_))),
+            "unchanged poll should not re-emit account/split/identity events: {emitted:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reindex_all_skips_when_search_index_is_non_empty() {
+        let (b, _rx) = demo_backend();
+        b.start_demo();
+        // Wait for all demo accounts to finish initial feed + indexing.
+        for _ in 0..100 {
+            if !b.search("from:\"Jonas Weber\"", "UTC").unwrap().is_empty()
+                && !b.search("Board deck", "UTC").unwrap().is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Stop background sync tasks so only reindex_all can touch the search index.
+        for t in b.tasks.lock().unwrap().drain(..) {
+            t.abort();
+        }
+        // Remove one account from search while keeping the index non-empty.
+        let accounts = b.store.lock().unwrap().accounts().unwrap();
+        let removed_acct = accounts[0].id.as_str().to_owned();
+        b.search.lock().unwrap().remove_account(&removed_acct).unwrap();
+        assert!(!b.search.lock().unwrap().is_empty().unwrap(), "other account keeps index non-empty");
+        let before = b.search("Board deck", "UTC").unwrap();
+
+        // Warm reindex_all must skip when search is non-empty.
+        b.reindex_all();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(b.search("Board deck", "UTC").unwrap(), before);
+
+        // Cold reindex_all (empty search index) must rebuild everything.
+        *b.search.lock().unwrap() = SearchIndex::open_in_memory().unwrap();
+        assert!(b.search.lock().unwrap().is_empty().unwrap());
+        b.reindex_all();
+        for _ in 0..100 {
+            if !b.search("Board deck", "UTC").unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!b.search("Board deck", "UTC").unwrap().is_empty());
     }
 }

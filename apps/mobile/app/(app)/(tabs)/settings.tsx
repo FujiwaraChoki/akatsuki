@@ -13,7 +13,7 @@ import { Alert, ScrollView, View } from "react-native";
 import { Header } from "../../../src/components/Header";
 import { Icon, type IconName } from "../../../src/components/Icon";
 import { SenderAvatar } from "../../../src/components/SenderAvatar";
-import { SheetModal } from "../../../src/components/SheetModal";
+import { SettingsSheet } from "../../../src/components/SettingsSheet";
 import {
   Button,
   Chip,
@@ -61,8 +61,7 @@ import { planStatus } from "../../../src/vm/plan";
 const CONNECT_RETURN = "akatsuki://connected";
 const UNDO_CHOICES = [0, 5, 10, 20, 30];
 
-function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const t = useTheme();
+function ImapForm({ onClose }: { onClose: () => void }) {
   const [f, setF] = useState<ImapFormState>(EMPTY_IMAP_FORM);
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -76,7 +75,10 @@ function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void 
   const { email: typedEmail, detectedFor } = f;
   useEffect(() => {
     const domain = domainToDetect({ email: typedEmail, detectedFor });
-    if (!domain || !visible) return;
+    if (!domain) {
+      setDetecting(false);
+      return;
+    }
     const email = typedEmail;
     let live = true;
     const id = setTimeout(() => {
@@ -91,7 +93,7 @@ function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void 
       live = false;
       clearTimeout(id);
     };
-  }, [typedEmail, detectedFor, visible]);
+  }, [typedEmail, detectedFor]);
 
   const problems = imapProblems(f);
   const submit = async () => {
@@ -100,7 +102,6 @@ function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void 
     setError(null);
     try {
       await worker.connectImap(imapConnectBody(f));
-      setF(EMPTY_IMAP_FORM);
       onClose();
       showToast({ id: "imap", text: "Mailbox connected. The first sync is running." });
     } catch (err) {
@@ -111,107 +112,79 @@ function ImapForm({ visible, onClose }: { visible: boolean; onClose: () => void 
   };
   const note = discoveryNote(f);
   return (
-    <SheetModal visible={visible} presentationStyle="pageSheet" onRequestClose={onClose}>
-      <ScrollView
-        style={{ backgroundColor: t.colors.background }}
-        contentContainerStyle={{ padding: t.space[2], gap: t.space[2] }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Txt variant="title">Connect IMAP</Txt>
-        <Txt variant="meta" tone="muted">
-          Your password goes to the Akatsuki sync server once over TLS, is encrypted there, and never comes
-          back to any device.
+    <SettingsSheet title="Connect IMAP" onClose={onClose}>
+      <Txt variant="meta" tone="muted">
+        Your password goes to the Akatsuki sync server once over TLS, is encrypted there, and never comes back
+        to any device.
+      </Txt>
+      <Field
+        label="Email"
+        value={f.email}
+        onChangeText={edit("email")}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="email-address"
+        textContentType="emailAddress"
+      />
+      <Field
+        label="Password"
+        value={f.password}
+        onChangeText={edit("password")}
+        secureTextEntry
+        autoCapitalize="none"
+        textContentType="password"
+      />
+      <Field
+        label="Username"
+        value={f.username}
+        onChangeText={edit("username")}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder="Usually the email address"
+      />
+      <Field
+        label="IMAP server"
+        value={f.imapHost}
+        onChangeText={edit("imapHost")}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="url"
+        placeholder="imap.example.com"
+      />
+      <Field label="IMAP port" value={f.imapPort} onChangeText={edit("imapPort")} keyboardType="number-pad" />
+      <Chip label={`Security: ${tlsLabel(f.imapTls)}`} onPress={() => setF((x) => toggleTls(x, "imap"))} />
+      <Field
+        label="SMTP server"
+        value={f.smtpHost}
+        onChangeText={edit("smtpHost")}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="url"
+        placeholder="smtp.example.com"
+      />
+      <Field label="SMTP port" value={f.smtpPort} onChangeText={edit("smtpPort")} keyboardType="number-pad" />
+      <Chip label={`Security: ${tlsLabel(f.smtpTls)}`} onPress={() => setF((x) => toggleTls(x, "smtp"))} />
+      {detecting || note ? (
+        <Txt
+          variant="meta"
+          tone={f.appPasswordRequired ? "secondary" : "muted"}
+          accessibilityLiveRegion="polite"
+        >
+          {detecting ? "Looking up the servers for this address…" : note}
         </Txt>
-        <Field
-          label="Email"
-          value={f.email}
-          onChangeText={edit("email")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="email-address"
-          textContentType="emailAddress"
-        />
-        <Field
-          label="Password"
-          value={f.password}
-          onChangeText={edit("password")}
-          secureTextEntry
-          autoCapitalize="none"
-          textContentType="password"
-        />
-        {detecting ? (
-          <Txt variant="meta" tone="muted" accessibilityLiveRegion="polite">
-            Looking up the servers for this address…
-          </Txt>
-        ) : note ? (
-          <Txt
-            variant="meta"
-            tone={f.appPasswordRequired ? "secondary" : "muted"}
-            accessibilityLiveRegion="polite"
-          >
-            {note}
-          </Txt>
-        ) : null}
-        <Field
-          label="Username"
-          value={f.username}
-          onChangeText={edit("username")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="Usually the email address"
-        />
-        <Field
-          label="IMAP server"
-          value={f.imapHost}
-          onChangeText={edit("imapHost")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          placeholder="imap.example.com"
-        />
-        <Field
-          label="IMAP port"
-          value={f.imapPort}
-          onChangeText={edit("imapPort")}
-          keyboardType="number-pad"
-        />
-        <Chip label={`Security: ${tlsLabel(f.imapTls)}`} onPress={() => setF((x) => toggleTls(x, "imap"))} />
-        <Field
-          label="SMTP server"
-          value={f.smtpHost}
-          onChangeText={edit("smtpHost")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          placeholder="smtp.example.com"
-        />
-        <Field
-          label="SMTP port"
-          value={f.smtpPort}
-          onChangeText={edit("smtpPort")}
-          keyboardType="number-pad"
-        />
-        <Chip label={`Security: ${tlsLabel(f.smtpTls)}`} onPress={() => setF((x) => toggleTls(x, "smtp"))} />
-        {error ? (
-          <Txt variant="meta" tone="error" accessibilityLiveRegion="polite">
-            {error}
-          </Txt>
-        ) : null}
-        <Button
-          title="Connect"
-          variant="primary"
-          busy={busy}
-          onPress={submit}
-          disabled={problems.length > 0}
-        />
-        {problems.length > 0 && (f.email || f.password) ? (
-          <Txt variant="meta" tone="muted">
-            {problems[0]}
-          </Txt>
-        ) : null}
-        <Button title="Cancel" variant="ghost" onPress={onClose} />
-      </ScrollView>
-    </SheetModal>
+      ) : null}
+      {error ? (
+        <Txt variant="meta" tone="error" accessibilityLiveRegion="polite">
+          {error}
+        </Txt>
+      ) : null}
+      <Button title="Connect" variant="primary" busy={busy} onPress={submit} disabled={problems.length > 0} />
+      {problems.length > 0 && (f.email || f.password) ? (
+        <Txt variant="meta" tone="muted">
+          {problems[0]}
+        </Txt>
+      ) : null}
+    </SettingsSheet>
   );
 }
 
@@ -655,7 +628,7 @@ export default function Settings() {
           <Button title="Delete account" variant="destructive" onPress={confirmDelete} />
         </Section>
       </ScrollView>
-      <ImapForm visible={imap} onClose={() => setImap(false)} />
+      {imap ? <ImapForm onClose={() => setImap(false)} /> : null}
     </Screen>
   );
 }

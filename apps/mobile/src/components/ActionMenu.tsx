@@ -1,10 +1,12 @@
 // A bottom sheet of actions (the thread's "More" menu). Each item shows its keyboard hint on devices with a
 // keyboard, so the menu also teaches the shortcuts.
 
-import { Pressable, ScrollView, View } from "react-native";
+import { useRef } from "react";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useOverlayFrame } from "../lib/fold";
 import { useTheme } from "../theme/ThemeProvider";
+import { HeaderButton } from "./Header";
 import { Icon, type IconName } from "./Icon";
 import { SheetModal } from "./SheetModal";
 import { Txt } from "./ui";
@@ -33,13 +35,29 @@ export function ActionMenu({
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const frame = useOverlayFrame();
+  // UIKit cannot present the next sheet, file picker or alert while this menu is dismissing.
+  const pending = useRef<(() => void) | null>(null);
+  const choose = (item: MenuItem) => {
+    if (pending.current) return;
+    if (Platform.OS === "ios") pending.current = item.onPress;
+    onClose();
+    if (Platform.OS !== "ios") item.onPress();
+  };
+  const onDismiss = () => {
+    const run = pending.current;
+    pending.current = null;
+    run?.();
+  };
   return (
-    <SheetModal visible={visible} transparent fade onRequestClose={onClose} statusBarTranslucent>
-      <Pressable
-        accessibilityLabel="Close menu"
-        onPress={onClose}
-        style={{ flex: 1, backgroundColor: t.colors.scrim }}
-      />
+    <SheetModal
+      visible={visible}
+      transparent
+      fade
+      onRequestClose={onClose}
+      onDismiss={onDismiss}
+      statusBarTranslucent
+    >
+      <Pressable accessible={false} onPress={onClose} style={{ flex: 1, backgroundColor: t.colors.scrim }} />
       <View
         accessibilityViewIsModal
         style={{
@@ -56,25 +74,25 @@ export function ActionMenu({
           boxShadow: t.shadow.pop,
         }}
       >
-        {title ? (
-          <Txt
-            variant="label"
-            tone="muted"
-            numberOfLines={1}
-            style={{ paddingHorizontal: t.space[3], paddingVertical: t.space[1] }}
-          >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingLeft: t.space[3],
+            paddingRight: t.space[1],
+          }}
+        >
+          <Txt variant="label" tone="muted" numberOfLines={1} style={{ flex: 1 }}>
             {title}
           </Txt>
-        ) : null}
+          <HeaderButton label="Close menu" icon="close" onPress={onClose} />
+        </View>
         <ScrollView>
           {items.map((item) => (
             <Pressable
               key={item.key}
               accessibilityRole="button"
-              onPress={() => {
-                onClose();
-                item.onPress();
-              }}
+              onPress={() => choose(item)}
               style={({ pressed }) => ({
                 flexDirection: "row",
                 alignItems: "center",

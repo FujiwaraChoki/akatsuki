@@ -43,9 +43,10 @@ export function MemorySection({ ai }: { ai: UseAi }) {
       if (!(await mem.save(next))) throw new Error("This device cannot save the memory yet.");
     }, done);
 
-  if (mem.status === "loading") return null;
+  const lib = ai.ai;
+  if (mem.status === "loading" || !lib) return null;
   const description =
-    "What Akatsuki remembers about you, learned from mail you sent: who you are, how you write and who you write to. It is used to prepare conversations and drafts. It is encrypted on your devices before it syncs (ML-KEM-768 with X25519, XChaCha20-Poly1305); Akatsuki's servers hold only ciphertext.";
+    "When AI is on, your provider uses these details to prepare conversations and drafts. Akatsuki learns from sent mail and keeps what you write here. Your devices encrypt Memory before it syncs.";
 
   if (mem.status === "waiting")
     return (
@@ -209,7 +210,7 @@ export function MemorySection({ ai }: { ai: UseAi }) {
           variant="primary"
           size="sm"
           disabled={!dirty || busy}
-          onClick={() => void save({ ...current, about: about.trim(), voice: voice.trim() }, "Memory saved.")}
+          onClick={() => void save(lib.editMemory(current, { about, voice }), "Memory saved.")}
         >
           Save
         </Button>

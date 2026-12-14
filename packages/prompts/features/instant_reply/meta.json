@@ -1,6 +1,6 @@
 {
   "id": "instant_reply",
-  "version": 1,
+  "version": 2,
   "tier": "default",
   "mode": "object",
   "stream": false,

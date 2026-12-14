@@ -2,10 +2,10 @@
 // Cached by (messageId, sanitizerVersion): an in-memory LRU always, and SQLite (300 MB LRU) when
 // `prefs.cacheBodiesOnDevice` is on. A newer `sanitizerVersion` seen from the worker invalidates older entries.
 import type { MessageBody } from "@akatsuki/wire";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { bodySize, MemoryLru } from "../vm/lru";
 import { requireWorker } from "./clients";
-import { bodyEvict, bodyGet, bodyIds, bodyPut, kvGet, kvSet } from "./db";
+import { bodyEvict, bodyGet, bodyGetMany, bodyIds, bodyPut, kvGet, kvSet } from "./db";
 
 export type BodyState = { state: "loading" | "ready" | "error"; body: MessageBody | null };
 
@@ -46,6 +46,28 @@ export async function cachedBody(messageId: string, persist: boolean): Promise<M
   return stored;
 }
 
+export async function cachedBodies(
+  messageIds: readonly string[],
+  persist: boolean,
+): Promise<Map<string, MessageBody>> {
+  const v = await latest();
+  const out = new Map<string, MessageBody>();
+  const miss: string[] = [];
+  for (const id of messageIds) {
+    const hot = memory.get(id);
+    if (hot && hot.sanitizerVersion >= v) out.set(id, hot);
+    else if (persist) miss.push(id);
+  }
+  if (miss.length > 0) {
+    const stored = await bodyGetMany<MessageBody>(miss, v);
+    for (const [id, body] of stored) {
+      memory.set(id, body, bodySize(body));
+      out.set(id, body);
+    }
+  }
+  return out;
+}
+
 /** Ids among `ids` that already have a fresh cached body (for prefetch). */
 export async function cachedIds(ids: readonly string[]): Promise<Set<string>> {
   return bodyIds(ids, await latest());
@@ -77,36 +99,48 @@ export function useThreadBodies(threadId: string, messageIds: readonly string[],
       if (!cancelled) setBodies((prev) => ({ ...prev, [id]: s }));
     };
     (async () => {
+      const hits = await cachedBodies(ids, persist);
+      if (cancelled) return;
       const missing = new Set<string>();
+      const initial: Record<string, BodyState> = {};
       for (const id of ids) {
-        const hit = await cachedBody(id, persist);
-        if (hit) set(id, { state: "ready", body: hit });
+        const hit = hits.get(id);
+        if (hit) initial[id] = { state: "ready", body: hit };
         else {
           missing.add(id);
-          set(id, { state: "loading", body: null });
+          initial[id] = { state: "loading", body: null };
         }
       }
+      setBodies((prev) => ({ ...prev, ...initial }));
       if (missing.size === 0 || cancelled) return;
       const worker = requireWorker();
       try {
         for await (const body of worker.threadBodies(threadId as never, { signal: controller.signal })) {
           if (cancelled) return;
-          await rememberBody(body, persist);
+          void rememberBody(body, persist).catch(() => {});
           if (missing.delete(body.messageId)) set(body.messageId, { state: "ready", body });
           if (missing.size === 0) break;
         }
       } catch {
         // fall through to per-message requests
       }
-      for (const id of [...missing]) {
-        if (cancelled) return;
-        try {
-          const body = await worker.getMessage(id as never, { signal: controller.signal });
-          await rememberBody(body, persist);
-          missing.delete(id);
-          set(id, { state: "ready", body });
-        } catch {
-          set(id, { state: "error", body: null });
+      if (missing.size > 0 && !cancelled) {
+        const fallbackUpdates: Record<string, BodyState> = {};
+        await Promise.all(
+          [...missing].map(async (id) => {
+            try {
+              const body = await worker.getMessage(id as never, { signal: controller.signal });
+              if (cancelled) return;
+              void rememberBody(body, persist).catch(() => {});
+              missing.delete(id);
+              fallbackUpdates[id] = { state: "ready", body };
+            } catch {
+              if (!cancelled) fallbackUpdates[id] = { state: "error", body: null };
+            }
+          }),
+        );
+        if (!cancelled && Object.keys(fallbackUpdates).length > 0) {
+          setBodies((prev) => ({ ...prev, ...fallbackUpdates }));
         }
       }
     })();
@@ -116,7 +150,8 @@ export function useThreadBodies(threadId: string, messageIds: readonly string[],
     };
   }, [threadId, key, persist, attempt]);
 
-  return { bodies, retry: () => setAttempt((n) => n + 1) };
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { bodies, retry };
 }
 
 /** base64 of bytes, without relying on Buffer (Hermes has btoa). */

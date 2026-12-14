@@ -122,8 +122,17 @@ export const vMailAccountView = schema.tables.mailAccounts.validator
   .extend(withSystem("mailAccounts"))
   .omit("userId", "shard", "imap")
   .extend({ imap: vImapView });
-export function toMailAccountView(a: Doc<"mailAccounts">): Infer<typeof vMailAccountView> {
+export function toMailAccountView(
+  a: Doc<"mailAccounts">,
+  state?: Doc<"syncState"> | null,
+): Infer<typeof vMailAccountView> {
   const view = project(vMailAccountView, a);
+  if (state) {
+    if (state.syncPhase !== undefined) view.syncPhase = state.syncPhase;
+    if (state.progress !== undefined) view.progress = state.progress;
+    if (state.oldestSyncedAt !== undefined) view.oldestSyncedAt = state.oldestSyncedAt;
+    if (state.lastSyncAt !== undefined) view.lastSyncAt = state.lastSyncAt;
+  }
   if (a.imap) {
     const { capabilities: _caps, ...rest } = a.imap;
     view.imap = rest;

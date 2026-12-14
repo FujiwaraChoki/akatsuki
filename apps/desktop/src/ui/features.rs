@@ -153,18 +153,24 @@ impl Workspace {
                 }
             }
             PickerKind::Label(ids) => {
-                let store = self.store();
-                let accounts: Vec<String> = store
-                    .summaries(ids)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|s| s.account_id)
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
+                let mut account_set = std::collections::BTreeSet::new();
+                let mut missing = Vec::new();
+                for id in ids {
+                    if let Some(row) = self.summaries_cache.get(id) {
+                        account_set.insert(row.account_id.clone());
+                    } else {
+                        missing.push(id.clone());
+                    }
+                }
+                if !missing.is_empty() {
+                    for row in self.store().summaries(&missing).unwrap_or_default() {
+                        account_set.insert(row.account_id);
+                    }
+                }
+                let accounts: Vec<String> = account_set.into_iter().collect();
                 let [account] = accounts.as_slice() else { return Vec::new() };
                 let taken =
-                    store.labels(Some(account)).unwrap_or_default().iter().any(|l| l.name.eq_ignore_ascii_case(q));
+                    self.labels.iter().any(|l| l.account_id.as_str() == account && l.name.eq_ignore_ascii_case(q));
                 if taken {
                     return Vec::new();
                 }
@@ -175,10 +181,9 @@ impl Workspace {
                 }]
             }
             PickerKind::LabelCreate => {
-                let accounts = self.store().accounts().unwrap_or_default();
-                let multi = accounts.len() > 1;
-                accounts
-                    .into_iter()
+                let multi = self.accounts.len() > 1;
+                self.accounts
+                    .iter()
                     .map(|a| PickerItem {
                         value: format!("{}|{q}", a.id.as_str()),
                         label: format!("Create label “{q}”"),
@@ -278,20 +283,20 @@ impl Workspace {
                 vec![PickerItem { value: "noop".into(), label: "Type the new label's name".into(), hint: None }]
             }
             PickerKind::LabelRename | PickerKind::LabelRemove => {
-                let store = self.store();
-                let accounts = store.accounts().unwrap_or_default();
-                let multi = accounts.len() > 1;
-                store
-                    .labels(None)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(user_label)
+                let multi = self.accounts.len() > 1;
+                self.labels
+                    .iter()
+                    .filter(|l| user_label(l))
                     .map(|l| PickerItem {
                         value: l.id.as_str().to_owned(),
                         hint: multi.then(|| {
-                            accounts.iter().find(|a| a.id == l.account_id).map(|a| a.email.clone()).unwrap_or_default()
+                            self.accounts
+                                .iter()
+                                .find(|a| a.id == l.account_id)
+                                .map(|a| a.email.clone())
+                                .unwrap_or_default()
                         }),
-                        label: l.name,
+                        label: l.name.clone(),
                     })
                     .collect()
             }
@@ -309,9 +314,8 @@ impl Workspace {
                 PickerItem { value: "noop".into(), label: "Keep it".into(), hint: None },
             ],
             PickerKind::ContinueDraft => self
-                .backend
-                .local_drafts()
-                .into_iter()
+                .local_drafts
+                .iter()
                 .map(|d| PickerItem {
                     hint: Some(time::list_time(d.updated_at, now_ms(), &self.tz)),
                     value: d.client_draft_id.clone(),
@@ -446,7 +450,12 @@ impl Workspace {
                     self.tz = tz;
                     self.tz_name = me.profile.timezone.clone();
                 }
+                let changed = self.me.as_ref().is_none_or(|prev| prev.name != me.name || prev.user_id != me.user_id);
                 self.me = Some(*me);
+                if changed {
+                    let name = self.user_name();
+                    self.ai_form.sender.update(cx, |field, cx| field.set_text(&name, cx));
+                }
             }
             Event::PrefsSynced(sent) => {
                 let now = Synced::of(&self.settings);
@@ -566,6 +575,12 @@ impl Workspace {
                     self.compose_error("No draft was returned. Try again.".into(), cx);
                     return true;
                 }
+                let out = if edit.feature == AiFeature::Compose {
+                    let name = self.me.as_ref().and_then(|m| m.name.as_deref()).unwrap_or_default();
+                    crate::vm::ai::finish_sign_off(&out, name)
+                } else {
+                    out
+                };
                 let body = edit.apply(&out);
                 c.body.update(cx, |f, cx| f.set_text(&body, cx));
                 c.ai_undo = Some(AiUndo {
@@ -682,10 +697,8 @@ impl Workspace {
     }
 
     pub(crate) fn user_name(&self) -> String {
-        self.me
-            .as_ref()
-            .and_then(|m| m.name.clone())
-            .unwrap_or_else(|| self.email.split('@').next().unwrap_or("").to_owned())
+        let name = self.me.as_ref().and_then(|m| m.name.as_deref().or(m.profile.name.as_deref()));
+        crate::vm::ai::sender_name(name.unwrap_or_default())
     }
 
     /// Write with AI: the instruction row's text runs `compose` over the editable part of the body.

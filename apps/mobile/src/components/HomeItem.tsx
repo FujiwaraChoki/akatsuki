@@ -2,7 +2,7 @@
 // and actions. Swipe right to archive, left to snooze until tomorrow.
 import type { Avatar } from "@akatsuki/wire";
 import { memo, useCallback, useState } from "react";
-import { type LayoutChangeEvent, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { type LayoutChangeEvent, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   interpolate,
@@ -20,7 +20,7 @@ import { SWIPE_SHORT, type SwipeSides, swipeResult } from "../vm/swipe";
 import { HeaderButton } from "./Header";
 import { Icon } from "./Icon";
 import { SenderAvatar } from "./SenderAvatar";
-import { Button, NO_OUTLINE, Txt } from "./ui";
+import { AppTextInput, Button, NO_OUTLINE, Txt } from "./ui";
 
 /** Archive (right) and Tomorrow (left); no long swipe. */
 const SIDES: SwipeSides = {
@@ -310,6 +310,7 @@ function ReplyBox({
   onCancel: () => void;
 }) {
   const t = useTheme();
+  const { height } = useWindowDimensions();
   const empty = draft.trim() === "";
   return (
     <View
@@ -321,14 +322,14 @@ function ReplyBox({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 14, minHeight: 44 }}>
-        <Txt variant="meta" tone="secondary" style={{ flex: 1 }}>
+        <Txt variant="meta" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
           To {to}
         </Txt>
         {!sending ? (
           <HeaderButton label="Open in composer" icon="external" onPress={onOpenInComposer} />
         ) : null}
       </View>
-      <TextInput
+      <AppTextInput
         accessibilityLabel={`Reply to ${to}`}
         value={draft}
         onChangeText={onChange}
@@ -342,7 +343,13 @@ function ReplyBox({
         editable={!sending}
         style={[
           t.text.reading,
-          { minHeight: 72, maxHeight: 240, color: t.colors.text, paddingHorizontal: 14, paddingVertical: 8 },
+          {
+            minHeight: 72,
+            maxHeight: Math.max(72, Math.min(240, height / 4)),
+            color: t.colors.text,
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+          },
           NO_OUTLINE,
         ]}
       />

@@ -809,10 +809,94 @@ async fn gmail_thread_ids_and_lookup_without_cache() {
     let page = p.list_window(&WindowRequest::Inbox { page: None }).await.unwrap();
     assert_eq!(page.threads, vec![RemoteThreadId("abc".into())]);
     // A fresh adapter has no index: X-GM-THRID search finds the thread.
-    let fresh = ImapProvider::connect(cfg).await.unwrap();
+    let fresh = ImapProvider::connect(cfg.clone()).await.unwrap();
     let t = fresh.fetch_threads(&[RemoteThreadId("abc".into())], FetchDepth::Metadata).await.unwrap();
     assert_eq!(t[0].messages.len(), 2);
     assert!(t[0].partial, "synced folders only");
+
+    // Multiple uncached threads are fetched with one SELECT per folder via IMAP OR.
+    {
+        let mut w = server.world();
+        let c = w.deliver("INBOX", &mail("g3@x", "C <c@example.com>", "Third", &[], d, "three"), &[], d);
+        let e = w.deliver("Archive", &mail("g4@x", "D <d@example.com>", "Fourth", &[], d, "four"), &[], d);
+        w.set_thrid("INBOX", c, 0xdef);
+        w.set_thrid("Archive", e, 0x999);
+    }
+    let fresh2 = ImapProvider::connect(cfg).await.unwrap();
+    let selects_before = server.world().log.iter().filter(|l| l.starts_with("SELECT ")).count();
+    let got = fresh2
+        .fetch_threads(
+            &[RemoteThreadId("abc".into()), RemoteThreadId("def".into()), RemoteThreadId("999".into())],
+            FetchDepth::Metadata,
+        )
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].messages.len(), 2);
+    assert_eq!(got[1].messages.len(), 1);
+    assert_eq!(got[2].messages.len(), 1);
+    let selects_after = server.world().log.iter().filter(|l| l.starts_with("SELECT ")).count();
+    let synced_count = fresh2.list_labels().await.unwrap().len();
+    assert_eq!(selects_after - selects_before, synced_count, "at most one SELECT per synced folder");
+}
+
+#[tokio::test]
+async fn bulk_flag_and_move_ops_batch_per_folder() {
+    let (server, _) = seeded(FakeImapOptions::full()).await;
+    let p = ImapProvider::connect(config(&server, FakeTls::None, None)).await.unwrap();
+    let threads = all_threads(&p).await;
+    let pick: Vec<RemoteThreadRef> = (1..=5).map(|i| tref(thread_with(&threads, &format!("Hello {i}")))).collect();
+
+    // Bulk flag update: 5 threads in INBOX -> 1 UID STORE (+FLAGS.SILENT).
+    let stores_before = server.world().log.iter().filter(|l| l.starts_with("UID STORE ")).count();
+    let ops: Vec<(OpId, ProviderOp)> = pick
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            (
+                format!("f{i}"),
+                ProviderOp::Modify {
+                    thread: t.clone(),
+                    add: vec![LabelTarget::Sys(SysLabel::Starred)],
+                    remove: vec![LabelTarget::Sys(SysLabel::Unread)],
+                },
+            )
+        })
+        .collect();
+    let res = p.apply(&ops).await;
+    assert_eq!(res.len(), 5);
+    for (_, r) in &res {
+        let Ok(OpEffect::Applied { post: Some(post), .. }) = r else { panic!("{r:?}") };
+        assert!(post.messages[0].sys.contains(&SysLabel::Starred));
+        assert!(!post.messages[0].sys.contains(&SysLabel::Unread));
+    }
+    let stores_after = server.world().log.iter().filter(|l| l.starts_with("UID STORE ")).count();
+    assert_eq!(stores_after - stores_before, 1, "one batched UID STORE for all 5 threads");
+
+    // Bulk move to Archive: 5 threads in INBOX -> 1 UID MOVE.
+    let moves_before = server.world().log.iter().filter(|l| l.starts_with("UID MOVE ")).count();
+    let ops: Vec<(OpId, ProviderOp)> = pick
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            (
+                format!("m{i}"),
+                ProviderOp::Move {
+                    thread: t.clone(),
+                    to: LabelTarget::Label { provider_label_id: "Archive".into(), exclusive: true },
+                },
+            )
+        })
+        .collect();
+    let res = p.apply(&ops).await;
+    assert_eq!(res.len(), 5);
+    for (_, r) in &res {
+        let Ok(OpEffect::Applied { post: Some(post), .. }) = r else { panic!("{r:?}") };
+        assert!(post.messages[0].provider_message_id.starts_with("Archive:"));
+    }
+    let moves_after = server.world().log.iter().filter(|l| l.starts_with("UID MOVE ")).count();
+    assert_eq!(moves_after - moves_before, 1, "one batched UID MOVE for all 5 threads");
+    assert_eq!(server.world().mbox("Archive").msgs.len(), 5);
 }
 
 #[tokio::test]

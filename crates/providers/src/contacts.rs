@@ -160,18 +160,34 @@ struct PhotoMeta {
     primary: bool,
 }
 
-/// The first real photo of a person whose addresses include `email` (exactly, case-insensitively).
-pub(crate) fn pick_google_photo(body: &[u8], email: &str) -> Option<String> {
-    let r: SearchResponse = serde_json::from_slice(body).ok()?;
-    r.results.into_iter().filter_map(|r| r.person).find_map(|p| {
+/// The first real photo of a person whose addresses include `email` (exactly, case-insensitively),
+/// together with `(total_results, matched_contacts)` counts from the single JSON parse.
+fn pick_google_photo_with_stats(body: &[u8], email: &str) -> (Option<String>, usize, usize) {
+    let Ok(r) = serde_json::from_slice::<SearchResponse>(body) else {
+        return (None, 0, 0);
+    };
+    let total = r.results.len();
+    let mut matched = 0usize;
+    let mut photo: Option<String> = None;
+    for p in r.results.into_iter().filter_map(|x| x.person) {
         if !p.email_addresses.iter().any(|e| e.value.trim().eq_ignore_ascii_case(email)) {
-            return None;
+            continue;
         }
-        let mut photos: Vec<Photo> =
-            p.photos.into_iter().filter(|ph| !ph.default && ph.url.starts_with("https://")).collect();
-        photos.sort_by_key(|ph| !ph.metadata.as_ref().is_some_and(|m| m.primary));
-        photos.into_iter().next().map(|ph| ph.url)
-    })
+        matched += 1;
+        if photo.is_none() {
+            let mut photos: Vec<Photo> =
+                p.photos.into_iter().filter(|ph| !ph.default && ph.url.starts_with("https://")).collect();
+            photos.sort_by_key(|ph| !ph.metadata.as_ref().is_some_and(|m| m.primary));
+            photo = photos.into_iter().next().map(|ph| ph.url);
+        }
+    }
+    (photo, total, matched)
+}
+
+/// The first real photo of a person whose addresses include `email` (exactly, case-insensitively).
+#[cfg(test)]
+pub(crate) fn pick_google_photo(body: &[u8], email: &str) -> Option<String> {
+    pick_google_photo_with_stats(body, email).0
 }
 
 /// Google People API lookups for one account.
@@ -245,17 +261,8 @@ impl PeopleClient {
             tracing::info!(method, outcome = "denied_or_missing", "contact search");
             return Ok(None);
         };
-        let photo = pick_google_photo(&body, email);
         // Counts only, never the address: tells "no such contact" from "a contact without a real photo".
-        let (results, matched) = serde_json::from_slice::<SearchResponse>(&body).map_or((0, 0), |r| {
-            let matched = r
-                .results
-                .iter()
-                .filter_map(|x| x.person.as_ref())
-                .filter(|p| p.email_addresses.iter().any(|e| e.value.trim().eq_ignore_ascii_case(email)))
-                .count();
-            (r.results.len(), matched)
-        });
+        let (photo, results, matched) = pick_google_photo_with_stats(&body, email);
         tracing::info!(method, results, matched, photo = photo.is_some(), "contact search");
         Ok(photo)
     }

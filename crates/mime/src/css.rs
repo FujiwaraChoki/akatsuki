@@ -172,7 +172,7 @@ fn sanitize_declaration(raw: &str) -> Option<Declaration> {
     let (prop, value) = raw.split_once(':')?;
     let prop = prop.trim().to_ascii_lowercase();
     let value = value.trim();
-    if value.is_empty() || !ALLOWED_PROPERTIES.contains(&prop.as_str()) {
+    if value.is_empty() || ALLOWED_PROPERTIES.binary_search(&prop.as_str()).is_err() {
         return None;
     }
     if value.chars().any(char::is_control) {
@@ -427,5 +427,10 @@ mod tests {
         assert_eq!(px("1px"), Some(1.0));
         assert_eq!(px(" 0 "), Some(0.0));
         assert_eq!(px("1em"), None);
+    }
+
+    #[test]
+    fn allowed_properties_is_sorted() {
+        assert!(ALLOWED_PROPERTIES.windows(2).all(|w| w[0] < w[1]));
     }
 }

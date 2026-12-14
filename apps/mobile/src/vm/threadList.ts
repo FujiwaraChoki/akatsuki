@@ -1,5 +1,5 @@
 // Thread list view-model (ARCHITECTURE §1.4 label keys, §3.4 splits, §4.2 `mail.listThreads`, §16.2).
-import { SPLIT_OTHER, SYS } from "@akatsuki/mail-model";
+import { parseLabelKey, SPLIT_OTHER, SYS } from "@akatsuki/mail-model";
 import { type AvatarPerson, rowAvatar } from "./avatar.ts";
 import { countLabel, listDate, participantsLabel } from "./format.ts";
 
@@ -86,6 +86,30 @@ export const MAILBOXES: readonly Mailbox[] = [
 
 export function mailboxById(id: string | undefined): Mailbox {
   return MAILBOXES.find((m) => m.id === id) ?? MAILBOXES[0]!;
+}
+
+/** A title passed by the picker is only a snapshot. Use it until the live list loads. */
+export function mailboxForRoute(
+  params: { mailbox?: string; labelKey?: string; title?: string },
+  labels: readonly { labelKey: string; name: string }[] | undefined,
+) {
+  const key = typeof params.labelKey === "string" ? params.labelKey : "";
+  const system = MAILBOXES.find((m) => m.labelKey === key);
+  if (system) return { ...system, current: system.id };
+  const parsed = parseLabelKey(key);
+  const label = parsed?.kind === "user" ? labels?.find((l) => l.labelKey === key) : undefined;
+  if (parsed && (parsed.kind !== "user" || label || !labels)) {
+    const isLabel = parsed.kind === "user";
+    return {
+      current: key,
+      labelKey: key,
+      title: label?.name ?? (params.title || (isLabel ? "Label" : "Filtered mail")),
+      emptyTitle: isLabel ? "Empty label" : "No conversations",
+      emptyBody: isLabel ? "No conversations with this label." : "Nothing matches this filter.",
+    };
+  }
+  const mailbox = mailboxById(params.mailbox);
+  return { ...mailbox, current: mailbox.id };
 }
 
 export function mailboxForShortcut(shortcutId: string): Mailbox | undefined {

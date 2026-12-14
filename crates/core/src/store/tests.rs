@@ -505,3 +505,84 @@ fn rows_without_a_revision_drop_once_the_server_shows_them() {
     assert!(s.overlay().unwrap().is_empty());
     assert_eq!(s.list_ids(&inbox()).unwrap(), vec!["t1"]);
 }
+
+#[test]
+fn new_helpers_outbox_count_body_text_and_summaries_with_mirrors() {
+    let mut s = store();
+    assert_eq!(s.outbox_count().unwrap(), 0);
+    s.outbox_push("op1", "mail:apply", &json!({"a": 1})).unwrap();
+    s.outbox_push("op2", "mail:apply", &json!({"a": 2})).unwrap();
+    assert_eq!(s.outbox_count().unwrap(), 2);
+    s.outbox_remove("op1").unwrap();
+    assert_eq!(s.outbox_count().unwrap(), 1);
+
+    s.put_body("m1", 1, Some("<p>hi</p>"), Some("plain hi"), Some(b"raw"), u64::MAX).unwrap();
+    assert_eq!(s.body_text("m1", 1).unwrap().as_deref(), Some("plain hi"));
+    assert_eq!(s.body_text("m1", 2).unwrap(), None);
+    assert_eq!(s.body_text("missing", 1).unwrap(), None);
+
+    s.apply_changes(
+        A,
+        0,
+        &batch(
+            vec![thread("t1", A, 1, 100, &["sys:inbox"]), thread("t2", A, 2, 200, &["sys:inbox", "sys:unread"])],
+            vec![],
+            vec![],
+            vec![],
+            2,
+        ),
+    )
+    .unwrap();
+    s.add_overlay("op_ov", &["t1".into()], &ThreadAction::Modify { add: vec!["sys:starred".into()], remove: vec![] })
+        .unwrap();
+    let req = vec!["t2".into(), "missing".into(), "t1".into()];
+    let pairs = s.summaries_with_mirrors(&req).unwrap();
+    let plain = s.summaries(&req).unwrap();
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[0].0, plain[0]);
+    assert_eq!(pairs[1].0, plain[1]);
+    assert_eq!(pairs[0].1.id.as_str(), "t2");
+    assert_eq!(pairs[1].1.id.as_str(), "t1");
+    assert!(pairs[1].0.pending && pairs[1].0.starred);
+}
+
+#[test]
+fn migrates_v1_threads_table_without_reminder_at() {
+    let path = std::env::temp_dir().join(format!(
+        "akatsuki-store-migrate-{}-{}.sqlite",
+        std::process::id(),
+        crate::time::now_ms()
+    ));
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+             CREATE TABLE threads (
+                 id TEXT PRIMARY KEY,
+                 account_id TEXT NOT NULL,
+                 rev INTEGER NOT NULL,
+                 sort_at INTEGER NOT NULL,
+                 visible_keys TEXT NOT NULL,
+                 visible_deleted INTEGER NOT NULL,
+                 doc TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        let t = with(thread("t1", A, 1, 100, &["sys:inbox"]), "reminderAt", json!(42_000));
+        conn.execute(
+            "INSERT INTO threads (id, account_id, rev, sort_at, visible_keys, visible_deleted, doc)
+             VALUES ('t1', ?1, 1, 100, '[\"sys:inbox\"]', 0, ?2)",
+            rusqlite::params![A, serde_json::to_string(&t).unwrap()],
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.reminder_ids(None).unwrap(), vec!["t1"]);
+    assert_eq!(s.reminder_ids(Some(A)).unwrap(), vec!["t1"]);
+    assert!(s.reminder_ids(Some(B)).unwrap().is_empty());
+    drop(s);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

@@ -34,8 +34,8 @@ pub const REQUEST_BUDGET: Duration = Duration::from_secs(15);
 /// Time one provider contact lookup may take.
 pub const PHOTO_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
 
-fn keys(state: &AppState) -> Result<TokenKeys, ApiError> {
-    state.config.img_proxy_key.as_ref().map(|k| TokenKeys::derive(&k.0)).ok_or_else(|| {
+fn keys(state: &AppState) -> Result<&TokenKeys, ApiError> {
+    state.avatar_keys.as_deref().ok_or_else(|| {
         ApiError::with_message(ErrorCode::ProviderUnavailable, "IMG_PROXY_KEY is not configured on this server.")
     })
 }
@@ -256,7 +256,7 @@ pub async fn lookup(
 /// the picture can be produced. No auth header: the token is the capability.
 pub async fn image(State(state): State<AppState>, Path(token): Path<String>) -> Result<Response, ApiError> {
     let not_found = || ApiError::new(ErrorCode::NotFound);
-    let keys = state.config.img_proxy_key.as_ref().map(|k| TokenKeys::derive(&k.0)).ok_or_else(not_found)?;
+    let keys = state.avatar_keys.as_deref().ok_or_else(not_found)?;
     let now = now_ms();
     let claims = keys.open(&token, now).ok_or_else(not_found)?;
     let svc = services(&state.services)?;

@@ -1,6 +1,6 @@
 // mail.* (ARCHITECTURE §4.2, §5.2, §10): lists, thread view, actions, undo, snooze, reminders.
 
-import { buildHome, type HomeContext } from "@akatsuki/mail-model";
+import { buildHome, HOME_WINDOW_MS, type HomeContext } from "@akatsuki/mail-model";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -12,12 +12,14 @@ import { isLabelKey, SYS } from "./lib/model";
 import {
   checkClientOpId,
   enqueueThreadAction,
+  ensureLabelCreate,
   inverseAction,
   MAX_THREADS_PER_CALL,
   opsForClientOp,
+  validateThreadAction,
 } from "./lib/ops";
 import { consume } from "./lib/rateLimits";
-import { currentRev } from "./lib/revs";
+import { bumpRev, currentRev } from "./lib/revs";
 import {
   project,
   toMessageMeta,
@@ -28,7 +30,13 @@ import {
   vThreadRow,
   vTimerView,
 } from "./lib/rows";
-import { pendingOpsForThread, recomputeThread } from "./lib/threads";
+import {
+  applyContextForAccount,
+  loadVipSet,
+  pendingOpsForThread,
+  type RecomputeBatchCtx,
+  recomputeThread,
+} from "./lib/threads";
 import { activeTimer, cancelTimer, fireTimer, snoozeAction } from "./lib/timers";
 import { vProvider, vThreadAction } from "./lib/validators";
 
@@ -111,26 +119,31 @@ export const getThread = entitledQuery({
   }),
   handler: async (ctx, { threadId }) => {
     const thread = await getOwned(ctx, threadId, ctx.userId);
-    const account = await ctx.db.get(thread.accountId);
-    if (!account) throw appError("not_found");
-    const newest = await ctx.db
-      .query("messages")
-      .withIndex("by_thread_date", (q) => q.eq("threadId", threadId))
-      .order("desc")
-      .take(501);
-    const truncated = newest.length > 500;
-    const messages = newest.slice(0, 500).reverse().map(toMessageMeta);
-    const ops = await pendingOpsForThread(ctx, threadId);
-    const timers: Doc<"timers">[] = [];
-    for (const kind of ["snooze", "reminder"] as const) {
-      const t = await ctx.db
+    const [account, newest, ops, snoozeTimers, reminderTimers] = await Promise.all([
+      ctx.db.get(thread.accountId),
+      ctx.db
+        .query("messages")
+        .withIndex("by_thread_date", (q) => q.eq("threadId", threadId))
+        .order("desc")
+        .take(501),
+      pendingOpsForThread(ctx, threadId),
+      ctx.db
         .query("timers")
         .withIndex("by_thread_kind_state", (q) =>
-          q.eq("threadId", threadId).eq("kind", kind).eq("state", "active"),
+          q.eq("threadId", threadId).eq("kind", "snooze").eq("state", "active"),
         )
-        .take(5);
-      timers.push(...t);
-    }
+        .take(5),
+      ctx.db
+        .query("timers")
+        .withIndex("by_thread_kind_state", (q) =>
+          q.eq("threadId", threadId).eq("kind", "reminder").eq("state", "active"),
+        )
+        .take(5),
+    ]);
+    if (!account) throw appError("not_found");
+    const truncated = newest.length > 500;
+    const messages = newest.slice(0, 500).reverse().map(toMessageMeta);
+    const timers = [...snoozeTimers, ...reminderTimers];
     return {
       thread: toThreadRow(thread),
       account: { _id: account._id, provider: account.provider, email: account.email, caps: account.caps },
@@ -162,26 +175,30 @@ export const unreadCounts = entitledQuery({
   returns: v.record(v.string(), v.number()),
   handler: async (ctx, { labelKeys, accountId }) => {
     if (labelKeys.length > 30) throw appError("invalid_argument", "At most 30 label keys.");
-    if (accountId) await getOwned(ctx, accountId, ctx.userId);
-    const out: Record<string, number> = {};
     for (const key of labelKeys) {
       if (!isLabelKey(key)) throw appError("invalid_argument", "Unknown label key.");
-      const rows = accountId
-        ? await ctx.db
-            .query("threadLabels")
-            .withIndex("by_account_label_unread_sort", (q) =>
-              q.eq("accountId", accountId).eq("labelKey", key).eq("isUnread", true),
-            )
-            .take(100)
-        : await ctx.db
-            .query("threadLabels")
-            .withIndex("by_user_label_unread_sort", (q) =>
-              q.eq("userId", ctx.userId).eq("labelKey", key).eq("isUnread", true),
-            )
-            .take(100);
-      out[key] = rows.length; // capped at 100; the UI shows "99+"
     }
-    return out;
+    if (accountId) await getOwned(ctx, accountId, ctx.userId);
+    const uniqueKeys = [...new Set(labelKeys)];
+    const entries = await Promise.all(
+      uniqueKeys.map(async (key) => {
+        const rows = accountId
+          ? await ctx.db
+              .query("threadLabels")
+              .withIndex("by_account_label_unread_sort", (q) =>
+                q.eq("accountId", accountId).eq("labelKey", key).eq("isUnread", true),
+              )
+              .take(100)
+          : await ctx.db
+              .query("threadLabels")
+              .withIndex("by_user_label_unread_sort", (q) =>
+                q.eq("userId", ctx.userId).eq("labelKey", key).eq("isUnread", true),
+              )
+              .take(100);
+        return [key, rows.length] as const; // capped at 100; the UI shows "99+"
+      }),
+    );
+    return Object.fromEntries(entries);
   },
 });
 
@@ -217,35 +234,42 @@ export const home = entitledQuery({
     if (!Number.isFinite(dayStart)) throw appError("invalid_argument", "dayStart must be a time.");
     if (accountId) await getOwned(ctx, accountId, ctx.userId);
     const uid = ctx.userId;
-    const rows = await (accountId
-      ? ctx.db
-          .query("threadLabels")
-          .withIndex("by_account_label_sort", (q) => q.eq("accountId", accountId).eq("labelKey", "sys:inbox"))
-      : ctx.db
-          .query("threadLabels")
-          .withIndex("by_user_label_sort", (q) => q.eq("userId", uid).eq("labelKey", "sys:inbox"))
-    )
-      .order("desc")
-      .take(HOME_SCAN);
+    const minSortAt = dayStart - HOME_WINDOW_MS;
+    const [rows, accounts, identities, vipPrefs] = await Promise.all([
+      (accountId
+        ? ctx.db
+            .query("threadLabels")
+            .withIndex("by_account_label_sort", (q) =>
+              q.eq("accountId", accountId).eq("labelKey", "sys:inbox").gte("sortAt", minSortAt),
+            )
+        : ctx.db
+            .query("threadLabels")
+            .withIndex("by_user_label_sort", (q) =>
+              q.eq("userId", uid).eq("labelKey", "sys:inbox").gte("sortAt", minSortAt),
+            )
+      )
+        .order("desc")
+        .take(HOME_SCAN),
+      ctx.db
+        .query("mailAccounts")
+        .withIndex("by_user", (q) => q.eq("userId", uid))
+        .collect(),
+      ctx.db
+        .query("identities")
+        .withIndex("by_user", (q) => q.eq("userId", uid))
+        .collect(),
+      ctx.db
+        .query("senderPrefs")
+        .withIndex("by_user_vip", (q) => q.eq("userId", uid).eq("vip", true))
+        .collect(),
+    ]);
     const threads = (await Promise.all(rows.map((r) => ctx.db.get(r.threadId)))).filter(
       (t): t is Doc<"threads"> => t !== null && !t.deletedPending,
     );
-    const accounts = await ctx.db
-      .query("mailAccounts")
-      .withIndex("by_user", (q) => q.eq("userId", uid))
-      .collect();
-    const identities = await ctx.db
-      .query("identities")
-      .withIndex("by_user", (q) => q.eq("userId", uid))
-      .collect();
-    const prefs = await ctx.db
-      .query("senderPrefs")
-      .withIndex("by_user_sender", (q) => q.eq("userId", uid))
-      .collect();
     const home: HomeContext = {
       dayStart,
       myEmails: new Set([...accounts, ...identities].map((a) => a.email.toLowerCase())),
-      vips: new Set(prefs.filter((p) => p.vip).map((p) => p.sender)),
+      vips: new Set(vipPrefs.map((p) => p.sender)),
     };
     const view = buildHome(threads.map(toThreadRow), home);
     return {
@@ -263,26 +287,23 @@ async function loadThreads(ctx: MutationCtx, userId: string, threadIds: Id<"thre
   if (threadIds.length === 0 || threadIds.length > MAX_THREADS_PER_CALL) {
     throw appError("invalid_argument", `Between 1 and ${MAX_THREADS_PER_CALL} threads per call.`);
   }
+  const uniqueThreadIds = [...new Set(threadIds)];
+  const threads = await Promise.all(uniqueThreadIds.map((id) => getOwned(ctx, id, userId)));
+  const uniqueAccountIds = [...new Set(threads.map((t) => t.accountId))];
+  const loadedAccounts = await Promise.all(uniqueAccountIds.map((id) => ctx.db.get(id)));
   const accounts = new Map<string, Doc<"mailAccounts">>();
-  const out: Loaded[] = [];
-  for (const id of [...new Set(threadIds)]) {
-    const thread = await getOwned(ctx, id, userId);
-    let account = accounts.get(thread.accountId);
-    if (!account) {
-      const a = await ctx.db.get(thread.accountId);
-      if (!a || a.status === "removing") throw appError("not_found");
-      account = a;
-      accounts.set(a._id, a);
-    }
-    out.push({ thread, account });
+  for (let i = 0; i < uniqueAccountIds.length; i++) {
+    const a = loadedAccounts[i];
+    if (!a || a.status === "removing") throw appError("not_found");
+    accounts.set(a._id, a);
   }
-  return out;
+  return threads.map((thread) => ({ thread, account: accounts.get(thread.accountId)! }));
 }
 
 async function revsFor(ctx: MutationCtx, accountIds: Iterable<Id<"mailAccounts">>) {
-  const rev: Record<string, number> = {};
-  for (const id of new Set(accountIds)) rev[id] = await currentRev(ctx, id);
-  return rev;
+  const unique = [...new Set(accountIds)];
+  const revs = await Promise.all(unique.map((id) => currentRev(ctx, id)));
+  return Object.fromEntries(unique.map((id, i) => [id, revs[i]!]));
 }
 
 export const apply = entitledMutation({
@@ -303,14 +324,60 @@ export const apply = entitledMutation({
       };
     }
     const loaded = await loadThreads(ctx, ctx.userId, threadIds);
-    const opIds: Id<"ops">[] = [];
-    const rev: Record<string, number> = {};
-    for (const { thread, account } of loaded) {
-      const r = await enqueueThreadAction(ctx, { userId: ctx.userId, account, thread, clientOpId, action });
-      opIds.push(r.opId);
-      rev[account._id] = r.rev;
+    const uniqueAccounts = [...new Map(loaded.map((l) => [l.account._id, l.account])).values()];
+
+    // Validate the action once per affected account before writing anything, and preload batch state.
+    const [validations, applyCtxs, splits, vipSet] = await Promise.all([
+      Promise.all(uniqueAccounts.map((a) => validateThreadAction(ctx, a, action))),
+      Promise.all(uniqueAccounts.map((a) => applyContextForAccount(ctx, a))),
+      ctx.db
+        .query("splits")
+        .withIndex("by_user_order", (q) => q.eq("userId", ctx.userId))
+        .take(50),
+      loadVipSet(ctx, ctx.userId),
+    ]);
+    const validatedByAccount = new Map<string, { waitForLabel?: Id<"labels"> }>();
+    const accountsById = new Map<string, Doc<"mailAccounts">>();
+    const applyCtxByAccount = new Map<string, Awaited<ReturnType<typeof applyContextForAccount>>>();
+    const batchRevByAccount = new Map<string, number>();
+
+    for (let i = 0; i < uniqueAccounts.length; i++) {
+      const a = uniqueAccounts[i]!;
+      const vRes = validations[i]!;
+      if (vRes.waitForLabel) await ensureLabelCreate(ctx, ctx.userId, a, vRes.waitForLabel);
+      validatedByAccount.set(a._id, vRes);
+      accountsById.set(a._id, a);
+      applyCtxByAccount.set(a._id, applyCtxs[i]!);
     }
-    return { opIds, rev };
+    const allocatedRevs = await Promise.all(uniqueAccounts.map((a) => bumpRev(ctx, a._id)));
+    const rev: Record<string, number> = {};
+    for (let i = 0; i < uniqueAccounts.length; i++) {
+      const a = uniqueAccounts[i]!;
+      batchRevByAccount.set(a._id, allocatedRevs[i]!);
+      rev[a._id] = allocatedRevs[i]!;
+    }
+    const batch: RecomputeBatchCtx = {
+      splits,
+      vipSet,
+      accountsById,
+      applyCtxByAccount,
+      batchRevByAccount,
+    };
+
+    const results = await Promise.all(
+      loaded.map(({ thread, account }) =>
+        enqueueThreadAction(ctx, {
+          userId: ctx.userId,
+          account,
+          thread,
+          clientOpId,
+          action,
+          validated: validatedByAccount.get(account._id),
+          batch,
+        }),
+      ),
+    );
+    return { opIds: results.map((r) => r.opId), rev };
   },
 });
 
@@ -326,6 +393,20 @@ export const undo = entitledMutation({
     if (replay.length > 0) return { mode: "inverse" as const, opIds: replay.map((o) => o._id) };
     const original = await opsForClientOp(ctx, ctx.userId, undoClientOpId);
     if (original.length === 0) throw appError("not_found");
+    const [splits, vipSet] = await Promise.all([
+      ctx.db
+        .query("splits")
+        .withIndex("by_user_order", (q) => q.eq("userId", ctx.userId))
+        .take(50),
+      loadVipSet(ctx, ctx.userId),
+    ]);
+    const batch: RecomputeBatchCtx = {
+      splits,
+      vipSet,
+      accountsById: new Map(),
+      applyCtxByAccount: new Map(),
+      batchRevByAccount: new Map(),
+    };
     let cancelled = 0;
     const opIds: Id<"ops">[] = [];
     const now = Date.now();
@@ -333,14 +414,21 @@ export const undo = entitledMutation({
       if (op.payload.kind !== "thread" || !op.threadId) continue;
       if (op.state === "queued") {
         await ctx.db.patch(op._id, { state: "cancelled", completedAt: now });
-        await recomputeThread(ctx, op.threadId);
+        await recomputeThread(ctx, op.threadId, { batch });
         cancelled++;
         opIds.push(op._id);
         continue;
       }
       if (op.state === "cancelled") continue;
       const thread = await ctx.db.get(op.threadId);
-      const account = thread ? await ctx.db.get(thread.accountId) : null;
+      let account = thread ? batch.accountsById!.get(thread.accountId) : undefined;
+      if (thread && !account) {
+        const a = await ctx.db.get(thread.accountId);
+        if (a) {
+          account = a;
+          batch.accountsById!.set(a._id, a);
+        }
+      }
       if (!thread || !account) continue;
       const inverse = inverseAction(op, account);
       if (!inverse) continue;
@@ -351,6 +439,7 @@ export const undo = entitledMutation({
         clientOpId,
         action: inverse,
         inverseOf: op._id,
+        batch,
       });
       opIds.push(r.opId);
     }
@@ -375,15 +464,26 @@ export const snooze = entitledMutation({
     if (until <= now) throw appError("invalid_argument", "Snooze time must be in the future.");
     const existing = await opsForClientOp(ctx, ctx.userId, clientOpId);
     if (existing.length > 0) {
-      const timerIds: Id<"timers">[] = [];
-      for (const op of existing) {
-        if (!op.threadId) continue;
-        const t = await activeTimer(ctx, op.threadId, "snooze");
-        if (t) timerIds.push(t._id);
-      }
-      return { timerIds };
+      const timers = await Promise.all(
+        existing.map((op) => (op.threadId ? activeTimer(ctx, op.threadId, "snooze") : Promise.resolve(null))),
+      );
+      return { timerIds: timers.filter((t): t is Doc<"timers"> => t !== null).map((t) => t._id) };
     }
     const loaded = await loadThreads(ctx, ctx.userId, threadIds);
+    const [splits, vipSet] = await Promise.all([
+      ctx.db
+        .query("splits")
+        .withIndex("by_user_order", (q) => q.eq("userId", ctx.userId))
+        .take(50),
+      loadVipSet(ctx, ctx.userId),
+    ]);
+    const batch: RecomputeBatchCtx = {
+      splits,
+      vipSet,
+      accountsById: new Map(loaded.map((l) => [l.account._id, l.account])),
+      applyCtxByAccount: new Map(),
+      batchRevByAccount: new Map(),
+    };
     const timerIds: Id<"timers">[] = [];
     for (const { thread, account } of loaded) {
       const previous = await activeTimer(ctx, thread._id, "snooze");
@@ -403,7 +503,7 @@ export const snooze = entitledMutation({
       const scheduledFnId = await ctx.scheduler.runAt(until, internal.timers.fire, { timerId });
       await ctx.db.patch(timerId, { scheduledFnId });
       await ctx.db.patch(thread._id, { snoozedUntil: until });
-      const fresh = (await ctx.db.get(thread._id))!;
+      const fresh: Doc<"threads"> = { ...thread, snoozedUntil: until };
       // A re-snooze of an already snoozed thread has nothing to change at the provider.
       if (!previous) {
         await enqueueThreadAction(ctx, {
@@ -412,9 +512,10 @@ export const snooze = entitledMutation({
           thread: fresh,
           clientOpId,
           action: snoozeAction(account),
+          batch,
         });
       } else {
-        await recomputeThread(ctx, thread._id);
+        await recomputeThread(ctx, thread._id, { batch, thread: fresh });
       }
       timerIds.push(timerId);
     }

@@ -1,11 +1,25 @@
 // Display formatting: dates in the user's time zone (profiles.timezone, §1.3), sender lists, sizes.
 import type { ThreadRow } from "../backend/types.ts";
 
+type FmtKind = "day" | "time" | "year" | "md" | "mdy" | "full" | "wk" | "time24";
+
+const FMT_OPTS: Record<FmtKind, Intl.DateTimeFormatOptions> = {
+  day: { year: "numeric", month: "2-digit", day: "2-digit" },
+  time: { hour: "numeric", minute: "2-digit" },
+  year: { year: "numeric" },
+  md: { month: "short", day: "numeric" },
+  mdy: { month: "short", day: "numeric", year: "numeric" },
+  full: { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" },
+  wk: { weekday: "short" },
+  time24: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" },
+};
+
 const cache = new Map<string, Intl.DateTimeFormat>();
-function fmt(tz: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${tz}|${JSON.stringify(opts)}`;
+function fmt(tz: string, kind: FmtKind): Intl.DateTimeFormat {
+  const key = `${tz}|${kind}`;
   let f = cache.get(key);
   if (!f) {
+    const opts = FMT_OPTS[kind];
     try {
       f = new Intl.DateTimeFormat(undefined, { ...opts, timeZone: tz });
     } catch {
@@ -17,44 +31,59 @@ function fmt(tz: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat 
 }
 
 function dayKey(ms: number, tz: string): string {
-  return fmt(tz, { year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+  return fmt(tz, "day").format(ms);
+}
+
+let cachedNowMin = -1;
+let cachedNowTz = "";
+let cachedNowDay = "";
+let cachedNowYear = "";
+
+function refreshNowCache(now: number, tz: string): void {
+  const min = Math.floor(now / 60_000);
+  if (min === cachedNowMin && tz === cachedNowTz) return;
+  cachedNowMin = min;
+  cachedNowTz = tz;
+  cachedNowDay = dayKey(now, tz);
+  cachedNowYear = fmt(tz, "year").format(now);
+}
+
+function nowDayKey(now: number, tz: string): string {
+  refreshNowCache(now, tz);
+  return cachedNowDay;
+}
+
+function nowYearKey(now: number, tz: string): string {
+  refreshNowCache(now, tz);
+  return cachedNowYear;
 }
 
 /** List date: "14:05" today, "Oct 3" this year, "Oct 3, 2025" before. */
 export function listDate(ms: number, now: number, tz: string): string {
-  if (dayKey(ms, tz) === dayKey(now, tz)) return fmt(tz, { hour: "numeric", minute: "2-digit" }).format(ms);
-  const sameYear = fmt(tz, { year: "numeric" }).format(ms) === fmt(tz, { year: "numeric" }).format(now);
-  return fmt(
-    tz,
-    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" },
-  ).format(ms);
+  if (dayKey(ms, tz) === nowDayKey(now, tz)) return fmt(tz, "time").format(ms);
+  const sameYear = fmt(tz, "year").format(ms) === nowYearKey(now, tz);
+  return fmt(tz, sameYear ? "md" : "mdy").format(ms);
 }
 
 /** Thread view date: "Tue, Oct 3, 14:05". */
 export function fullDate(ms: number, tz: string): string {
-  return fmt(tz, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(ms);
+  return fmt(tz, "full").format(ms);
 }
 
 /** A message's time in the reader: "10:56 AM" today, "Tue 10:56 AM" this week, then "Oct 3" / "Oct 3, 2025". */
 export function messageWhen(ms: number, now: number, tz: string): string {
-  const time = fmt(tz, { hour: "numeric", minute: "2-digit" }).format(ms);
-  if (dayKey(ms, tz) === dayKey(now, tz)) return time;
-  if (now - ms < 6 * 86_400_000 && ms <= now) return `${fmt(tz, { weekday: "short" }).format(ms)} ${time}`;
+  const time = fmt(tz, "time").format(ms);
+  if (dayKey(ms, tz) === nowDayKey(now, tz)) return time;
+  if (now - ms < 6 * 86_400_000 && ms <= now) return `${fmt(tz, "wk").format(ms)} ${time}`;
   return listDate(ms, now, tz);
 }
 
 /** Picker time: "18:00" today, "Wed 08:00" this week, "Oct 30 08:00" later (mono, SPEC §3.7). */
 export function pickerWhen(ms: number, now: number, tz: string): string {
-  const time = fmt(tz, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
-  if (dayKey(ms, tz) === dayKey(now, tz)) return time;
-  if (ms - now < 6.5 * 86_400_000) return `${fmt(tz, { weekday: "short" }).format(ms)} ${time}`;
-  return `${fmt(tz, { month: "short", day: "numeric" }).format(ms)} ${time}`;
+  const time = fmt(tz, "time24").format(ms);
+  if (dayKey(ms, tz) === nowDayKey(now, tz)) return time;
+  if (ms - now < 6.5 * 86_400_000) return `${fmt(tz, "wk").format(ms)} ${time}`;
+  return `${fmt(tz, "md").format(ms)} ${time}`;
 }
 
 /**

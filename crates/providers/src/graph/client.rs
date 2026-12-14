@@ -401,10 +401,17 @@ impl GraphHttp {
         let mut pending: Vec<usize> = (0..subs.len()).collect();
         let mut round = 0;
         while !pending.is_empty() {
-            for chunk in pending.chunks(BATCH_MAX) {
-                let results = self.batch_once(subs, chunk).await?;
-                for (i, r) in chunk.iter().zip(results) {
-                    out[*i] = Some(r);
+            let chunks: Vec<Vec<usize>> = pending.chunks(BATCH_MAX).map(<[usize]>::to_vec).collect();
+            let mut stream = futures::stream::iter(chunks)
+                .map(|chunk| async move {
+                    let results = self.batch_once(subs, &chunk).await?;
+                    Ok::<_, ProviderError>((chunk, results))
+                })
+                .buffer_unordered(4);
+            while let Some(res) = stream.next().await {
+                let (chunk, results) = res?;
+                for (i, r) in chunk.into_iter().zip(results) {
+                    out[i] = Some(r);
                 }
             }
             if round >= MAX_INLINE_RETRIES {

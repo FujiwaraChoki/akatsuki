@@ -68,12 +68,52 @@ export async function bodyGet<T>(messageId: string, minVersion: number): Promise
     messageId,
   );
   if (!row || row.sanitizer_version < minVersion) return null;
-  await d.runAsync("UPDATE bodies SET last_access = ? WHERE message_id = ?", Date.now(), messageId);
+  void d
+    .runAsync("UPDATE bodies SET last_access = ? WHERE message_id = ?", Date.now(), messageId)
+    .catch(() => {});
   try {
     return JSON.parse(row.json) as T;
   } catch {
     return null;
   }
+}
+
+export async function bodyGetMany<T>(
+  messageIds: readonly string[],
+  minVersion: number,
+): Promise<Map<string, T>> {
+  const out = new Map<string, T>();
+  if (messageIds.length === 0) return out;
+  const d = open();
+  const foundIds: string[] = [];
+  for (let i = 0; i < messageIds.length; i += 500) {
+    const chunk = messageIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => "?").join(",");
+    const rows = await d.getAllAsync<{ message_id: string; json: string }>(
+      `SELECT message_id, json FROM bodies WHERE sanitizer_version >= ? AND message_id IN (${placeholders})`,
+      minVersion,
+      ...chunk,
+    );
+    for (const r of rows) {
+      try {
+        out.set(r.message_id, JSON.parse(r.json) as T);
+        foundIds.push(r.message_id);
+      } catch {
+        /* ignore malformed entry */
+      }
+    }
+  }
+  if (foundIds.length > 0) {
+    const now = Date.now();
+    for (let i = 0; i < foundIds.length; i += 500) {
+      const chunk = foundIds.slice(i, i + 500);
+      const placeholders = chunk.map(() => "?").join(",");
+      void d
+        .runAsync(`UPDATE bodies SET last_access = ? WHERE message_id IN (${placeholders})`, now, ...chunk)
+        .catch(() => {});
+    }
+  }
+  return out;
 }
 
 export async function bodyPut(
@@ -112,7 +152,11 @@ export async function bodyEvict(capBytes = MOBILE_BODY_CACHE_BYTES): Promise<num
       lastAccess: r.last_access,
     }));
     const victims = planEviction(entries, capBytes);
-    for (const id of victims) await d.runAsync("DELETE FROM bodies WHERE message_id = ?", id);
+    for (let i = 0; i < victims.length; i += 500) {
+      const chunk = victims.slice(i, i + 500);
+      const placeholders = chunk.map(() => "?").join(",");
+      await d.runAsync(`DELETE FROM bodies WHERE message_id IN (${placeholders})`, ...chunk);
+    }
     return victims.length;
   } finally {
     evicting = false;

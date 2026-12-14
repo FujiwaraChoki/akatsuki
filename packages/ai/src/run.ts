@@ -6,6 +6,7 @@ import { APICallError, jsonSchema, type LanguageModel, Output, streamText } from
 import type { AaspError, AaspEvent, AaspUsage } from "./aasp.ts";
 import { callProviderOptions } from "./providers.ts";
 import type { EscalationHook, ProviderKind, Tier } from "./routing.ts";
+import { charLength } from "./transcript.ts";
 import { validateOutput, validateVars } from "./validate.ts";
 
 export interface ModelChoice {
@@ -49,7 +50,7 @@ export function providerError(e: unknown): AaspError {
 /** Total characters (Unicode scalar values) of all string vars; must not exceed meta.maxInputChars. */
 export function varsChars(vars: Record<string, unknown>): number {
   let n = 0;
-  for (const v of Object.values(vars)) if (typeof v === "string") n += Array.from(v).length;
+  for (const v of Object.values(vars)) if (typeof v === "string") n += charLength(v);
   return n;
 }
 

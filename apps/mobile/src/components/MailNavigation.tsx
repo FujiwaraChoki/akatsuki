@@ -1,6 +1,6 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as haptics from "../lib/haptics";
 import { useMailDock } from "../state/tabBar";
@@ -68,11 +68,16 @@ export function MailHeading({ title, date, current }: { title: string; date?: st
   );
 }
 
-// The gradient extends only to the edge of the scroll view, leaving the native
-// material free to pick up the colours of messages moving underneath it.
+// iOS supplies a per-tab safe area that already includes the visible native bar.
+// Android's tab host pads its content at the bottom, even with the native bar hidden.
+export function useTabBottom() {
+  const insets = useSafeAreaInsets();
+  return Platform.OS === "android" ? 0 : insets.bottom;
+}
+
 export function useMailInset() {
-  const bottom = useSafeAreaInsets().bottom;
-  return useMailDock() ? Math.max(12, bottom) + 84 : bottom + 56;
+  const bottom = useTabBottom();
+  return useMailDock() ? Math.max(12, bottom) + 84 : bottom + 16;
 }
 
 export function MailNavigation({
@@ -83,11 +88,14 @@ export function MailNavigation({
   onReselect?: () => void;
 }) {
   const t = useTheme();
-  const bottom = Math.max(12, useSafeAreaInsets().bottom);
+  const { left, right } = useSafeAreaInsets();
+  const bottom = Math.max(12, useTabBottom());
   const bg = t.colors.background;
   if (!useMailDock()) return null;
   return (
-    <View pointerEvents="box-none" style={[styles.layer, { paddingBottom: bottom }]}>
+    // Absolute positioning ignores Screen's padding. Centre the dock under the
+    // list even when a folded Duo reserves a rail on one side of the window.
+    <View pointerEvents="box-none" style={[styles.layer, { left, right, paddingBottom: bottom }]}>
       <LinearGradient
         pointerEvents="none"
         colors={[`${bg}00`, `${bg}B3`, bg]}
@@ -156,8 +164,6 @@ const styles = StyleSheet.create({
   menu: { width: 44, height: 44, justifyContent: "center", alignItems: "center" },
   layer: {
     position: "absolute",
-    left: 0,
-    right: 0,
     bottom: 0,
     alignItems: "center",
     paddingHorizontal: 20,

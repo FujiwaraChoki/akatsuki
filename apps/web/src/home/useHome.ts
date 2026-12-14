@@ -18,6 +18,7 @@ export interface HandledBatch {
 
 const NO_ITEMS: HomeResult["items"] = [];
 const NO_REST: HomeResult["rest"] = {};
+const NO_IDS: ThreadId[] = [];
 
 /** The start of today in `tz`, re-read every minute so Home rolls over at midnight. */
 export function useDayStart(tz: string): number {
@@ -44,10 +45,14 @@ export function useHomeState(opts: {
   dayStart: number;
   accountId?: AccountId;
   myEmails: ReadonlySet<string>;
+  enabled?: boolean;
 }): HomeState {
   const backend = useBackend();
-  const { dayStart, accountId, myEmails } = opts;
-  const args = useMemo(() => ({ dayStart, ...(accountId && { accountId }) }), [dayStart, accountId]);
+  const { dayStart, accountId, myEmails, enabled = true } = opts;
+  const args = useMemo(
+    () => (enabled ? { dayStart, ...(accountId && { accountId }) } : null),
+    [enabled, dayStart, accountId],
+  );
   const res = backend.useHome(args);
   const serverItems = res?.items ?? NO_ITEMS;
 
@@ -59,10 +64,12 @@ export function useHomeState(opts: {
   // `seen` only grows when serverItems changes.
   const seenIds = useMemo(
     () =>
-      [...seen.current.items.keys()].filter(
-        (id) => !serverItems.some((i) => i.thread._id === id),
-      ) as ThreadId[],
-    [serverItems],
+      enabled
+        ? ([...seen.current.items.keys()].filter(
+            (id) => !serverItems.some((i) => i.thread._id === id),
+          ) as ThreadId[])
+        : NO_IDS,
+    [enabled, serverItems],
   );
   const fresh = backend.useThreadRows(seenIds);
   if (fresh)
@@ -134,5 +141,10 @@ export function useHomeState(opts: {
     [items, markHandled],
   );
 
-  return { items, rest: res?.rest ?? NO_REST, loading: res === undefined, handled, markHandled, unhandle };
+  const rest = res?.rest ?? NO_REST;
+  const loading = enabled && res === undefined;
+  return useMemo(
+    () => ({ items, rest, loading, handled, markHandled, unhandle }),
+    [items, rest, loading, handled, markHandled, unhandle],
+  );
 }

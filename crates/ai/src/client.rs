@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::AiError;
 use crate::partial_json::parse_partial;
-use crate::prompts::{Mode, RenderedPrompt, validate};
+use crate::prompts::{Mode, RenderedPrompt};
 use crate::settings::{AiProfile, AiProviderKind, Resolved, base_url};
 use crate::sse::SseParser;
 
@@ -430,13 +430,13 @@ impl AiClient {
                         }
                     }
                 }
-                let Some(schema) = &schema else {
+                if schema.is_none() {
                     yield AaspEvent::Done(Done { text: Some(text), object: None, usage, finish_reason: finish });
                     return;
-                };
+                }
                 let parsed = extract_json(&text);
                 let problem = match &parsed {
-                    Some(v) => validate(schema, v).err(),
+                    Some(v) => prompt.validate_output(v).err(),
                     None => Some("the reply was not JSON".to_owned()),
                 };
                 match (parsed, problem) {

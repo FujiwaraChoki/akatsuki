@@ -40,12 +40,15 @@ export const changes = entitledQuery({
     if (sinceRev === head) return { ...empty, upToRev: head, hasMore: false, resetRequired: false };
 
     const readers = makeReaders(ctx, accountId);
-    const fetchRange = async (lo: number, hi: number | null, n: number) => ({
-      threads: await readers.threads(lo, hi, n),
-      messages: await readers.messages(lo, hi, n),
-      labels: await readers.labels(lo, hi, n),
-      tombstones: await readers.tombstones(lo, hi, n),
-    });
+    const fetchRange = async (lo: number, hi: number | null, n: number) => {
+      const [threads, messages, labels, tombstones] = await Promise.all([
+        readers.threads(lo, hi, n),
+        readers.messages(lo, hi, n),
+        readers.labels(lo, hi, n),
+        readers.tombstones(lo, hi, n),
+      ]);
+      return { threads, messages, labels, tombstones };
+    };
 
     // Take `limit + 1` per source; a source that overflows caps the window just below its last rev,
     // so a rev is never split across two pages.

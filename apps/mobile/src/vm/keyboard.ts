@@ -183,8 +183,17 @@ export function createMobileMatcher(platform: Platform, keymap: Keymap) {
   const matcher = createMatcher({ platform, keymap });
   return {
     reset: matcher.reset,
-    handle(e: KeyEventLike, active: ReadonlySet<Scope>): MatchResult {
-      const r = matcher.handle(e, active);
+    handle(e: KeyEventLike, active: ReadonlySet<Scope>, editing = false): MatchResult {
+      // Search may have a list and an open conversation mounted beside its input. Only the
+      // editor owns the keys while typing. An ordinary form (e.g. settings) has no shortcuts.
+      let scopes = active;
+      if (editing) {
+        matcher.reset();
+        const editor = (["palette", "compose", "search"] as const).find((scope) => active.has(scope));
+        if (!editor) return { kind: "none" };
+        scopes = new Set([editor]);
+      }
+      const r = matcher.handle(e, scopes);
       if (r.kind === "match" && !MOBILE_SHORTCUTS.has(r.id)) return { kind: "none" };
       return r;
     },

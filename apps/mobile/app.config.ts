@@ -83,8 +83,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       "expo-audio",
       {
-        microphonePermission:
-          "Akatsuki records your voice only while you dictate a message, then turns it into text.",
+        microphonePermission: "Use the microphone to dictate a message or an AI prompt.",
         enableBackgroundRecording: false,
         enableBackgroundPlayback: false,
       },

@@ -136,6 +136,19 @@ export default defineSchema({
     backfillBeforeAt: v.optional(v.number()), // date cursor for backfill
     consecutiveFailures: v.number(),
     lastError: v.optional(vAppError),
+    syncPhase: v.optional(
+      v.union(
+        v.literal("baseline"),
+        v.literal("inbox_first"),
+        v.literal("window"),
+        v.literal("backfill"),
+        v.literal("complete"),
+      ),
+    ),
+    progress: v.optional(v.object({ threadsDone: v.number(), threadsEstimated: v.optional(v.number()) })),
+    oldestSyncedAt: v.optional(v.number()),
+    lastSyncAt: v.optional(v.number()),
+    reauthReminderFnId: v.optional(v.id("_scheduled_functions")),
     updatedAt: v.number(),
   })
     .index("by_account", ["accountId"])
@@ -420,7 +433,8 @@ export default defineSchema({
   })
     .index("by_user_client", ["userId", "clientDraftId"])
     .index("by_user_updated", ["userId", "updatedAt"])
-    .index("by_thread", ["threadId"]),
+    .index("by_thread", ["threadId"])
+    .index("by_account", ["accountId"]),
 
   scheduledSends: defineTable({
     userId: v.string(),
@@ -447,7 +461,8 @@ export default defineSchema({
   })
     .index("by_user_client", ["userId", "clientSendId"])
     .index("by_user_state_sendAt", ["userId", "state", "sendAt"])
-    .index("by_state_sendAt", ["state", "sendAt"]),
+    .index("by_state_sendAt", ["state", "sendAt"])
+    .index("by_account", ["accountId"]),
 
   // ───────────── timers (snooze, reminders) ─────────────
   timers: defineTable({
@@ -511,7 +526,9 @@ export default defineSchema({
     allowRemoteImages: v.boolean(),
     vip: v.boolean(),
     blocked: v.boolean(),
-  }).index("by_user_sender", ["userId", "sender"]),
+  })
+    .index("by_user_sender", ["userId", "sender"])
+    .index("by_user_vip", ["userId", "vip"]),
 
   readReceipts: defineTable({
     // opt-in only (BRIEF decision 8)

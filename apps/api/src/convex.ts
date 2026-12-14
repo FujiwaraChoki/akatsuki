@@ -98,18 +98,52 @@ export const SERVICE_FUNCTIONS = {
 } as const;
 export const USER_ENTITLEMENT = "ee/billing:entitlement";
 
+const serviceClientsByUrl = new Map<string, { client: ConvexHttpClient; lastToken?: string }>();
+
+function getServiceClient(convexUrl: string) {
+  let entry = serviceClientsByUrl.get(convexUrl);
+  if (!entry) {
+    entry = { client: new ConvexHttpClient(convexUrl, { logger: false }) };
+    serviceClientsByUrl.set(convexUrl, entry);
+  }
+  return entry;
+}
+
+const SERVICE_REFS = {
+  aiPrecheck: ["mutation", makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.aiPrecheck[1])],
+  aiRecordUsage: ["mutation", makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.aiRecordUsage[1])],
+  billingIdentity: ["query", makeFunctionReference<"query">(SERVICE_FUNCTIONS.billingIdentity[1])],
+  linkStripeCustomer: [
+    "mutation",
+    makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.linkStripeCustomer[1]),
+  ],
+  beginBillingChange: [
+    "mutation",
+    makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.beginBillingChange[1]),
+  ],
+  endBillingChange: ["mutation", makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.endBillingChange[1])],
+  recordStripeEvent: ["mutation", makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.recordStripeEvent[1])],
+  applyStripeSubscription: [
+    "mutation",
+    makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.applyStripeSubscription[1]),
+  ],
+  trialWillEnd: ["mutation", makeFunctionReference<"mutation">(SERVICE_FUNCTIONS.trialWillEnd[1])],
+} as const;
+const USER_ENTITLEMENT_REF = makeFunctionReference<"query">(USER_ENTITLEMENT);
+
 export function createConvexGateway(opts: {
   convexUrl: string;
   serviceToken: () => Promise<string>;
 }): ConvexGateway {
-  const client = () => new ConvexHttpClient(opts.convexUrl, { logger: false });
+  const serviceEntry = getServiceClient(opts.convexUrl);
   const call = async (name: keyof typeof SERVICE_FUNCTIONS, args: Record<string, unknown>) => {
-    const [kind, path] = SERVICE_FUNCTIONS[name];
-    const c = client();
-    c.setAuth(await opts.serviceToken());
-    return kind === "query"
-      ? c.query(makeFunctionReference<"query">(path), args)
-      : c.mutation(makeFunctionReference<"mutation">(path), args);
+    const [kind, ref] = SERVICE_REFS[name];
+    const token = await opts.serviceToken();
+    if (serviceEntry.lastToken !== token) {
+      serviceEntry.client.setAuth(token);
+      serviceEntry.lastToken = token;
+    }
+    return kind === "query" ? serviceEntry.client.query(ref, args) : serviceEntry.client.mutation(ref, args);
   };
   return {
     aiPrecheck: (a) => call("aiPrecheck", a),
@@ -122,9 +156,10 @@ export function createConvexGateway(opts: {
     applyStripeSubscription: (a) => call("applyStripeSubscription", { ...a }),
     trialWillEnd: (a) => call("trialWillEnd", a),
     async userAiUsage(userJwt) {
-      const c = client();
+      // User-scoped calls carry distinct per-user JWTs and run concurrently, so isolate auth per call.
+      const c = new ConvexHttpClient(opts.convexUrl, { logger: false });
       c.setAuth(userJwt);
-      const r = await c.query(makeFunctionReference<"query">(USER_ENTITLEMENT), {});
+      const r = await c.query(USER_ENTITLEMENT_REF, {});
       return r.aiUsage;
     },
   };

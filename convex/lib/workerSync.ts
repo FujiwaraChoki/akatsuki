@@ -19,7 +19,14 @@ import {
 } from "./model";
 import { enqueueThreadAction, opsForClientOp } from "./ops";
 import { bumpRev, tombstone } from "./revs";
-import { isVipSender, labelKeyOf, recomputeThread } from "./threads";
+import {
+  applyContextForAccount,
+  isVipInSet,
+  labelKeyOf,
+  loadVipSet,
+  type RecomputeBatchCtx,
+  recomputeThread,
+} from "./threads";
 import { activeTimer, fireTimer } from "./timers";
 
 export type Addr = { name?: string; email: string };
@@ -213,7 +220,7 @@ export async function applyCursor(
       await ctx.db.patch(state._id, { backfillBeforeAt: c.beforeAt, updatedAt: now });
       return;
     case "phase":
-      await ctx.db.patch(account._id, { syncPhase: c.syncPhase });
+      await ctx.db.patch(state._id, { syncPhase: c.syncPhase, updatedAt: now });
       return;
     case "folder": {
       const row = await ctx.db
@@ -274,40 +281,73 @@ async function deleteThreadCompletely(ctx: MutationCtx, thread: Doc<"threads">) 
   await tombstone(ctx, thread.accountId, "threads", thread._id);
 }
 
-async function bumpContact(
-  ctx: MutationCtx,
-  userId: string,
+interface ContactBump {
+  name?: string;
+  lastAt: number;
+  sentCount: number;
+  receivedCount: number;
+}
+
+function recordContactBump(
+  bumps: Map<string, ContactBump>,
   addr: Addr,
   at: number,
   dir: "sent" | "received",
 ) {
   const email = addr.email.trim().toLowerCase();
   if (!email.includes("@")) return;
-  const row = await ctx.db
-    .query("contacts")
-    .withIndex("by_user_email", (q) => q.eq("userId", userId).eq("email", email))
-    .unique();
-  const name = addr.name ?? row?.name;
-  const searchText = `${name ?? ""} ${email}`.trim();
-  if (row) {
-    await ctx.db.patch(row._id, {
-      name,
-      searchText,
-      lastAt: Math.max(row.lastAt, at),
-      sentCount: row.sentCount + (dir === "sent" ? 1 : 0),
-      receivedCount: row.receivedCount + (dir === "received" ? 1 : 0),
-    });
+  const cur = bumps.get(email);
+  if (cur) {
+    if (addr.name) cur.name = addr.name;
+    if (at > cur.lastAt) cur.lastAt = at;
+    if (dir === "sent") cur.sentCount++;
+    else cur.receivedCount++;
   } else {
-    await ctx.db.insert("contacts", {
-      userId,
-      email,
-      name,
-      searchText,
+    bumps.set(email, {
+      name: addr.name,
       lastAt: at,
       sentCount: dir === "sent" ? 1 : 0,
       receivedCount: dir === "received" ? 1 : 0,
     });
   }
+}
+
+async function flushContactBumps(ctx: MutationCtx, userId: string, bumps: Map<string, ContactBump>) {
+  if (bumps.size === 0) return;
+  const entries = [...bumps.entries()];
+  const existing = await Promise.all(
+    entries.map(([email]) =>
+      ctx.db
+        .query("contacts")
+        .withIndex("by_user_email", (q) => q.eq("userId", userId).eq("email", email))
+        .unique(),
+    ),
+  );
+  await Promise.all(
+    entries.map(([email, bump], i) => {
+      const row = existing[i];
+      const name = bump.name ?? row?.name;
+      const searchText = `${name ?? ""} ${email}`.trim();
+      if (row) {
+        return ctx.db.patch(row._id, {
+          name,
+          searchText,
+          lastAt: Math.max(row.lastAt, bump.lastAt),
+          sentCount: row.sentCount + bump.sentCount,
+          receivedCount: row.receivedCount + bump.receivedCount,
+        });
+      }
+      return ctx.db.insert("contacts", {
+        userId,
+        email,
+        name,
+        searchText,
+        lastAt: bump.lastAt,
+        sentCount: bump.sentCount,
+        receivedCount: bump.receivedCount,
+      });
+    }),
+  );
 }
 
 export interface UpsertResult {
@@ -340,23 +380,32 @@ async function withDeletedMessages(
 ): Promise<ThreadUpsert[]> {
   if (deletedMessages.length === 0) return threads;
   const listed = new Set(threads.flatMap((t) => t.messages.map((m) => m.providerMessageId)));
+  const candidates = [...new Set(deletedMessages)].filter((id) => !listed.has(id));
+  if (candidates.length === 0) return threads;
+
+  const foundMsgs = await Promise.all(
+    candidates.map((providerMessageId) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_account_provider", (q) =>
+          q.eq("accountId", account._id).eq("providerMessageId", providerMessageId),
+        )
+        .unique(),
+    ),
+  );
+  const existingMsgs = foundMsgs.filter((m): m is Doc<"messages"> => m !== null);
+  if (existingMsgs.length === 0) return threads;
+
+  const uniqueThreadIds = [...new Set(existingMsgs.map((m) => m.threadId))];
+  const threadDocs = await Promise.all(uniqueThreadIds.map((id) => ctx.db.get(id)));
+  const providerThreadOf = new Map<Id<"threads">, string | null>(
+    uniqueThreadIds.map((id, i) => [id, threadDocs[i]?.providerThreadId ?? null]),
+  );
+
   const out = threads.map((t) => ({ ...t }));
   const byProviderThread = new Map(out.map((t) => [t.providerThreadId, t]));
-  const providerThreadOf = new Map<Id<"threads">, string | null>();
-  for (const providerMessageId of new Set(deletedMessages)) {
-    if (listed.has(providerMessageId)) continue;
-    const m = await ctx.db
-      .query("messages")
-      .withIndex("by_account_provider", (q) =>
-        q.eq("accountId", account._id).eq("providerMessageId", providerMessageId),
-      )
-      .unique();
-    if (!m) continue;
-    let providerThreadId = providerThreadOf.get(m.threadId);
-    if (providerThreadId === undefined) {
-      providerThreadId = (await ctx.db.get(m.threadId))?.providerThreadId ?? null;
-      providerThreadOf.set(m.threadId, providerThreadId);
-    }
+  for (const m of existingMsgs) {
+    const providerThreadId = providerThreadOf.get(m.threadId) ?? null;
     if (providerThreadId === null) continue;
     let tu = byProviderThread.get(providerThreadId);
     if (!tu) {
@@ -364,7 +413,7 @@ async function withDeletedMessages(
       out.push(tu);
       byProviderThread.set(providerThreadId, tu);
     }
-    tu.removedProviderMessageIds = [...(tu.removedProviderMessageIds ?? []), providerMessageId];
+    tu.removedProviderMessageIds = [...(tu.removedProviderMessageIds ?? []), m.providerMessageId];
   }
   return out;
 }
@@ -393,6 +442,7 @@ export async function upsertThreadsImpl(
   threads: ThreadUpsert[],
   deletes: string[] = [],
   deletedMessages: string[] = [],
+  opts?: { recomputed?: Set<Id<"threads">>; batch?: RecomputeBatchCtx },
 ): Promise<UpsertResult> {
   if (threads.length > 100) throw appError("invalid_argument", "At most 100 threads per call.");
   if (deletedMessages.length > 400)
@@ -402,25 +452,55 @@ export async function upsertThreadsImpl(
   const now = Date.now();
   const result: UpsertResult = { written: 0, skippedStale: 0, newInbound: [] };
   const pushThreads: Id<"threads">[] = [];
-  const aiSettings = await ctx.db
-    .query("aiSettings")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .unique();
-  const triageOn = triageRouteKind(aiSettings) !== null;
-  const rules = (
-    await ctx.db
+  const contactBumps = new Map<string, ContactBump>();
+
+  const uniqueProviderThreadIds = [...new Set(threads.map((tu) => tu.providerThreadId))];
+  const [aiSettings, allRules, applyCtx, splits, vipSet, existingThreads] = await Promise.all([
+    ctx.db
+      .query("aiSettings")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique(),
+    ctx.db
       .query("rules")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
-      .take(100)
-  ).filter((r) => r.enabled && (r.accountId === undefined || r.accountId === account._id));
+      .take(100),
+    opts?.batch?.applyCtx ? Promise.resolve(opts.batch.applyCtx) : applyContextForAccount(ctx, account),
+    opts?.batch?.splits
+      ? Promise.resolve(opts.batch.splits)
+      : ctx.db
+          .query("splits")
+          .withIndex("by_user_order", (q) => q.eq("userId", userId))
+          .take(50),
+    opts?.batch?.vipSet ? Promise.resolve(opts.batch.vipSet) : loadVipSet(ctx, userId),
+    Promise.all(
+      uniqueProviderThreadIds.map((providerThreadId) =>
+        ctx.db
+          .query("threads")
+          .withIndex("by_account_provider", (q) =>
+            q.eq("accountId", account._id).eq("providerThreadId", providerThreadId),
+          )
+          .unique(),
+      ),
+    ),
+  ]);
+  const triageOn = triageRouteKind(aiSettings) !== null;
+  const rules = allRules.filter(
+    (r) => r.enabled && (r.accountId === undefined || r.accountId === account._id),
+  );
+  const threadCache = new Map<string, Doc<"threads"> | null>(
+    uniqueProviderThreadIds.map((id, i) => [id, existingThreads[i] ?? null]),
+  );
+
+  let batchRev = opts?.batch?.batchRev;
+  const getRev = async () => (batchRev ??= await bumpRev(ctx, account._id));
+  const batch: RecomputeBatchCtx = opts?.batch ?? {};
+  batch.account = account;
+  batch.applyCtx = applyCtx;
+  batch.splits = splits;
+  batch.vipSet = vipSet;
 
   for (const tu of threads) {
-    let thread = await ctx.db
-      .query("threads")
-      .withIndex("by_account_provider", (q) =>
-        q.eq("accountId", account._id).eq("providerThreadId", tu.providerThreadId),
-      )
-      .unique();
+    let thread = threadCache.get(tu.providerThreadId) ?? null;
     if (
       thread?.providerVersion !== undefined &&
       tu.providerVersion !== undefined &&
@@ -429,16 +509,21 @@ export async function upsertThreadsImpl(
       result.skippedStale++;
       continue;
     }
-    const rev = await bumpRev(ctx, account._id);
+    const isNew = !thread;
+    const removed = new Set(tu.removedProviderMessageIds ?? []);
+    if (isNew && tu.messages.length === 0) continue;
+
+    const rev = await getRev();
+    batch.batchRev = rev;
     const previousSynced = thread?.syncedLabelKeys ?? [];
     if (!thread) {
-      const id = await ctx.db.insert("threads", {
+      const baseThread = {
         userId,
         accountId: account._id,
         providerThreadId: tu.providerThreadId,
         subject: "",
         snippet: "",
-        participants: [],
+        participants: [] as Addr[],
         isBulk: false,
         lastMessageAt: 0,
         sortAt: 0,
@@ -446,16 +531,18 @@ export async function upsertThreadsImpl(
         unreadCount: 0,
         draftCount: 0,
         hasAttachments: false,
-        syncedLabelKeys: [],
-        labelKeys: [],
+        syncedLabelKeys: [] as string[],
+        labelKeys: [] as string[],
         pendingOpCount: 0,
         deletedPending: false,
-        triageState: triageOn ? "none" : "off",
+        triageState: (triageOn ? "none" : "off") as "none" | "off",
         rev,
         updatedAt: now,
-      });
-      thread = (await ctx.db.get(id))!;
+      };
+      const id = await ctx.db.insert("threads", baseThread);
+      thread = { _id: id, _creationTime: now, ...baseThread };
     }
+    const threadId = thread._id;
 
     // 1. messages
     const newInboundMessages: Doc<"messages">[] = [];
@@ -465,82 +552,135 @@ export async function upsertThreadsImpl(
     const arrivedMessages: Doc<"messages">[] = [];
     const listed = new Set<string>();
     let listUnsubscribe = thread.listUnsubscribe;
-    for (const m of tu.messages) {
-      listed.add(m.providerMessageId);
-      const fields = {
-        userId,
-        accountId: account._id,
-        threadId: thread._id,
-        providerMessageId: m.providerMessageId,
-        rfcMessageId: m.rfcMessageId?.replace(/^<|>$/g, ""),
-        inReplyTo: m.inReplyTo?.replace(/^<|>$/g, ""),
-        references: m.references.slice(-CAPS.references),
-        from: m.from ? normAddr(m.from) : undefined,
-        to: normAddrs(m.to),
-        cc: normAddrs(m.cc),
-        bcc: normAddrs(m.bcc),
-        replyTo: normAddrs(m.replyTo),
-        subject: truncate(m.subject, CAPS.subject),
-        snippet: truncate(m.snippet, CAPS.snippet),
-        date: m.date,
-        labelKeys: cleanKeys(m.labelKeys),
-        isUnread: m.isUnread,
-        isDraft: m.isDraft,
-        isOutbound: m.isOutbound,
-        hasAttachments: m.hasAttachments,
-        sizeBytes: m.sizeBytes,
-        listId: m.listId,
-        authSummary: m.authSummary,
-        imapLocations: m.imapLocations,
-        rev,
-      };
-      if (m.listUnsubscribe) listUnsubscribe = m.listUnsubscribe;
-      const existing = await ctx.db
-        .query("messages")
-        .withIndex("by_account_provider", (q) =>
-          q.eq("accountId", account._id).eq("providerMessageId", m.providerMessageId),
-        )
-        .unique();
-      if (existing) {
-        await ctx.db.replace(existing._id, fields);
+
+    const makeFields = (m: MessageUpsert) => ({
+      userId,
+      accountId: account._id,
+      threadId,
+      providerMessageId: m.providerMessageId,
+      rfcMessageId: m.rfcMessageId?.replace(/^<|>$/g, ""),
+      inReplyTo: m.inReplyTo?.replace(/^<|>$/g, ""),
+      references: m.references.slice(-CAPS.references),
+      from: m.from ? normAddr(m.from) : undefined,
+      to: normAddrs(m.to),
+      cc: normAddrs(m.cc),
+      bcc: normAddrs(m.bcc),
+      replyTo: normAddrs(m.replyTo),
+      subject: truncate(m.subject, CAPS.subject),
+      snippet: truncate(m.snippet, CAPS.snippet),
+      date: m.date,
+      labelKeys: cleanKeys(m.labelKeys),
+      isUnread: m.isUnread,
+      isDraft: m.isDraft,
+      isOutbound: m.isOutbound,
+      hasAttachments: m.hasAttachments,
+      sizeBytes: m.sizeBytes,
+      listId: m.listId,
+      authSummary: m.authSummary,
+      imapLocations: m.imapLocations,
+      rev,
+    });
+
+    const recordNewMessageSideEffects = (
+      m: MessageUpsert,
+      fields: ReturnType<typeof makeFields>,
+      id: Id<"messages">,
+    ) => {
+      const doc: Doc<"messages"> = { _id: id, _creationTime: now, ...fields };
+      if (!m.isOutbound && !m.isDraft) {
+        newInboundMessages.push(doc);
+        if (arrivedSinceConnect(account, m.date)) arrivedMessages.push(doc);
+      }
+      // 6. contacts: recipients of outbound mail, senders of non-bulk inbound mail.
+      if (m.isOutbound && !m.isDraft) {
+        for (const a of [...fields.to, ...fields.cc]) recordContactBump(contactBumps, a, m.date, "sent");
+      } else if (!m.isDraft && !m.listId && !m.listUnsubscribe && fields.from) {
+        recordContactBump(contactBumps, fields.from, m.date, "received");
+      }
+      return doc;
+    };
+
+    let all: Doc<"messages">[];
+    if (isNew) {
+      // Deduplicate by providerMessageId within the same call (keep last) and insert directly.
+      const deduped = new Map<string, MessageUpsert>();
+      for (const m of tu.messages) {
+        listed.add(m.providerMessageId);
+        if (m.listUnsubscribe) listUnsubscribe = m.listUnsubscribe;
+        deduped.set(m.providerMessageId, m);
+      }
+      const uniqueMsgs = [...deduped.values()];
+      const inserted = await Promise.all(
+        uniqueMsgs.map(async (m) => {
+          const fields = makeFields(m);
+          const id = await ctx.db.insert("messages", fields);
+          if (m.isOutbound && !m.isDraft && fields.rfcMessageId) {
+            await linkReadReceipt(ctx, userId, fields.rfcMessageId, id);
+          }
+          return recordNewMessageSideEffects(m, fields, id);
+        }),
+      );
+      if (removed.size > 0) {
+        const kept: Doc<"messages">[] = [];
+        for (const doc of inserted) {
+          if (removed.has(doc.providerMessageId)) {
+            await ctx.db.delete(doc._id);
+            await tombstone(ctx, account._id, "messages", doc._id);
+          } else {
+            kept.push(doc);
+          }
+        }
+        all = kept;
       } else {
-        const id = await ctx.db.insert("messages", fields);
-        if (m.isOutbound && !m.isDraft && fields.rfcMessageId)
-          await linkReadReceipt(ctx, userId, fields.rfcMessageId, id);
-        if (!m.isOutbound && !m.isDraft) {
-          const doc = (await ctx.db.get(id))!;
-          newInboundMessages.push(doc);
-          if (arrivedSinceConnect(account, m.date)) arrivedMessages.push(doc);
-        }
-        // 6. contacts: recipients of outbound mail, senders of non-bulk inbound mail.
-        if (m.isOutbound && !m.isDraft) {
-          for (const a of [...fields.to, ...fields.cc]) await bumpContact(ctx, userId, a, m.date, "sent");
-        } else if (!m.isDraft && !m.listId && !m.listUnsubscribe && fields.from) {
-          await bumpContact(ctx, userId, fields.from, m.date, "received");
+        all = inserted;
+      }
+      all.sort((a, b) => a.date - b.date);
+    } else {
+      const existingMsgs = await Promise.all(
+        tu.messages.map((m) =>
+          ctx.db
+            .query("messages")
+            .withIndex("by_account_provider", (q) =>
+              q.eq("accountId", account._id).eq("providerMessageId", m.providerMessageId),
+            )
+            .unique(),
+        ),
+      );
+      const seenInLoop = new Map<string, Id<"messages">>();
+      for (let i = 0; i < tu.messages.length; i++) {
+        const m = tu.messages[i]!;
+        listed.add(m.providerMessageId);
+        const fields = makeFields(m);
+        if (m.listUnsubscribe) listUnsubscribe = m.listUnsubscribe;
+        const existingId = seenInLoop.get(m.providerMessageId) ?? existingMsgs[i]?._id;
+        if (existingId) {
+          await ctx.db.replace(existingId, fields);
+        } else {
+          const id = await ctx.db.insert("messages", fields);
+          seenInLoop.set(m.providerMessageId, id);
+          if (m.isOutbound && !m.isDraft && fields.rfcMessageId)
+            await linkReadReceipt(ctx, userId, fields.rfcMessageId, id);
+          recordNewMessageSideEffects(m, fields, id);
         }
       }
-    }
-    // A conversation that synced while triage was off gets triaged once new inbound mail arrives (§12.5, D-413).
-    if (thread.triageState === "off" && triageOn && newInboundMessages.length > 0) {
-      await ctx.db.patch(thread._id, { triageState: "none" });
-      thread = { ...thread, triageState: "none" };
-    }
-    const removed = new Set(tu.removedProviderMessageIds ?? []);
-    let all = await ctx.db
-      .query("messages")
-      .withIndex("by_thread_date", (q) => q.eq("threadId", thread._id))
-      .collect();
-    for (const m of all) {
-      if (removed.has(m.providerMessageId) || (tu.complete && !listed.has(m.providerMessageId))) {
-        await ctx.db.delete(m._id);
-        await tombstone(ctx, account._id, "messages", m._id);
+      all = await ctx.db
+        .query("messages")
+        .withIndex("by_thread_date", (q) => q.eq("threadId", threadId))
+        .collect();
+      for (const m of all) {
+        if (removed.has(m.providerMessageId) || (tu.complete && !listed.has(m.providerMessageId))) {
+          await ctx.db.delete(m._id);
+          await tombstone(ctx, account._id, "messages", m._id);
+        }
       }
+      all = all.filter(
+        (m) => !(removed.has(m.providerMessageId) || (tu.complete && !listed.has(m.providerMessageId))),
+      );
     }
-    all = all.filter(
-      (m) => !(removed.has(m.providerMessageId) || (tu.complete && !listed.has(m.providerMessageId))),
-    );
+
     if (all.length === 0) {
       await deleteThreadCompletely(ctx, thread);
+      threadCache.set(tu.providerThreadId, null);
       continue;
     }
 
@@ -548,7 +688,12 @@ export async function upsertThreadsImpl(
     const agg = threadAggregates(all.slice(-200));
     const syncedLabelKeys = threadKeysFromMessages(all);
     const isBulk = agg.isBulk || listUnsubscribe !== undefined;
-    await ctx.db.patch(thread._id, {
+    // A conversation that synced while triage was off gets triaged once new inbound mail arrives (§12.5, D-413).
+    const nextTriageState =
+      thread.triageState === "off" && triageOn && newInboundMessages.length > 0
+        ? ("none" as const)
+        : thread.triageState;
+    const threadPatch = {
       subject: agg.subject,
       snippet: agg.snippet,
       participants: agg.participants,
@@ -566,9 +711,12 @@ export async function upsertThreadsImpl(
       hasAttachments: agg.hasAttachments,
       syncedLabelKeys,
       providerVersion: tu.providerVersion ?? thread.providerVersion,
+      triageState: nextTriageState,
       rev,
       updatedAt: now,
-    });
+    };
+    await ctx.db.patch(thread._id, threadPatch);
+    thread = { ...thread, ...threadPatch };
 
     // search text lives apart from the thread (D-020)
     const searchFields = {
@@ -587,50 +735,77 @@ export async function upsertThreadsImpl(
       isOutbound: all.some((m) => m.isOutbound && !m.isDraft),
       lastMessageAt: agg.lastMessageAt,
     };
-    const search = await ctx.db
-      .query("threadSearch")
-      .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
-      .unique();
-    if (search) await ctx.db.replace(search._id, searchFields);
-    else await ctx.db.insert("threadSearch", searchFields);
-
-    // 4. snooze early wake and reminder skip
-    const firstInboundAt = newInboundMessages.reduce((m, x) => Math.min(m, x.date), Number.POSITIVE_INFINITY);
-    const snooze = await activeTimer(ctx, thread._id, "snooze");
-    if (snooze) {
-      const replied = firstInboundAt > snooze.anchorAt && Number.isFinite(firstInboundAt);
-      const reAdded =
-        syncedLabelKeys.includes(SYS.inbox) &&
-        !previousSynced.includes(SYS.inbox) &&
-        previousSynced.length > 0;
-      if (replied || reAdded) await fireTimer(ctx, snooze._id, { early: true });
+    let searchDoc: Doc<"threadSearch">;
+    if (isNew) {
+      const searchId = await ctx.db.insert("threadSearch", searchFields);
+      searchDoc = { _id: searchId, _creationTime: now, ...searchFields };
+    } else {
+      const search = await ctx.db
+        .query("threadSearch")
+        .withIndex("by_thread", (q) => q.eq("threadId", threadId))
+        .unique();
+      if (search) {
+        await ctx.db.replace(search._id, searchFields);
+        searchDoc = { _id: search._id, _creationTime: search._creationTime, ...searchFields };
+      } else {
+        const searchId = await ctx.db.insert("threadSearch", searchFields);
+        searchDoc = { _id: searchId, _creationTime: now, ...searchFields };
+      }
     }
-    const reminder = await activeTimer(ctx, thread._id, "reminder");
-    if (
-      reminder?.condition === "if_no_reply" &&
-      Number.isFinite(firstInboundAt) &&
-      firstInboundAt > reminder.anchorAt
-    ) {
-      if (reminder.scheduledFnId) await ctx.scheduler.cancel(reminder.scheduledFnId);
-      await ctx.db.patch(reminder._id, { state: "skipped" });
-      await ctx.db.patch(thread._id, { reminderAt: undefined });
+
+    // 4. snooze early wake and reminder skip (brand-new threads cannot have active timers)
+    let threadStale = false;
+    if (!isNew) {
+      const firstInboundAt = newInboundMessages.reduce(
+        (m, x) => Math.min(m, x.date),
+        Number.POSITIVE_INFINITY,
+      );
+      const [snooze, reminder] = await Promise.all([
+        activeTimer(ctx, thread._id, "snooze"),
+        activeTimer(ctx, thread._id, "reminder"),
+      ]);
+      if (snooze) {
+        const replied = firstInboundAt > snooze.anchorAt && Number.isFinite(firstInboundAt);
+        const reAdded =
+          syncedLabelKeys.includes(SYS.inbox) &&
+          !previousSynced.includes(SYS.inbox) &&
+          previousSynced.length > 0;
+        if (replied || reAdded) {
+          await fireTimer(ctx, snooze._id, { early: true });
+          threadStale = true;
+        }
+      }
+      if (
+        reminder?.condition === "if_no_reply" &&
+        Number.isFinite(firstInboundAt) &&
+        firstInboundAt > reminder.anchorAt
+      ) {
+        if (reminder.scheduledFnId) await ctx.scheduler.cancel(reminder.scheduledFnId);
+        await ctx.db.patch(reminder._id, { state: "skipped" });
+        await ctx.db.patch(thread._id, { reminderAt: undefined });
+        thread = { ...thread, reminderAt: undefined };
+      }
     }
 
     // 5. filter rules on newly arrived inbound mail (D-046, D-402)
+    let rulesEnqueued = false;
     if (arrivedMessages.length > 0 && rules.length > 0) {
-      const fresh = (await ctx.db.get(thread._id))!;
+      if (threadStale) {
+        thread = (await ctx.db.get(thread._id))!;
+        threadStale = false;
+      }
       const facts = {
-        fromEmail: fresh.lastFrom?.email,
-        participants: fresh.participants.map((p) => p.email),
+        fromEmail: thread.lastFrom?.email,
+        participants: thread.participants.map((p) => p.email),
         labelKeys: syncedLabelKeys,
-        triage: fresh.triage
-          ? { category: fresh.triage.category, needsReply: fresh.triage.needsReply }
+        triage: thread.triage
+          ? { category: thread.triage.category, needsReply: thread.triage.needsReply }
           : undefined,
-        isBulk: fresh.isBulk,
-        listId: fresh.listId,
-        subject: fresh.subject,
+        isBulk: thread.isBulk,
+        listId: thread.listId,
+        subject: thread.subject,
         accountId: account._id,
-        vip: await isVipSender(ctx, userId, fresh.lastFrom?.email),
+        vip: isVipInSet(thread.lastFrom?.email, vipSet),
       };
       const newest = arrivedMessages[arrivedMessages.length - 1]!;
       for (const rule of rules) {
@@ -638,15 +813,17 @@ export async function upsertThreadsImpl(
         const clientOpId = `rule:${rule._id}:${newest._id}`;
         if ((await opsForClientOp(ctx, userId, clientOpId)).length > 0) continue;
         for (const action of rule.actions) {
-          const current = (await ctx.db.get(thread._id))!;
           try {
             await enqueueThreadAction(ctx, {
               userId,
               account,
-              thread: current,
+              thread,
               clientOpId,
               action: action as ThreadActionLike,
+              batch,
             });
+            rulesEnqueued = true;
+            threadStale = true;
           } catch {
             // A rule that no longer fits the account (deleted label, wrong caps) is skipped, not fatal.
           }
@@ -655,7 +832,25 @@ export async function upsertThreadsImpl(
     }
 
     // 7. visible state
-    const visible = await recomputeThread(ctx, thread._id);
+    const freshNew = isNew && !rulesEnqueued;
+    const visible = await recomputeThread(ctx, thread._id, {
+      batch,
+      thread: threadStale ? undefined : thread,
+      search: searchDoc,
+      isNew: freshNew,
+      pendingOps: freshNew ? [] : undefined,
+    });
+    opts?.recomputed?.add(thread._id);
+    if (visible) {
+      thread = {
+        ...thread,
+        labelKeys: visible.labelKeys,
+        split: visible.split,
+        deletedPending: visible.deletedPending,
+        rev: visible.rev,
+      };
+    }
+    threadCache.set(tu.providerThreadId, thread);
     result.written++;
     if (newInboundMessages.length > 0) {
       const isInbox = visible?.labelKeys.includes(SYS.inbox) ?? false;
@@ -664,14 +859,22 @@ export async function upsertThreadsImpl(
     }
   }
 
-  for (const providerThreadId of deletes) {
-    const t = await ctx.db
-      .query("threads")
-      .withIndex("by_account_provider", (q) =>
-        q.eq("accountId", account._id).eq("providerThreadId", providerThreadId),
-      )
-      .unique();
-    if (t) await deleteThreadCompletely(ctx, t);
+  await flushContactBumps(ctx, userId, contactBumps);
+
+  if (deletes.length > 0) {
+    const toDelete = await Promise.all(
+      deletes.map((providerThreadId) =>
+        ctx.db
+          .query("threads")
+          .withIndex("by_account_provider", (q) =>
+            q.eq("accountId", account._id).eq("providerThreadId", providerThreadId),
+          )
+          .unique(),
+      ),
+    );
+    for (const t of toDelete) {
+      if (t) await deleteThreadCompletely(ctx, t);
+    }
   }
 
   // 8. push notifications for inbox threads with newly arrived mail, only for users with push tokens

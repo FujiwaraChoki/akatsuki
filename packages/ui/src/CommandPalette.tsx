@@ -49,6 +49,8 @@ interface Section {
   rows: { item: PaletteItem; indices: number[] }[];
 }
 
+const EMPTY_SECTIONS: Section[] = [];
+
 function sectionOf(sections: Map<string, Section>, item: PaletteItem): Section {
   const name = item.section ?? "Commands";
   const existing = sections.get(name);
@@ -128,7 +130,10 @@ export function CommandPalette({
   // palette closes, unless the command that ran moved it on purpose.
   const returnTo = useRef<HTMLElement | null>(null);
 
-  const sections = useMemo(() => rankPaletteItems(items, query, recent), [items, query, recent]);
+  const sections = useMemo(
+    () => (open ? rankPaletteItems(items, query, recent) : EMPTY_SECTIONS),
+    [open, items, query, recent],
+  );
   const flat = useMemo(() => sections.flatMap((s) => s.rows.map((r) => r.item)), [sections]);
   const enabled = flat.filter((i) => !i.disabled);
   const activeItem = enabled.length > 0 ? enabled[Math.min(active, enabled.length - 1)] : undefined;

@@ -42,7 +42,7 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::StreamExt as _;
@@ -60,9 +60,9 @@ use self::folders::{Folder, folders_from_list};
 use self::message::{FolderCtx, SNIPPET_BYTES, build_message, metadata_items, snippet_from_partial};
 use self::session::{ImapError, ImapSession, SelectMode, Selected};
 use crate::{
-    ByteStream, ChangePage, Cursor, FetchDepth, FetchedThread, ImapCaps, LabelRole, MailProvider, OpEffect, OpId,
-    OutgoingMime, ProviderCaps, ProviderError, ProviderKind, ProviderOp, RemoteDraftRef, RemoteLabel, RemoteMessage,
-    RemoteMessageRef, RemoteThreadId, SentRef, WatchState, WindowPage, WindowRequest,
+    ByteStream, ChangePage, Cursor, FetchDepth, FetchedPart, FetchedThread, ImapCaps, LabelRole, MailProvider,
+    OpEffect, OpId, OutgoingMime, ProviderCaps, ProviderError, ProviderKind, ProviderOp, RemoteDraftRef, RemoteLabel,
+    RemoteMessage, RemoteMessageRef, RemoteThreadId, SentRef, WatchState, WindowPage, WindowRequest,
 };
 
 /// What a successful connect test learned (`mailAccounts.imap.capabilities`, `sentAutoSaved`, caps).
@@ -121,6 +121,7 @@ pub(crate) struct FolderScan {
 #[derive(Debug, Default)]
 pub(crate) struct State {
     pub folders: Vec<Folder>,
+    pub folders_refreshed_at: Option<Instant>,
     pub keywords: BTreeSet<String>,
     pub keywords_allowed: bool,
     pub cache: ThreadCache,
@@ -133,6 +134,9 @@ pub struct ImapProvider {
     caps: ProviderCaps,
     capabilities: Vec<String>,
     conn: tokio::sync::Mutex<Option<ImapSession>>,
+    /// Dedicated on-demand connection for interactive body/part reads so they do not stall
+    /// behind long-running background sync (`changes_since`, `backfill_page`) holding `conn`.
+    interactive_conn: tokio::sync::Mutex<Option<ImapSession>>,
     pub(crate) state: Mutex<State>,
 }
 
@@ -190,6 +194,7 @@ impl ImapProvider {
             cfg: Arc::new(cfg),
             caps,
             conn: tokio::sync::Mutex::new(Some(s)),
+            interactive_conn: tokio::sync::Mutex::new(None),
             state: Mutex::new(State::default()),
         };
         let mut c = p.conn().await?;
@@ -226,12 +231,38 @@ impl ImapProvider {
         Ok(Conn { guard })
     }
 
+    pub(crate) async fn interactive_conn(&self) -> Result<Conn<'_>, ProviderError> {
+        let mut guard = self.interactive_conn.lock().await;
+        if guard.is_none() {
+            let s = ImapSession::connect(&self.cfg).await.map_err(ConnectError::into_provider)?;
+            *guard = Some(s);
+        }
+        Ok(Conn { guard })
+    }
+
     pub(crate) async fn refresh_folders(&self, c: &mut Conn<'_>) -> Result<Vec<Folder>, ProviderError> {
         let r = c.s().list().await;
         let list = c.check(r)?;
         let folders = folders_from_list(list);
-        lock_state(&self.state).folders = folders.clone();
+        let mut st = lock_state(&self.state);
+        st.folders = folders.clone();
+        st.folders_refreshed_at = Some(Instant::now());
         Ok(folders)
+    }
+
+    /// Returns cached folders when refreshed within `max_age`, else issues `LIST`.
+    pub(crate) async fn cached_or_refresh_folders(
+        &self,
+        c: &mut Conn<'_>,
+        max_age: Duration,
+    ) -> Result<Vec<Folder>, ProviderError> {
+        {
+            let st = lock_state(&self.state);
+            if !st.folders.is_empty() && st.folders_refreshed_at.is_some_and(|t| t.elapsed() < max_age) {
+                return Ok(st.folders.clone());
+            }
+        }
+        self.refresh_folders(c).await
     }
 
     pub(crate) fn folders(&self) -> Vec<Folder> {
@@ -445,7 +476,7 @@ impl MailProvider for ImapProvider {
     }
 
     async fn fetch_raw(&self, msg: &RemoteMessageRef) -> Result<ByteStream, ProviderError> {
-        let mut c = self.conn().await?;
+        let mut c = self.interactive_conn().await?;
         let raw = self.raw_message(&mut c, msg).await?;
         Ok(once_stream(raw))
     }
@@ -454,9 +485,21 @@ impl MailProvider for ImapProvider {
         if !proto::is_part_path(part_id) {
             return Err(ProviderError::Invalid("part id must be an IMAP section path".into()));
         }
-        let mut c = self.conn().await?;
-        let bytes = self.part_bytes(&mut c, msg, part_id).await?;
-        Ok(once_stream(bytes))
+        let mut c = self.interactive_conn().await?;
+        let part = self.part_content(&mut c, msg, part_id).await?;
+        Ok(once_stream(part.bytes))
+    }
+
+    async fn fetch_part_content(
+        &self,
+        msg: &RemoteMessageRef,
+        part_id: &str,
+    ) -> Result<Option<FetchedPart>, ProviderError> {
+        if !proto::is_part_path(part_id) {
+            return Err(ProviderError::Invalid("part id must be an IMAP section path".into()));
+        }
+        let mut c = self.interactive_conn().await?;
+        Ok(Some(self.part_content(&mut c, msg, part_id).await?))
     }
 
     async fn apply(&self, ops: &[(OpId, ProviderOp)]) -> Vec<(OpId, Result<OpEffect, ProviderError>)> {
@@ -505,9 +548,14 @@ impl MailProvider for ImapProvider {
     }
 
     async fn revoke(&self) -> Result<(), ProviderError> {
-        // Nothing to revoke for a password login; close the connection.
+        // Nothing to revoke for a password login; close both connections.
         let mut guard = self.conn.lock().await;
         if let Some(s) = guard.take() {
+            s.logout().await;
+        }
+        drop(guard);
+        let mut ig = self.interactive_conn.lock().await;
+        if let Some(s) = ig.take() {
             s.logout().await;
         }
         Ok(())

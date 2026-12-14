@@ -1,17 +1,17 @@
-// Lets a tab screen hide the bottom tab bar while it shows its own bottom toolbar (multi-select).
-
-import { router } from "expo-router";
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+// Native tabs preload screens. Resolve the navigation style once above their individual
+// safe-area and fold providers so every header, dock and inset matches the actual bar.
+import { router, useFocusEffect } from "expo-router";
+import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFold } from "../lib/fold";
-import { splitLayout } from "../vm/split";
+import { mailDockLayout } from "../vm/split";
+
+const Dock = createContext(false);
+const SetHidden = createContext<(hidden: boolean) => void>(() => {});
 
 export function useMailDock() {
-  const { width, height } = useWindowDimensions();
-  const fold = useFold();
-  const insets = useSafeAreaInsets();
-  return width < height && splitLayout(width, fold, insets).mode === "single";
+  return useContext(Dock);
 }
 
 export function leaveMailTab() {
@@ -19,18 +19,27 @@ export function leaveMailTab() {
   else router.navigate("/inbox");
 }
 
-const Ctx = createContext<(hidden: boolean) => void>(() => {});
-
 export function TabBarProvider({ children }: { children: (hidden: boolean) => ReactNode }) {
+  const { width, height } = useWindowDimensions();
+  const fold = useFold();
+  const insets = useSafeAreaInsets();
+  const dock = mailDockLayout(width, height, fold, insets);
   const [hidden, setHidden] = useState(false);
-  return <Ctx.Provider value={setHidden}>{children(hidden)}</Ctx.Provider>;
+  return (
+    <Dock.Provider value={dock}>
+      <SetHidden.Provider value={setHidden}>{children(dock || hidden)}</SetHidden.Provider>
+    </Dock.Provider>
+  );
 }
 
-/** Hides the tab bar while `hidden` is true (and shows it again when the screen goes away). */
+/** Only the focused tab's bulk toolbar can hide the native tab bar. */
 export function useHideTabBar(hidden: boolean) {
-  const set = useContext(Ctx);
-  useEffect(() => {
-    set(hidden);
-    return () => set(false);
-  }, [hidden, set]);
+  const setHidden = useContext(SetHidden);
+  useFocusEffect(
+    useCallback(() => {
+      if (!hidden) return;
+      setHidden(true);
+      return () => setHidden(false);
+    }, [hidden, setHidden]),
+  );
 }

@@ -164,7 +164,15 @@ function ShellStack() {
       <Stack.Screen name="settings/labels" />
       <Stack.Screen name="settings/snippets" />
       <Stack.Screen name="scheduled" />
-      <Stack.Screen name="compose" options={{ presentation: "modal", gestureEnabled: true }} />
+      {/* A phone page sheet leaves an inset frame behind the full-width keyboard. */}
+      <Stack.Screen
+        name="compose"
+        options={
+          Platform.OS === "ios" && !Platform.isPad
+            ? { presentation: "card", animation: "slide_from_bottom", gestureDirection: "vertical" }
+            : { presentation: "modal", gestureEnabled: true }
+        }
+      />
       <Stack.Screen
         name="snooze"
         options={{ presentation: "formSheet", sheetAllowedDetents: [0.6, 1], sheetGrabberVisible: true }}

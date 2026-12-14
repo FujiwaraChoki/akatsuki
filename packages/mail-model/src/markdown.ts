@@ -57,11 +57,12 @@ const TAG: Record<(typeof DELIMS)[number], string> = {
 };
 
 /** Where the closing delimiter `m` for an opener at `i` is, or -1. */
-function closing(s: Chars, i: number, m: string): number {
+function closing(s: Chars, i: number, m: string, noCloser?: Record<string, boolean>): number {
   const n = m.length;
   const under = m[0] === "_";
   if (isSpace(s[i + n]) || s[i + n] === undefined) return -1;
   if (under && isWord(s[i - 1])) return -1;
+  if (noCloser?.[m]) return -1;
   for (let j = i + n; j + n <= s.length; j++) {
     // A literal delimiter inside an escape or a code span cannot close the surrounding emphasis.
     if (s[j] === "\\" && ASCII_PUNCT.has(s[j + 1]!)) {
@@ -79,6 +80,7 @@ function closing(s: Chars, i: number, m: string): number {
     if (under && isWord(s[j + n])) continue;
     return j;
   }
+  if (noCloser) noCloser[m] = true;
   return -1;
 }
 
@@ -106,10 +108,19 @@ function urlEnd(s: Chars, i: number): number {
 
 const LINK_SCHEMES = ["http://", "https://", "mailto:"];
 
+function rangeHasBacktick(s: Chars, start: number, end: number): boolean {
+  for (let idx = start; idx < end; idx++) if (s[idx] === "`") return true;
+  return false;
+}
+
 /** `links` is false inside link text, so links never nest. */
 function inlineChars(s: Chars, links: boolean): string {
   let out = "";
   let i = 0;
+  let nextTick = -2;
+  let nextCloseBracket = -2;
+  let failedBracket = -1;
+  let noCloser: Record<string, boolean> = Object.create(null);
   while (i < s.length) {
     const c = s[i]!;
     if (c === "\\" && s[i + 1] !== undefined && ASCII_PUNCT.has(s[i + 1]!)) {
@@ -118,7 +129,8 @@ function inlineChars(s: Chars, links: boolean): string {
       continue;
     }
     if (c === "`") {
-      const j = s.indexOf("`", i + 1);
+      if (nextTick !== -1 && nextTick <= i) nextTick = s.indexOf("`", i + 1);
+      const j = nextTick;
       if (j > i + 1) {
         out += `<code>${esc(s.slice(i + 1, j).join(""))}</code>`;
         i = j + 1;
@@ -126,8 +138,9 @@ function inlineChars(s: Chars, links: boolean): string {
       }
     }
     if (links && c === "[") {
-      const k = s.indexOf("]", i + 1);
-      if (k > i + 1 && s[k + 1] === "(") {
+      if (nextCloseBracket !== -1 && nextCloseBracket <= i) nextCloseBracket = s.indexOf("]", i + 1);
+      const k = nextCloseBracket;
+      if (k > i + 1 && k !== failedBracket && s[k + 1] === "(") {
         let m = k + 2;
         let depth = 0;
         while (m < s.length && !isSpace(s[m])) {
@@ -140,10 +153,12 @@ function inlineChars(s: Chars, links: boolean): string {
         }
         const url = s.slice(k + 2, m).join("");
         if (s[m] === ")" && LINK_SCHEMES.some((p) => startsAtLower(s, k + 2, p) && url.length > p.length)) {
+          if (rangeHasBacktick(s, i + 1, m)) noCloser = Object.create(null);
           out += `<a href="${esc(url)}">${inlineChars(s.slice(i + 1, k), false)}</a>`;
           i = m + 1;
           continue;
         }
+        failedBracket = k;
       }
     }
     if (
@@ -155,6 +170,7 @@ function inlineChars(s: Chars, links: boolean): string {
       const scheme = startsAtLower(s, i, "https://") ? 8 : 7;
       const j = urlEnd(s, i);
       if (j > i + scheme) {
+        if (rangeHasBacktick(s, i, j)) noCloser = Object.create(null);
         const url = esc(s.slice(i, j).join(""));
         out += `<a href="${url}">${url}</a>`;
         i = j;
@@ -164,7 +180,7 @@ function inlineChars(s: Chars, links: boolean): string {
     if (c === "*" || c === "_" || c === "~") {
       const m = DELIMS.find((d) => startsAt(s, i, d));
       if (m) {
-        const j = closing(s, i, m);
+        const j = closing(s, i, m, noCloser);
         if (j !== -1) {
           out += `<${TAG[m]}>${inlineChars(s.slice(i + m.length, j), links)}</${TAG[m]}>`;
           i = j + m.length;

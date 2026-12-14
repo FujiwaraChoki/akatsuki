@@ -8,7 +8,7 @@
 import { findVerificationCode, SYS } from "@akatsuki/mail-model";
 import { AvatarStack, Badge, Heading, Spinner } from "@akatsuki/ui";
 import { splitQuoted } from "@akatsuki/wire";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TriageChip } from "../ai/TriageChip.tsx";
 import { extensions } from "../app/extensions.ts";
 import { SenderAvatar } from "../avatars/index.ts";
@@ -19,9 +19,49 @@ import { IconPaperclip } from "../components/Icons.tsx";
 import { displayName, fileSize, fullDate, messageWhen } from "../lib/format.ts";
 import { useTheme } from "../lib/theme.ts";
 import type { BodyLoader, BodyState } from "./bodyCache.ts";
-import { isPlainLooking, prepareHtml, textParagraphs } from "./bodyHtml.ts";
+import { prepareHtml, textParagraphs } from "./bodyHtml.ts";
 import { CodeCard } from "./CodeCard.tsx";
 import { MessageFrame } from "./MessageFrame.tsx";
+
+const LOADING_STATE: BodyState = { status: "loading" };
+const NOT_FOUND_ERROR = { code: "not_found" };
+const NOT_FOUND_STATE: BodyState = { status: "error", error: NOT_FOUND_ERROR };
+
+function sameBodyState(a: BodyState | undefined, b: BodyState): boolean {
+  if (!a || a.status !== b.status) return false;
+  if (a.status === "loading") return true;
+  if (a.status === "ready" && b.status === "ready") return a.body === b.body;
+  if (a.status === "error" && b.status === "error") return a.error === b.error;
+  return false;
+}
+
+function buildBodyStates(
+  loader: BodyLoader,
+  threadId: ThreadDetail["thread"]["_id"] | null,
+  ids: readonly ThreadDetail["messages"][number]["_id"][],
+  prev: ReadonlyMap<string, BodyState>,
+): { states: Map<string, BodyState>; changed: boolean } {
+  const states = new Map<string, BodyState>();
+  const failed = threadId ? loader.errorFor(threadId) : undefined;
+  const isLoading = !threadId || loader.isLoading(threadId);
+  const finished = threadId ? loader.finished(threadId) : false;
+  let changed = states.size !== prev.size;
+  for (const id of ids) {
+    const old = prev.get(id);
+    const body = loader.cache.peek(id);
+    let next: BodyState;
+    if (body) next = old?.status === "ready" && old.body === body ? old : { status: "ready", body };
+    else if (isLoading) next = LOADING_STATE;
+    else if (failed !== undefined)
+      next = old?.status === "error" && old.error === failed ? old : { status: "error", error: failed };
+    else if (finished) next = NOT_FOUND_STATE;
+    else next = LOADING_STATE;
+    states.set(id, next);
+    if (!sameBodyState(old, next)) changed = true;
+  }
+  if (states.size !== prev.size) changed = true;
+  return { states, changed };
+}
 
 /** Body states for the messages of a thread; starts (or joins) the thread's body stream. */
 export function useThreadBodies(
@@ -33,8 +73,16 @@ export function useThreadBodies(
   const key = ids.join(",");
   const [attempt, setAttempt] = useState(0);
   const [, setTick] = useState(0);
+  const prevRef = useRef<Map<string, BodyState>>(new Map());
+  const latestRef = useRef({ threadId, ids });
+  latestRef.current = { threadId, ids };
+
   useEffect(() => {
-    const off = loader.subscribe(() => setTick((t) => t + 1));
+    const off = loader.subscribe(() => {
+      const { threadId: tid, ids: curIds } = latestRef.current;
+      const { changed } = buildBodyStates(loader, tid, curIds, prevRef.current);
+      if (changed) setTick((t) => t + 1);
+    });
     return () => {
       off();
     };
@@ -43,17 +91,11 @@ export function useThreadBodies(
   useEffect(() => {
     if (threadId && ids.length > 0) void loader.loadThread(threadId, ids, { force: attempt > 0 });
   }, [loader, threadId, key, attempt]);
-  const states = new Map<string, BodyState>();
-  const failed = threadId ? loader.errorFor(threadId) : undefined;
-  for (const id of ids) {
-    const body = loader.cache.peek(id);
-    if (body) states.set(id, { status: "ready", body });
-    else if (!threadId || loader.isLoading(threadId)) states.set(id, { status: "loading" });
-    else if (failed !== undefined) states.set(id, { status: "error", error: failed });
-    else if (loader.finished(threadId)) states.set(id, { status: "error", error: { code: "not_found" } });
-    else states.set(id, { status: "loading" });
-  }
-  return { states, retry: () => setAttempt((a) => a + 1) };
+
+  const { states, changed } = buildBodyStates(loader, threadId, ids, prevRef.current);
+  if (changed) prevRef.current = states;
+  const retry = useCallback(() => setAttempt((a) => a + 1), []);
+  return { states: prevRef.current, retry };
 }
 
 export interface ThreadViewProps {
@@ -124,6 +166,16 @@ export function ThreadView({
   const earlier = messages.slice(0, start);
   const shown = messages.slice(start);
 
+  const onToggleMessage = useCallback((id: string) => {
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  }, []);
+  const onShowImages = useCallback(() => setShowImages(true), []);
+
   return (
     <article className="ak-thread" aria-labelledby={`subject-${thread._id}`}>
       <header className="ak-thread__header">
@@ -158,21 +210,14 @@ export function ThreadView({
               meta={m}
               accountEmail={account.email}
               subject={thread.subject}
-              state={bodies.get(m._id) ?? { status: "loading" }}
+              state={bodies.get(m._id) ?? LOADING_STATE}
               expanded={m === last || expanded.has(m._id)}
               collapsible={m !== last}
-              onToggle={() =>
-                setExpanded((s) => {
-                  const n = new Set(s);
-                  if (n.has(m._id)) n.delete(m._id);
-                  else n.add(m._id);
-                  return n;
-                })
-              }
+              onToggle={onToggleMessage}
               timezone={timezone}
               prefs={prefs}
               showImages={showImages}
-              onShowImages={() => setShowImages(true)}
+              onShowImages={onShowImages}
               onRetry={retry}
             />
           </li>
@@ -225,7 +270,7 @@ interface MessageViewProps {
   expanded: boolean;
   /** The newest message is always open: its header is not a toggle. */
   collapsible: boolean;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
   timezone: string;
   prefs: Prefs;
   showImages: boolean;
@@ -233,7 +278,7 @@ interface MessageViewProps {
   onRetry?: () => void;
 }
 
-function MessageView({
+const MessageView = memo(function MessageView({
   meta,
   accountEmail,
   subject,
@@ -287,7 +332,12 @@ function MessageView({
       aria-label={`Message from ${displayName(from)}`}
     >
       {collapsible ? (
-        <button type="button" className="ak-message__head" onClick={onToggle} aria-expanded={expanded}>
+        <button
+          type="button"
+          className="ak-message__head"
+          onClick={() => onToggle(meta._id)}
+          aria-expanded={expanded}
+        >
           {head}
         </button>
       ) : (
@@ -308,7 +358,7 @@ function MessageView({
       )}
     </section>
   );
-}
+});
 
 function Body({
   meta,
@@ -395,15 +445,17 @@ function ReadyBody({
     const ctrl = new AbortController();
     (async () => {
       const found = new Map<string, string>();
-      for (const partId of missing.split(",")) {
-        try {
-          const blob = await backend.worker.getPartBlob(body.messageId, partId, ctrl.signal);
-          if (!/^image\/(png|gif|jpeg|webp)$/.test(blob.type)) continue;
-          found.set(partId, await blobToDataUrl(blob));
-        } catch {
-          /* leave the placeholder */
-        }
-      }
+      await Promise.all(
+        missing.split(",").map(async (partId) => {
+          try {
+            const blob = await backend.worker.getPartBlob(body.messageId, partId, ctrl.signal);
+            if (!/^image\/(png|gif|jpeg|webp)$/.test(blob.type)) return;
+            found.set(partId, await blobToDataUrl(blob));
+          } catch {
+            /* leave the placeholder */
+          }
+        }),
+      );
       if (!cancelled && found.size > 0) setCidImages((prev) => new Map([...prev, ...found]));
     })();
     return () => {
@@ -414,7 +466,7 @@ function ReadyBody({
 
   const blocked = prepared?.blockedImages ?? 0;
   const theme = useTheme();
-  const plainLooking = useMemo(() => (prepared ? isPlainLooking(prepared.html) : false), [prepared]);
+  const plainLooking = prepared?.plainLooking ?? false;
   return (
     <>
       {code && <CodeCard code={code} />}
@@ -443,6 +495,7 @@ function ReadyBody({
       {prepared ? (
         <MessageFrame
           html={prepared.html}
+          measureHtml={prepared.measureHtml}
           syncOrigin={syncOrigin}
           title={`Message from ${displayName(meta.from)}`}
           mode={theme.mode === "dark" && plainLooking ? "dark" : "light"}

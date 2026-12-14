@@ -29,11 +29,35 @@ export const DEFAULT_MAX_INPUT_CHARS = 120_000;
 const CUT_MARKER = "\n[…]";
 
 /** Unicode scalar values, so TypeScript and Rust (`chars()`) count and cut identically. */
-const chars = (s: string) => Array.from(s);
-export const charLength = (s: string) => chars(s).length;
+export function charLength(s: string): number {
+  let count = 0;
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
+}
+
 function cutChars(s: string, max: number): string {
-  const c = chars(s);
-  return c.length <= max ? s : c.slice(0, max).join("");
+  if (s.length <= max) return s;
+  let count = 0;
+  let i = 0;
+  const len = s.length;
+  while (i < len && count < max) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    i++;
+    count++;
+  }
+  return i >= len ? s : s.slice(0, i);
 }
 
 /**
@@ -74,9 +98,13 @@ export function formatAddr(a: Addr | null | undefined): string {
 
 const pad = (n: number, w = 2) => String(Math.abs(n)).padStart(w, "0");
 
-/** `YYYY-MM-DDTHH:mm:ss±HH:MM` in `timeZone` (the offset in effect at that instant; never `Z`). */
-export function formatInstant(ms: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
+const INSTANT_FMT_CACHE_MAX = 64;
+const instantFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function getInstantFmt(timeZone: string): Intl.DateTimeFormat {
+  let fmt = instantFmtCache.get(timeZone);
+  if (fmt) return fmt;
+  fmt = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hourCycle: "h23",
     year: "numeric",
@@ -85,16 +113,46 @@ export function formatInstant(ms: number, timeZone: string): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-  const [y, mo, d, h, mi, s] = [
-    get("year"),
-    get("month"),
-    get("day"),
-    get("hour"),
-    get("minute"),
-    get("second"),
-  ];
+  });
+  if (instantFmtCache.size >= INSTANT_FMT_CACHE_MAX) {
+    const oldest = instantFmtCache.keys().next().value;
+    if (oldest !== undefined) instantFmtCache.delete(oldest);
+  }
+  instantFmtCache.set(timeZone, fmt);
+  return fmt;
+}
+
+/** `YYYY-MM-DDTHH:mm:ss±HH:MM` in `timeZone` (the offset in effect at that instant; never `Z`). */
+export function formatInstant(ms: number, timeZone: string): string {
+  const parts = getInstantFmt(timeZone).formatToParts(new Date(ms));
+  let y = 0;
+  let mo = 0;
+  let d = 0;
+  let h = 0;
+  let mi = 0;
+  let s = 0;
+  for (const p of parts) {
+    switch (p.type) {
+      case "year":
+        y = Number(p.value);
+        break;
+      case "month":
+        mo = Number(p.value);
+        break;
+      case "day":
+        d = Number(p.value);
+        break;
+      case "hour":
+        h = Number(p.value);
+        break;
+      case "minute":
+        mi = Number(p.value);
+        break;
+      case "second":
+        s = Number(p.value);
+        break;
+    }
+  }
   const wall = Date.UTC(y, mo - 1, d, h, mi, s);
   const offsetMin = Math.round((wall - Math.floor(ms / 1000) * 1000) / 60000);
   const sign = offsetMin < 0 ? "-" : "+";

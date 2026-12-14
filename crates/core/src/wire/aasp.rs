@@ -174,66 +174,13 @@ pub enum AaspError {
     Utf8,
 }
 
-/// An incremental SSE parser for AASP. Feed it chunks of any size; it returns the complete events
-/// found so far. Handles `\n`, `\r\n` and `\r` line endings, comment lines (`:`), multi-line `data`
-/// (joined with `\n`) and a missing `event:` line (treated as the SSE default `message`, which is
-/// rejected as unknown).
 #[derive(Debug, Default)]
-pub struct AaspParser {
-    pending: Vec<u8>,
+struct AaspState {
     event: Option<String>,
     data: Vec<String>,
 }
 
-impl AaspParser {
-    /// A new parser.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feeds a chunk and returns every event completed by it.
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<Result<AaspEvent, AaspError>> {
-        self.pending.extend_from_slice(chunk);
-        let mut out = Vec::new();
-        while let Some(pos) = self.pending.iter().position(|b| *b == b'\n' || *b == b'\r') {
-            // A lone '\r' at the end of the buffer may be the first half of "\r\n": wait for more.
-            if self.pending[pos] == b'\r' && pos + 1 == self.pending.len() {
-                break;
-            }
-            let line: Vec<u8> = self.pending.drain(..pos).collect();
-            let terminator = self.pending.remove(0);
-            if terminator == b'\r' && self.pending.first() == Some(&b'\n') {
-                self.pending.remove(0);
-            }
-            match String::from_utf8(line) {
-                Ok(line) => {
-                    if let Some(result) = self.line(&line) {
-                        out.push(result);
-                    }
-                }
-                Err(_) => out.push(Err(AaspError::Utf8)),
-            }
-        }
-        out
-    }
-
-    /// Signals the end of the stream and returns a final event if one was not terminated by a
-    /// blank line.
-    pub fn finish(&mut self) -> Option<Result<AaspEvent, AaspError>> {
-        if !self.pending.is_empty() {
-            let rest = std::mem::take(&mut self.pending);
-            match String::from_utf8(rest) {
-                Ok(line) => {
-                    if let Some(r) = self.line(&line) {
-                        return Some(r);
-                    }
-                }
-                Err(_) => return Some(Err(AaspError::Utf8)),
-            }
-        }
-        self.dispatch()
-    }
-
+impl AaspState {
     fn line(&mut self, line: &str) -> Option<Result<AaspEvent, AaspError>> {
         if line.is_empty() {
             return self.dispatch();
@@ -261,6 +208,82 @@ impl AaspParser {
         let name = self.event.take().unwrap_or_else(|| "message".to_owned());
         let data = std::mem::take(&mut self.data).join("\n");
         Some(AaspEvent::decode(&name, &data))
+    }
+}
+
+/// An incremental SSE parser for AASP. Feed it chunks of any size; it returns the complete events
+/// found so far. Handles `\n`, `\r\n` and `\r` line endings, comment lines (`:`), multi-line `data`
+/// (joined with `\n`) and a missing `event:` line (treated as the SSE default `message`, which is
+/// rejected as unknown).
+#[derive(Debug, Default)]
+pub struct AaspParser {
+    pending: Vec<u8>,
+    pos: usize,
+    state: AaspState,
+}
+
+impl AaspParser {
+    /// A new parser.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds a chunk and returns every event completed by it.
+    pub fn feed(&mut self, chunk: &[u8]) -> Vec<Result<AaspEvent, AaspError>> {
+        if self.pos == self.pending.len() && self.pos > 0 {
+            self.pending.clear();
+            self.pos = 0;
+        }
+        self.pending.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(rel) = self.pending[self.pos..].iter().position(|b| *b == b'\n' || *b == b'\r') {
+            let line_start = self.pos;
+            let line_end = self.pos + rel;
+            // A lone '\r' at the end of the buffer may be the first half of "\r\n": wait for more.
+            if self.pending[line_end] == b'\r' && line_end + 1 == self.pending.len() {
+                break;
+            }
+            let terminator = self.pending[line_end];
+            self.pos = line_end + 1;
+            if terminator == b'\r' && self.pending.get(self.pos) == Some(&b'\n') {
+                self.pos += 1;
+            }
+            match std::str::from_utf8(&self.pending[line_start..line_end]) {
+                Ok(line) => {
+                    if let Some(result) = self.state.line(line) {
+                        out.push(result);
+                    }
+                }
+                Err(_) => out.push(Err(AaspError::Utf8)),
+            }
+        }
+        if self.pos == self.pending.len() {
+            self.pending.clear();
+            self.pos = 0;
+        } else if self.pos >= 4096 && self.pos * 2 >= self.pending.len() {
+            self.pending.drain(..self.pos);
+            self.pos = 0;
+        }
+        out
+    }
+
+    /// Signals the end of the stream and returns a final event if one was not terminated by a
+    /// blank line.
+    pub fn finish(&mut self) -> Option<Result<AaspEvent, AaspError>> {
+        if self.pos < self.pending.len() {
+            let start = self.pos;
+            self.pos = self.pending.len();
+            let res = match std::str::from_utf8(&self.pending[start..]) {
+                Ok(line) => self.state.line(line),
+                Err(_) => Some(Err(AaspError::Utf8)),
+            };
+            self.pending.clear();
+            self.pos = 0;
+            if let Some(r) = res {
+                return Some(r);
+            }
+        }
+        self.state.dispatch()
     }
 }
 

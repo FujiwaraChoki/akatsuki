@@ -28,13 +28,24 @@ function setNlOpen(v: boolean) {
   for (const l of [...reqListeners]) l();
 }
 
-const todayIn = (tz: string) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+const todayFmtCache = new Map<string, Intl.DateTimeFormat>();
+const todayIn = (tz: string) => {
+  let fmt = todayFmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    if (todayFmtCache.size >= 32) {
+      const oldest = todayFmtCache.keys().next().value;
+      if (oldest !== undefined) todayFmtCache.delete(oldest);
+    }
+    todayFmtCache.set(tz, fmt);
+  }
+  return fmt.format(new Date());
+};
 
 function ThreadAiFooter({ thread }: { thread: ThreadDetail }) {
   return <ThreadBrief key={thread.thread._id} detail={thread} />;

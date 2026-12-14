@@ -239,7 +239,8 @@ export function createApp(deps: AppDeps) {
 
     const tier: Tier = tierFor(feature);
     const modelId = tableModel(tier, "akatsuki")!;
-    const est = estimateCostMicros(modelId, inputChars + Array.from(f.system).length, f.meta.maxOutputTokens);
+    const promptChars = inputChars + f.system.length;
+    const est = estimateCostMicros(modelId, promptChars, f.meta.maxOutputTokens);
     const pre = await deps.convex.aiPrecheck({ userId, feature, tier, estCostMicros: est });
     if (!pre.ok) return precheckError(c, pre, now());
     let model: LanguageModel;
@@ -256,7 +257,8 @@ export function createApp(deps: AppDeps) {
     let recorded = false;
     let attemptModel = modelId;
     let streamedChars = 0;
-    const promptChars = inputChars + Array.from(f.system).length;
+    let lastPartial: unknown;
+    let hasPartial = false;
     const record = async (model: string, usage: { inputTokens: number; outputTokens: number }) => {
       recorded = true;
       addLogMeta(c, { model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens });
@@ -297,9 +299,15 @@ export function createApp(deps: AppDeps) {
             recorded = false;
             attemptModel = e.data.model;
             streamedChars = 0;
-          } else if (e.event === "delta") streamedChars += e.data.text.length;
-          else if (e.event === "partial") streamedChars = JSON.stringify(e.data.object ?? null).length;
-          else if (e.event === "error") addLogMeta(c, { code: e.data.code });
+            lastPartial = undefined;
+            hasPartial = false;
+          } else if (e.event === "delta") {
+            streamedChars += e.data.text.length;
+            hasPartial = false;
+          } else if (e.event === "partial") {
+            lastPartial = e.data.object;
+            hasPartial = true;
+          } else if (e.event === "error") addLogMeta(c, { code: e.data.code });
           yield e;
         }
       } catch (e) {
@@ -313,7 +321,8 @@ export function createApp(deps: AppDeps) {
         // the prompt it sent and the output it streamed, about four characters a token.
         if (!recorded) {
           addLogMeta(c, { code: signal.aborted ? "client_aborted" : "no_usage" });
-          await record(attemptModel, abortedUsage(promptChars, streamedChars));
+          const finalChars = hasPartial ? JSON.stringify(lastPartial ?? null).length : streamedChars;
+          await record(attemptModel, abortedUsage(promptChars, finalChars));
         }
         finish();
       }
@@ -364,9 +373,11 @@ export function createApp(deps: AppDeps) {
       await deps.convex.linkStripeCustomer({ userId, stripeCustomerId: customerId });
     } else {
       // A second tab or a slow webhook can leave Convex behind a completed checkout.
-      await deps.billing!.expireCheckouts(customerId);
       const fetchedAt = now();
-      const sub = await deps.billing!.latestSubscription(customerId);
+      const [, sub] = await Promise.all([
+        deps.billing!.expireCheckouts(customerId),
+        deps.billing!.latestSubscription(customerId),
+      ]);
       if (sub) {
         await deps.convex.applyStripeSubscription({
           stripeCustomerId: customerId,
@@ -505,11 +516,7 @@ export function createApp(deps: AppDeps) {
       userId,
       feature: "triage",
       tier: "fast",
-      estCostMicros: estimateCostMicros(
-        modelId,
-        Array.from(text).length + Array.from(f.system).length,
-        f.meta.maxOutputTokens,
-      ),
+      estCostMicros: estimateCostMicros(modelId, text.length + f.system.length, f.meta.maxOutputTokens),
     });
     if (!pre.ok) return precheckError(c, pre, now());
     try {

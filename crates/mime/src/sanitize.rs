@@ -614,21 +614,21 @@ struct Rewriter<'a> {
 }
 
 fn is_quote_start(name: &str, attrs: &[(String, String)]) -> bool {
+    if name != "blockquote" && name != "div" {
+        return false;
+    }
     let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let classes: Vec<&str> = get("class").map(|c| c.split_whitespace().collect()).unwrap_or_default();
-    let has_class = |c: &str| classes.iter().any(|x| x.eq_ignore_ascii_case(c));
+    let has_class = |targets: &[&str]| {
+        get("class")
+            .is_some_and(|c| c.split_whitespace().any(|cls| targets.iter().any(|t| cls.eq_ignore_ascii_case(t))))
+    };
     match name {
         "blockquote" => {
             get("type").is_some_and(|t| t.eq_ignore_ascii_case("cite"))
-                || has_class("gmail_quote")
-                || has_class("protonmail_quote")
+                || has_class(&["gmail_quote", "protonmail_quote"])
         }
         "div" => {
-            has_class("gmail_quote")
-                || has_class("gmail_quote_container")
-                || has_class("yahoo_quoted")
-                || has_class("moz-cite-prefix")
-                || has_class("protonmail_quote")
+            has_class(&["gmail_quote", "gmail_quote_container", "yahoo_quoted", "moz-cite-prefix", "protonmail_quote"])
                 || get("id").is_some_and(|id| id == "divRplyFwdMsg" || id == "appendonsend")
         }
         _ => false,
@@ -848,6 +848,12 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+fn is_void_depth_tag(tag: &[u8]) -> bool {
+    const VOID: [&[u8]; 11] =
+        [b"br", b"hr", b"img", b"wbr", b"col", b"meta", b"link", b"input", b"base", b"area", b"source"];
+    VOID.iter().any(|v| tag.eq_ignore_ascii_case(v))
+}
+
 /// A linear upper-bound estimate of element nesting: start tags minus end tags, ignoring void
 /// elements. It over-counts unclosed `<p>`/`<li>`, which only makes the guard stricter.
 fn estimated_depth(html: &str) -> usize {
@@ -859,20 +865,20 @@ fn estimated_depth(html: &str) -> usize {
             let next = bytes[i + 1];
             if next == b'/' {
                 depth = depth.saturating_sub(1);
+                i += 2;
+                continue;
             } else if next.is_ascii_alphabetic() {
-                let name: String = bytes[i + 1..]
-                    .iter()
-                    .take_while(|b| b.is_ascii_alphanumeric())
-                    .take(16)
-                    .map(|b| b.to_ascii_lowercase() as char)
-                    .collect();
-                if !matches!(
-                    name.as_str(),
-                    "br" | "hr" | "img" | "wbr" | "col" | "meta" | "link" | "input" | "base" | "area" | "source"
-                ) {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                    end += 1;
+                }
+                if !is_void_depth_tag(&bytes[start..end]) {
                     depth += 1;
                     max = max.max(depth);
                 }
+                i = end;
+                continue;
             }
         }
         i += 1;
@@ -997,6 +1003,43 @@ fn serialize_outgoing(nodes: &[SafeNode], out: &mut String) {
     }
 }
 
+/// Extracts plain text directly from an already-sanitized [`SafeNode`] tree, matching
+/// [`html_to_text`] without re-parsing the HTML.
+pub fn tree_to_text(nodes: &[SafeNode]) -> String {
+    let mut out = String::new();
+    fn walk(nodes: &[SafeNode], out: &mut String) {
+        for n in nodes {
+            match n {
+                SafeNode::Text(t) => out.push_str(t),
+                SafeNode::Stylesheet(_) => {}
+                SafeNode::Element(e) => {
+                    let block = BLOCK_TAGS.contains(&e.tag.as_str()) || e.tag == "tr";
+                    if e.tag == "br" {
+                        out.push('\n');
+                    }
+                    if block && !out.ends_with('\n') && !out.is_empty() {
+                        out.push('\n');
+                    }
+                    walk(&e.children, out);
+                    if block && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+    }
+    walk(nodes, &mut out);
+    finish_text(out)
+}
+
+fn finish_text(out: String) -> String {
+    let mut lines: Vec<&str> = out.lines().map(str::trim_end).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n").replace('\u{a0}', " ")
+}
+
 /// Converts sanitized HTML (or any HTML) to plain text for snippets and the text alternative.
 pub fn html_to_text(html: &str) -> String {
     let html = truncate_utf8(html, MAX_HTML_BYTES);
@@ -1030,9 +1073,5 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
     walk(&raw, &mut out);
-    let mut lines: Vec<&str> = out.lines().map(str::trim_end).collect();
-    while lines.last().is_some_and(|l| l.is_empty()) {
-        lines.pop();
-    }
-    lines.join("\n").replace('\u{a0}', " ")
+    finish_text(out)
 }

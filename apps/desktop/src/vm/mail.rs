@@ -2,7 +2,7 @@
 //! each command means. Pure logic over the mirror ([`Store`]); the GPUI views only draw it and the
 //! workspace carries out the [`Intent`]s. Tested without a window.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use akatsuki_core::convex::ThreadAction;
 use akatsuki_core::convex::client::SplitView;
@@ -321,7 +321,10 @@ impl MailVm {
             self.open = self.ids.get(row).cloned();
             self.cursor = row.min(self.ids.len().saturating_sub(1));
         }
-        self.selected.retain(|s| self.ids.contains(s));
+        if !self.selected.is_empty() {
+            let present: HashSet<&str> = self.ids.iter().map(String::as_str).collect();
+            self.selected.retain(|s| present.contains(s.as_str()));
+        }
         Ok(())
     }
 
@@ -515,11 +518,9 @@ impl MailVm {
         if !matches!(&self.folder, Folder::Search { query: q } if q == query) {
             return Ok(());
         }
-        for h in more {
-            if !self.hits.contains(h) {
-                self.hits.push(h.clone());
-            }
-        }
+        let mut seen: HashSet<&str> = self.hits.iter().map(String::as_str).collect();
+        let to_add: Vec<String> = more.iter().filter(|h| seen.insert(h.as_str())).cloned().collect();
+        self.hits.extend(to_add);
         self.refresh(store)
     }
 

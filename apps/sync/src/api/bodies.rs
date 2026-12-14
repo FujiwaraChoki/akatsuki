@@ -44,12 +44,14 @@ async fn sanitized(
 ) -> Result<MessageBody, ApiError> {
     let handle = svc.handle(user_id, &msg.account_id)?;
     let raw = svc.fetch_raw(user_id, &handle, msg).await?;
-    let body = akatsuki_mime::message_body_from_raw(
-        &raw,
-        msg.message_id.clone(),
-        &msg.provider_message_id,
-        image_policy(config, user_id),
-    )
+    let msg_id = msg.message_id.clone();
+    let provider_message_id = msg.provider_message_id.clone();
+    let policy = image_policy(config, user_id);
+    let body = tokio::task::spawn_blocking(move || {
+        akatsuki_mime::message_body_from_raw(&raw, msg_id, &provider_message_id, policy)
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal))?
     .map_err(|_| ApiError::with_message(ErrorCode::ProviderInvalid, "This message could not be read."))?;
     Metrics::inc(&svc.metrics.bodies_served);
     Ok(body)
@@ -119,7 +121,7 @@ pub async fn thread(
     let account_id = t.account_id.clone();
     let provider_thread_id = t.provider_thread_id.clone();
     let lines = futures::stream::iter(msgs)
-        .then(move |m| {
+        .map(move |m| {
             let svc = svc.clone();
             let config = config.clone();
             let user_id = user_id.clone();
@@ -134,6 +136,7 @@ pub async fn thread(
             };
             async move { sanitized(&svc, &config, &user_id, &resolved).await.ok().map(|b| ndjson_line(&b)) }
         })
+        .buffered(4)
         .filter_map(futures::future::ready)
         .boxed();
     Ok(stream_response(lines))
@@ -156,7 +159,7 @@ pub async fn prefetch(
     let user_id = user.user_id.clone();
     let format = body.format;
     let lines = futures::stream::iter(msgs)
-        .then(move |m| {
+        .map(move |m| {
             let svc = svc.clone();
             let config = config.clone();
             let user_id = user_id.clone();
@@ -175,6 +178,7 @@ pub async fn prefetch(
                 }
             }
         })
+        .buffer_unordered(4)
         .filter_map(futures::future::ready)
         .boxed();
     Ok(stream_response(lines))
@@ -227,10 +231,7 @@ async fn serve_part(
     svc.entitled(user_id).await?;
     let msg = svc.resolve_message(user_id, &message_id).await?;
     let handle = svc.handle(user_id, &msg.account_id)?;
-    let raw = svc.fetch_raw(user_id, &handle, &msg).await?;
-    let part = akatsuki_mime::part_content(&raw, part_id)
-        .map_err(|_| ApiError::new(ErrorCode::NotFound))?
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound))?;
+    let part = svc.fetch_part_content(user_id, &handle, &msg, part_id).await?;
     let ctype = if part.mime_type.to_ascii_lowercase().starts_with("image/") && !part.mime_type.contains("svg") {
         part.mime_type.clone()
     } else {

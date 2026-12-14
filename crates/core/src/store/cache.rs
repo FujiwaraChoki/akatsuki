@@ -92,6 +92,13 @@ impl Store {
             .collect()
     }
 
+    /// Number of queued outbox entries.
+    pub fn outbox_count(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached("SELECT count(*) FROM outbox")?;
+        let n: i64 = stmt.query_row([], |r| r.get(0))?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
     /// Counts a failed send attempt.
     pub fn outbox_attempted(&mut self, client_op_id: &str) -> Result<()> {
         self.conn.execute("UPDATE outbox SET attempts = attempts + 1 WHERE client_op_id = ?1", [client_op_id])?;
@@ -117,14 +124,25 @@ impl Store {
         let html = pack(html.map(str::as_bytes))?;
         let text = pack(text.map(str::as_bytes))?;
         let raw = pack(raw)?;
-        let size = [&html, &text, &raw].iter().map(|b| b.as_ref().map_or(0, Vec::len)).sum::<usize>();
+        let size = [&html, &text, &raw].iter().map(|b| b.as_ref().map_or(0, Vec::len)).sum::<usize>() as u64;
         let now = now_ms();
-        self.conn.execute(
+        let mut total = self.body_cache_bytes()?;
+        let tx = self.conn.transaction()?;
+        let old_size: u64 = {
+            let mut stmt = tx.prepare_cached("SELECT size FROM bodies WHERE message_id = ?1")?;
+            stmt.query_row([message_id], |r| r.get::<_, i64>(0)).optional()?.map_or(0, to_u64)
+        };
+        tx.prepare_cached(
             "INSERT OR REPLACE INTO bodies (message_id, sanitizer_version, html_zst, text_zst, raw_zst, size, fetched_at, last_access)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-            params![message_id, sanitizer_version, html, text, raw, size as i64, now],
-        )?;
-        self.evict_bodies(max_bytes)?;
+        )?
+        .execute(params![message_id, sanitizer_version, html, text, raw, size as i64, now])?;
+        total = total.saturating_sub(old_size).saturating_add(size);
+        if total > max_bytes {
+            evict_bodies_in_tx(&tx, &mut total, max_bytes)?;
+        }
+        tx.commit()?;
+        self.body_bytes.set(Some(total));
         Ok(())
     }
 
@@ -132,32 +150,47 @@ impl Store {
     /// recently used.
     pub fn body(&mut self, message_id: &str, sanitizer_version: u32) -> Result<Option<CachedBody>> {
         type Row = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
-        let row: Option<Row> = self
-            .conn
-            .query_row(
+        let row: Option<Row> = {
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT html_zst, text_zst, raw_zst FROM bodies WHERE message_id = ?1 AND sanitizer_version = ?2",
-                params![message_id, sanitizer_version],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
+            )?;
+            stmt.query_row(params![message_id, sanitizer_version], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?
+        };
         let Some((html, text, raw)) = row else { return Ok(None) };
-        self.conn.execute("UPDATE bodies SET last_access = ?2 WHERE message_id = ?1", params![message_id, now_ms()])?;
+        self.conn
+            .prepare_cached("UPDATE bodies SET last_access = ?2 WHERE message_id = ?1")?
+            .execute(params![message_id, now_ms()])?;
         Ok(Some(CachedBody { html: utf8(unpack(html)?), text: utf8(unpack(text)?), raw: unpack(raw)? }))
+    }
+
+    /// Only the cached plain-text body for `sanitizer_version`, without touching HTML/raw blobs or
+    /// updating `last_access`.
+    pub fn body_text(&self, message_id: &str, sanitizer_version: u32) -> Result<Option<String>> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT text_zst FROM bodies WHERE message_id = ?1 AND sanitizer_version = ?2")?;
+        let text: Option<Option<Vec<u8>>> =
+            stmt.query_row(params![message_id, sanitizer_version], |r| r.get(0)).optional()?;
+        Ok(utf8(unpack(text.flatten())?))
     }
 
     /// The raw message of any sanitizer version (to re-sanitize locally after a bump).
     pub fn raw_body(&self, message_id: &str) -> Result<Option<Vec<u8>>> {
-        let raw: Option<Option<Vec<u8>>> = self
-            .conn
-            .query_row("SELECT raw_zst FROM bodies WHERE message_id = ?1", [message_id], |r| r.get(0))
-            .optional()?;
+        let mut stmt = self.conn.prepare_cached("SELECT raw_zst FROM bodies WHERE message_id = ?1")?;
+        let raw: Option<Option<Vec<u8>>> = stmt.query_row([message_id], |r| r.get(0)).optional()?;
         unpack(raw.flatten())
     }
 
     /// Bytes held by the body cache.
     pub fn body_cache_bytes(&self) -> Result<u64> {
-        let n: i64 = self.conn.query_row("SELECT COALESCE(sum(size), 0) FROM bodies", [], |r| r.get(0))?;
-        Ok(to_u64(n))
+        if let Some(total) = self.body_bytes.get() {
+            return Ok(total);
+        }
+        let mut stmt = self.conn.prepare_cached("SELECT COALESCE(sum(size), 0) FROM bodies")?;
+        let n: i64 = stmt.query_row([], |r| r.get(0))?;
+        let total = to_u64(n);
+        self.body_bytes.set(Some(total));
+        Ok(total)
     }
 
     /// Evicts least-recently-used bodies until the cache fits `max_bytes`.
@@ -166,25 +199,17 @@ impl Store {
         if total <= max_bytes {
             return Ok(0);
         }
-        let victims: Vec<(String, i64)> = {
-            let mut stmt = self.conn.prepare("SELECT message_id, size FROM bodies ORDER BY last_access, message_id")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
-        };
-        let mut evicted = 0;
-        for (id, size) in victims {
-            if total <= max_bytes {
-                break;
-            }
-            self.conn.execute("DELETE FROM bodies WHERE message_id = ?1", [&id])?;
-            total = total.saturating_sub(to_u64(size));
-            evicted += 1;
-        }
+        let tx = self.conn.transaction()?;
+        let evicted = evict_bodies_in_tx(&tx, &mut total, max_bytes)?;
+        tx.commit()?;
+        self.body_bytes.set(Some(total));
         Ok(evicted)
     }
 
     /// Drops every cached body (the user turned `cacheBodiesOnDevice` off).
     pub fn clear_bodies(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM bodies", [])?;
+        self.body_bytes.set(Some(0));
         Ok(())
     }
 
@@ -237,7 +262,17 @@ impl Store {
 
     /// One draft from the compose store.
     pub fn local_draft(&self, client_draft_id: &str) -> Result<Option<LocalDraft>> {
-        Ok(self.local_drafts()?.into_iter().find(|d| d.client_draft_id == client_draft_id))
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT client_draft_id, doc, updated_at FROM local_drafts WHERE client_draft_id = ?1")?;
+        let row: Option<(String, String, i64)> =
+            stmt.query_row([client_draft_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        match row {
+            Some((client_draft_id, doc, updated_at)) => {
+                Ok(Some(LocalDraft { client_draft_id, doc: serde_json::from_str(&doc)?, updated_at }))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Deletes a draft from the compose store (sent, discarded, or empty).
@@ -245,4 +280,30 @@ impl Store {
         self.conn.execute("DELETE FROM local_drafts WHERE client_draft_id = ?1", [client_draft_id])?;
         Ok(())
     }
+}
+
+fn evict_bodies_in_tx(tx: &rusqlite::Transaction<'_>, total: &mut u64, max_bytes: u64) -> Result<usize> {
+    const BATCH: i64 = 128;
+    let mut evicted = 0;
+    while *total > max_bytes {
+        let victims: Vec<(String, i64)> = {
+            let mut stmt =
+                tx.prepare_cached("SELECT message_id, size FROM bodies ORDER BY last_access, message_id LIMIT ?1")?;
+            stmt.query_map([BATCH], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        if victims.is_empty() {
+            *total = 0;
+            break;
+        }
+        let mut del = tx.prepare_cached("DELETE FROM bodies WHERE message_id = ?1")?;
+        for (id, size) in victims {
+            if *total <= max_bytes {
+                break;
+            }
+            del.execute([&id])?;
+            *total = total.saturating_sub(to_u64(size));
+            evicted += 1;
+        }
+    }
+    Ok(evicted)
 }

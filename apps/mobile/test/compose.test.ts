@@ -8,6 +8,7 @@ import {
   composeFromThread,
   draftContent,
   draftSignature,
+  editRecipient,
   emptyCompose,
   hasCcOrBcc,
   isBlank,
@@ -40,6 +41,20 @@ const meta = (over: Partial<MessageMetaLike>): MessageMetaLike => ({
 });
 
 describe("addresses", () => {
+  it("edits one recipient without changing pending text, other fields or the original contact's name", () => {
+    const ana = { name: "Ana", email: "ana@x.io" };
+    const s = emptyCompose("draft", "acc", "me@example.com");
+    s.cc = [ana, { email: "bob@x.io" }];
+    s.to = [ana];
+    s.pending.cc = "still typing";
+    expect(editRecipient(s, "cc", ana.email, { email: ana.email })).toBe(s);
+    const edited = editRecipient(s, "cc", ana.email, { email: "new@x.io" });
+    expect(edited.cc).toEqual([{ email: "new@x.io" }, { email: "bob@x.io" }]);
+    expect(edited.to).toEqual([ana]);
+    expect(edited.pending.cc).toBe("still typing");
+    expect(editRecipient(s, "cc", "bob@x.io", { email: "ANA@x.io" }).cc).toEqual([ana]);
+  });
+
   it("parses names, quotes and bare addresses", () => {
     expect(parseAddress("Ana Lopez <Ana@X.io>")).toEqual({ name: "Ana Lopez", email: "ana@x.io" });
     expect(parseAddress('"Lopez, Ana" <ana@x.io>')).toEqual({ name: "Lopez, Ana", email: "ana@x.io" });

@@ -31,6 +31,7 @@ export interface MailState {
   entitled: boolean;
   accounts: AccountView[];
   labels: LabelView[];
+  labelsReady: boolean;
   identities: IdentityView[];
   avatarCache: AvatarCache;
   selfEmails: ReadonlySet<string>;
@@ -58,7 +59,9 @@ export function MailProvider({ children }: { children: ReactNode }) {
   const me = useQuery(api.me.get, {});
   const entitled = me?.entitlement.hostedSync === true;
   const accounts = useQuery(api.accounts.list, {}) ?? NO_ACCOUNTS;
-  const labels = useQuery(api.labels.list, entitled ? {} : "skip") ?? NO_LABELS;
+  const liveLabels = useQuery(api.labels.list, entitled ? {} : "skip");
+  const labels = liveLabels ?? NO_LABELS;
+  const labelsReady = liveLabels !== undefined;
   const identities = useQuery(api.identities.list, entitled ? {} : "skip") ?? NO_IDENTITIES;
   const photos = me?.profile.prefs.contactPhotos === true;
   const grants = photos ? avatarGrants(accounts) : "";
@@ -89,6 +92,7 @@ export function MailProvider({ children }: { children: ReactNode }) {
       entitled,
       accounts,
       labels,
+      labelsReady,
       identities,
       avatarCache,
       selfEmails,
@@ -118,7 +122,7 @@ export function MailProvider({ children }: { children: ReactNode }) {
         return actionsFor({ provider: account.provider, caps: account.caps }, ls);
       },
     };
-  }, [me, entitled, accounts, labels, identities, avatarCache]);
+  }, [me, entitled, accounts, labels, labelsReady, identities, avatarCache]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

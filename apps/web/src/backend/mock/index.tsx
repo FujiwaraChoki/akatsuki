@@ -55,7 +55,7 @@ export function createMockBackend(
     bootstrap: async () => null,
     updatePrefs: async (a) => store.updatePrefs(a.patch),
     updateProfile: async (a) => {
-      if (a.onboarding) store.setOnboarding(a.onboarding);
+      store.updateProfile(a);
     },
     ackFailure: async (a) => store.ackFailure(a.opIds),
     retryOp: async (a) => store.retry(a.opId, a.clientOpId),

@@ -39,6 +39,16 @@ export function splitLayout(
   return { mode: "split", listWidth, gap: 0, onFold: false };
 }
 
+/** Compact portrait windows use the glass dock. Landscape and two-pane windows keep the native tabs. */
+export function mailDockLayout(
+  width: number,
+  height: number,
+  fold: Fold | null,
+  insets: { left: number; right: number },
+): boolean {
+  return width < height && splitLayout(width, fold, insets).mode === "single";
+}
+
 /**
  * Where the pane goes after the open conversation leaves the list (archive, trash, snooze...): the next one down,
  * else the one above, else nothing. `order` is the list as it was when the action ran.

@@ -3,13 +3,16 @@
 //! wrapping multi-line one for the compose body. They implement GPUI's input handler, so IME,
 //! dead keys and the platform's clipboard work.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, SharedString, Size, Style, TextAlign,
-    TextRun, UTF16Selection, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, SharedString, Size,
+    Style, TextAlign, TextRun, UTF16Selection, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -70,12 +73,37 @@ pub struct TextField {
     submit_on_enter: bool,
     max_lines: usize,
     masked: bool,
-    layout: Option<FieldLayout>,
+    content_rev: u64,
+    layout: Option<Arc<FieldLayout>>,
+    layout_cache: Option<(LayoutKey, Arc<FieldLayout>)>,
+    measure_cache: Cell<Option<(MeasureKey, usize)>>,
     last_bounds: Option<Bounds<Pixels>>,
     scroll_y: Pixels,
     manual_scroll: bool,
     goal_x: Option<Pixels>,
     selecting: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    rev: u64,
+    width_bits: Option<u32>,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    color_bits: [u32; 4],
+    font: Font,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MeasureKey {
+    rev: u64,
+    width_bits: u32,
+    font_size_bits: u32,
+    max_lines: usize,
+}
+
+fn color_bits(c: Hsla) -> [u32; 4] {
+    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
 }
 
 #[derive(Clone)]
@@ -206,7 +234,10 @@ impl TextField {
             submit_on_enter: true,
             max_lines: 1,
             masked: false,
+            content_rev: 0,
             layout: None,
+            layout_cache: None,
+            measure_cache: Cell::new(None),
             last_bounds: None,
             scroll_y: px(0.),
             manual_scroll: false,
@@ -215,11 +246,18 @@ impl TextField {
         }
     }
 
+    fn invalidate_layout(&mut self) {
+        self.content_rev = self.content_rev.wrapping_add(1);
+        self.layout_cache = None;
+        self.measure_cache.set(None);
+    }
+
     /// A wrapping field that grows to `max_lines` rows before scrolling.
     pub fn multiline(mut self, max_lines: usize) -> Self {
         self.multiline = true;
         self.submit_on_enter = false;
         self.max_lines = max_lines.max(1);
+        self.invalidate_layout();
         self
     }
 
@@ -228,6 +266,7 @@ impl TextField {
         let max_lines = max_lines.max(1);
         if self.max_lines != max_lines {
             self.max_lines = max_lines;
+            self.measure_cache.set(None);
             cx.notify();
         }
     }
@@ -237,10 +276,84 @@ impl TextField {
         if !self.multiline || self.content.is_empty() {
             return 1;
         }
+        let key = MeasureKey {
+            rev: self.content_rev,
+            width_bits: f32::from(width).to_bits(),
+            font_size_bits: f32::from(font_size).to_bits(),
+            max_lines: self.max_lines,
+        };
+        if let Some((cached_key, rows)) = self.measure_cache.get()
+            && cached_key == key
+        {
+            return rows;
+        }
+        if let Some((lkey, layout)) = &self.layout_cache
+            && lkey.rev == self.content_rev
+            && lkey.width_bits == Some(key.width_bits)
+            && lkey.font_size_bits == key.font_size_bits
+        {
+            let rows = layout.rows.len().clamp(1, self.max_lines);
+            self.measure_cache.set(Some((key, rows)));
+            return rows;
+        }
         let mut run = window.text_style().to_run(self.content.len());
         run.font.family = crate::theme::fonts::SANS.into();
         let text = SharedString::from(self.content.clone());
-        measured_rows(&text, &run, font_size, Some(width), self.max_lines, window)
+        let rows = measured_rows(&text, &run, font_size, Some(width), self.max_lines, window);
+        self.measure_cache.set(Some((key, rows)));
+        rows
+    }
+
+    fn get_or_shape_layout(
+        &mut self,
+        width: Option<Pixels>,
+        font_size: Pixels,
+        line_height: Pixels,
+        color: Hsla,
+        font: &Font,
+        window: &Window,
+    ) -> Arc<FieldLayout> {
+        let key = LayoutKey {
+            rev: self.content_rev,
+            width_bits: width.map(|w| f32::from(w).to_bits()),
+            font_size_bits: f32::from(font_size).to_bits(),
+            line_height_bits: f32::from(line_height).to_bits(),
+            color_bits: color_bits(color),
+            font: font.clone(),
+        };
+        if let Some((cached_key, layout)) = &self.layout_cache
+            && *cached_key == key
+        {
+            return layout.clone();
+        }
+        let text = if self.content.is_empty() {
+            self.placeholder.clone()
+        } else if self.masked {
+            SharedString::from(MASK.repeat(self.content.chars().count()))
+        } else {
+            SharedString::from(self.content.clone())
+        };
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut layout = FieldLayout::new(shape(&text, &run, font_size, width, window), line_height);
+        if self.masked && !self.content.is_empty() {
+            layout = layout.masking(&self.content);
+        }
+        if self.content.is_empty() {
+            layout.rows.truncate(1);
+            if let Some(row) = layout.rows.first_mut() {
+                row.range = 0..0;
+            }
+        }
+        let layout = Arc::new(layout);
+        self.layout_cache = Some((key, layout.clone()));
+        layout
     }
 
     /// Wrap long instructions and keep Enter for Write and Shift+Enter for a new line.
@@ -252,12 +365,16 @@ impl TextField {
     pub fn masked(mut self) -> Self {
         self.masked = true;
         self.multiline = false;
+        self.invalidate_layout();
         self
     }
 
     /// Replaces the text and puts the caret at the end.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        self.content = text.to_string();
+        if self.content != text {
+            self.content = text.to_string();
+            self.invalidate_layout();
+        }
         self.selected = self.content.len()..self.content.len();
         self.reversed = false;
         self.marked = None;
@@ -269,7 +386,10 @@ impl TextField {
 
     /// Changes the placeholder (the palette's field serves every picker).
     pub fn set_placeholder(&mut self, placeholder: &str, cx: &mut Context<'_, Self>) {
-        self.placeholder = SharedString::from(placeholder.to_owned());
+        if self.placeholder.as_ref() != placeholder {
+            self.placeholder = SharedString::from(placeholder.to_owned());
+            self.invalidate_layout();
+        }
         cx.notify();
     }
 
@@ -389,6 +509,7 @@ impl TextField {
         let range = self.clamp(range.start)..self.clamp(range.end);
         let range = range.start.min(range.end)..range.end;
         self.content.replace_range(range.clone(), &text);
+        self.invalidate_layout();
         self.manual_scroll = false;
         let caret = range.start + text.len();
         self.selected = caret..caret;
@@ -520,7 +641,7 @@ struct FieldElement {
 }
 
 struct FieldPrepaint {
-    layout: FieldLayout,
+    layout: Arc<FieldLayout>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
 }
@@ -530,26 +651,6 @@ impl IntoElement for FieldElement {
     fn into_element(self) -> Self {
         self
     }
-}
-
-fn display_text(field: &TextField, window: &Window, cx: &App) -> (SharedString, TextRun) {
-    let style = window.text_style();
-    let (text, color) = if field.content.is_empty() {
-        (field.placeholder.clone(), theme(cx).muted)
-    } else if field.masked {
-        (SharedString::from(MASK.repeat(field.content.chars().count())), style.color)
-    } else {
-        (SharedString::from(field.content.clone()), style.color)
-    };
-    let run = TextRun {
-        len: text.len(),
-        font: style.font(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    (text, run)
 }
 
 fn shape(
@@ -616,17 +717,23 @@ impl Element for FieldElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
-        let (text, run) = display_text(field, window, cx);
-        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let color = text_style.color;
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
         let max_lines = field.max_lines;
+        let field_entity = self.field.clone();
         let id = window.request_measured_layout(
             style,
-            move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, window, _| {
+            move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, window, cx| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let rows = measured_rows(&text, &run, font_size, width, max_lines, window);
+                let rows = field_entity.update(cx, |f, _| {
+                    let layout = f.get_or_shape_layout(width, font_size, line_height, color, &font, window);
+                    layout.rows.len().clamp(1, max_lines)
+                });
                 size(width.unwrap_or_default(), line_height * rows as f32)
             },
         );
@@ -643,21 +750,16 @@ impl Element for FieldElement {
         cx: &mut App,
     ) -> FieldPrepaint {
         let t = theme(cx);
-        let field = self.field.read(cx);
-        let (text, run) = display_text(field, window, cx);
-        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let text_style = window.text_style();
+        let font = text_style.font();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
-        let width = (field.multiline && !field.content.is_empty()).then_some(bounds.size.width);
-        let mut layout = FieldLayout::new(shape(&text, &run, font_size, width, window), line_height);
-        if field.masked && !field.content.is_empty() {
-            layout = layout.masking(&field.content);
-        }
-        if field.content.is_empty() {
-            layout.rows.truncate(1);
-            if let Some(row) = layout.rows.first_mut() {
-                row.range = 0..0;
-            }
-        }
+        let layout = self.field.update(cx, |f, _| {
+            let color = if f.content.is_empty() { t.muted } else { text_style.color };
+            let width = (f.multiline && !f.content.is_empty()).then_some(bounds.size.width);
+            f.get_or_shape_layout(width, font_size, line_height, color, &font, window)
+        });
+        let field = self.field.read(cx);
         let caret = (!field.manual_scroll).then(|| field.cursor());
         let shift = layout.scroll_offset(field.scroll_y, bounds.size.height, caret);
         let (selection, cursor) = if field.content.is_empty() || field.selected.is_empty() {

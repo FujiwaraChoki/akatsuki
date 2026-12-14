@@ -6,6 +6,7 @@ import {
   cycleTab,
   MAILBOXES,
   mailboxById,
+  mailboxForRoute,
   mailboxForShortcut,
   moveSelection,
   selectionAfterRemoval,
@@ -105,6 +106,36 @@ describe("split tabs", () => {
 });
 
 describe("mailboxes", () => {
+  it("resolves a picked label through loading, rename, and deletion", () => {
+    const params = { labelKey: "l:label123", title: "Original" };
+    expect(mailboxForRoute(params, undefined)).toMatchObject({ current: params.labelKey, title: "Original" });
+    expect(mailboxForRoute(params, [{ labelKey: params.labelKey, name: "Renamed" }])).toMatchObject({
+      current: params.labelKey,
+      labelKey: params.labelKey,
+      title: "Renamed",
+      emptyTitle: "Empty label",
+    });
+    expect(mailboxForRoute(params, [])).toMatchObject({
+      current: "inbox",
+      title: "Inbox",
+      labelKey: "sys:inbox",
+    });
+  });
+
+  it("uses canonical titles for system mailboxes and ignores malformed labels", () => {
+    expect(mailboxForRoute({ title: "Old", mailbox: "starred" }, [])).toMatchObject({
+      current: "starred",
+      title: "Starred",
+    });
+    expect(mailboxForRoute({ labelKey: "l:broken!", title: "Unsafe" }, undefined).labelKey).toBe("sys:inbox");
+    expect(mailboxForRoute({ labelKey: "sys:sent" }, []).current).toBe("sent");
+    expect(mailboxForRoute({ labelKey: "sys:important" }, []).labelKey).toBe("sys:important");
+    expect(mailboxForRoute({ labelKey: "split:other", title: "Other" }, [])).toMatchObject({
+      labelKey: "split:other",
+      title: "Other",
+    });
+  });
+
   it("maps go.* shortcuts to views", () => {
     expect(mailboxForShortcut("go.trash")?.labelKey).toBe("sys:trash");
     expect(mailboxById("nope").id).toBe("inbox");

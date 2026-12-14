@@ -16,9 +16,10 @@ Decisions D-330 to D-339, D-408, D-418, D-460 to D-472.
   until allowed, inline images and attachments through the worker.
 - Compose, reply, reply all, forward with 2 s autosave to the provider draft, Send with undo, Send later, and a
   Scheduled screen (change time, cancel, resolve unknown sends). Snippets from a picker or `;shortcut` with
-  `{{variables}}` (shared helpers in `@akatsuki/mail-model/snippets`), Write with AI and Rewrite streaming into the
-  body with Undo, and Dictate (expo-audio; managed via apps/api, your own OpenAI key, or a Whisper server on your
-  network), each with its "where your data goes" label (D-461 to D-463).
+  `{{variables}}` (shared helpers in `@akatsuki/mail-model/snippets`). In Write with AI, tap the microphone to
+  dictate, stop to review the transcript, then tap the arrow to generate a draft. Dictate in the More menu
+  inserts speech directly into the message. Both use expo-audio and the configured transcription provider
+  (managed OpenAI via apps/api, your own OpenAI key, or an OpenAI-compatible Whisper server).
 - Snooze and "Remind me if no reply" pickers in the user's time zone.
 - Search with the shared grammar (chips, errors), Convex results, then "Search the full mailbox" via the worker.
 - Settings: plan status only (the app sells nothing, D-333), mailboxes (Gmail, Outlook, IMAP with host autodetect,

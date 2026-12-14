@@ -13,8 +13,9 @@ use gpui::{
 };
 use jiff::tz::TimeZone;
 
-use akatsuki_core::convex::rows::{AiSettings, LabelView, MessageMeta};
+use akatsuki_core::convex::rows::{AiSettings, LabelView, MailAccountView, MessageMeta, ThreadMirror};
 use akatsuki_core::convex::{AiFeature, ThreadAction};
+use akatsuki_core::store::ThreadSummary;
 use akatsuki_core::time::now_ms;
 use akatsuki_shortcuts::{Platform, Scope, ids as sc};
 
@@ -297,6 +298,8 @@ pub struct SignIn {
 
 /// The AI provider form in settings.
 pub struct AiForm {
+    /// Account profile name for writing email.
+    pub sender: Entity<TextField>,
     /// Kind index into [`crate::ui::settings::KINDS`].
     pub kind: usize,
     /// Label.
@@ -362,6 +365,15 @@ pub struct Workspace {
     pub(crate) home_scroll: ScrollHandle,
     /// The child index of each Home row in the scrolled page (for scrolling to the cursor).
     pub(crate) home_children: Vec<usize>,
+    /// Cached mirror snapshots refreshed in `refresh()` so `render()` never blocks on SQLite.
+    pub(crate) accounts: Vec<MailAccountView>,
+    pub(crate) labels: Vec<LabelView>,
+    pub(crate) outbox_count: usize,
+    pub(crate) local_drafts: Vec<Draft>,
+    pub(crate) open_thread: Option<ThreadMirror>,
+    pub(crate) open_summary: Option<ThreadSummary>,
+    pub(crate) summaries_cache: HashMap<String, ThreadSummary>,
+    last_mirror_rev: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -415,6 +427,7 @@ impl Workspace {
             }
         }));
         let ai_form = AiForm {
+            sender: field(cx, "The name you sign emails with"),
             kind: 0,
             label: field(cx, "Label, e.g. My OpenRouter"),
             base_url: field(cx, "Base URL (optional)"),
@@ -474,15 +487,27 @@ impl Workspace {
             identities: Vec::new(),
             home_scroll: ScrollHandle::new(),
             home_children: Vec::new(),
+            accounts: Vec::new(),
+            labels: Vec::new(),
+            outbox_count: 0,
+            local_drafts: Vec::new(),
+            open_thread: None,
+            open_summary: None,
+            summaries_cache: HashMap::new(),
+            last_mirror_rev: 0,
             _subs: subs,
         };
         this.apply_motion();
         this.apply_theme(window, cx);
-        // Backend events.
+        // Backend events (batched so bursts of sync/account events trigger a single refresh).
         cx.spawn_in(window, async move |this, cx| {
             let mut events = events;
             while let Some(e) = events.next().await {
-                if this.update_in(cx, |this, window, cx| this.on_event(e, window, cx)).is_err() {
+                let mut batch = vec![e];
+                while let Ok(next) = events.try_recv() {
+                    batch.push(next);
+                }
+                if this.update_in(cx, |this, window, cx| this.on_events(batch, window, cx)).is_err() {
                     break;
                 }
             }
@@ -588,135 +613,155 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn clear_thread(&mut self) {
+        self.thread = None;
+        self.open_thread = None;
+        self.open_summary = None;
+    }
+
     // ───────────── backend events ─────────────
 
-    fn on_event(&mut self, e: Event, window: &mut Window, cx: &mut Context<'_, Self>) {
-        match e {
-            Event::Session(s) => {
-                let signed_in = matches!(s, SessionState::SignedIn { .. });
-                if let SessionState::SignedIn { email, .. } = &s {
-                    self.email = email.clone();
-                }
-                self.session = s;
-                if signed_in {
-                    self.signin.status = None;
-                    self.refresh(cx);
-                    window.focus(&self.focus);
-                } else {
-                    self.vm = MailVm::home();
-                    self.home = HomeVm::default();
-                    self.identities.clear();
-                    self.thread = None;
-                    self.backend.cancel_dictation();
-                    self.compose = None;
-                    self.overlay = Overlay::None;
-                }
-            }
-            Event::SignInStatus(s) => self.signin.status = Some(s),
-            Event::OpenUrl(url) => cx.open_url(&url),
-            Event::MirrorChanged | Event::AccountsChanged => self.refresh(cx),
-            Event::Splits(splits) => {
-                self.vm.set_splits(&splits);
-                self.splits = splits;
-                self.refresh(cx);
-            }
-            Event::AiSettings(s) => {
-                self.ai_settings = s;
-                self.maybe_brief();
-            }
-            Event::Identities(ids) => {
-                self.identities = ids;
-                self.refresh(cx);
-            }
-            Event::Body { message_id, result } => {
-                if let Some(t) = &mut self.thread
-                    && t.messages.iter().any(|m| m.id.as_str() == message_id)
-                {
-                    t.bodies.insert(message_id, result);
-                }
-            }
-            Event::Toast { text, undo } => self.toast(text, undo, cx),
-            Event::AttachmentDone { client_draft_id, key, result } => {
-                if let Some(c) = &mut self.compose
-                    && c.draft.client_draft_id == client_draft_id
-                    && let Some(a) = c.draft.attachments.iter_mut().find(|a| a.key == key)
-                {
-                    a.state = match result {
-                        Ok(upload_id) => AttachmentState::Ready { upload_id },
-                        Err(reason) => AttachmentState::Failed { reason },
-                    };
-                    // The provider draft gets the file with the next autosave.
-                    c.dirty_at = Some(now_ms());
-                }
-            }
-            Event::DraftSaved { client_draft_id, version } => {
-                if let Some(c) = &mut self.compose
-                    && c.draft.client_draft_id == client_draft_id
-                {
-                    c.draft.base_version = version;
-                    let draft = Self::read_draft(c, cx);
-                    self.backend.save_local_draft(&draft);
-                }
-            }
-            e @ (Event::Me(_)
-            | Event::PrefsSynced(_)
-            | Event::Snippets(_)
-            | Event::Failures(_)
-            | Event::Scheduled(_)
-            | Event::SearchResults { .. }
-            | Event::DraftConflict { .. }
-            | Event::Dictation { .. }) => self.on_feature_event(e, window, cx),
-            Event::SendScheduled { send_at, undo } => {
-                let when = time::full_time(send_at, &self.tz);
-                self.toast(format!("Scheduled for {when}"), undo, cx);
-            }
-            Event::SendDone { client_send_id, outcome } => {
-                if self.pending_send.as_ref().is_some_and(|p| p.client_send_id == client_send_id) {
-                    self.pending_send = None;
-                }
-                match outcome {
-                    SendOutcome::Undone(draft) => {
-                        if let ComposeKind::Reply { thread_id, .. } = &draft.kind {
-                            self.home.unhandle(thread_id);
-                            self.refresh(cx);
-                        }
-                        self.open_compose(draft, window, cx);
-                        self.toast("Send undone. The draft is open again.", false, cx);
+    fn on_events(&mut self, batch: Vec<Event>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let mut needs_refresh = false;
+        let mut mirror_refresh = false;
+        for e in batch {
+            match e {
+                Event::Session(s) => {
+                    let signed_in = matches!(s, SessionState::SignedIn { .. });
+                    if let SessionState::SignedIn { email, .. } = &s {
+                        self.email = email.clone();
                     }
-                    SendOutcome::Problem { message, reopen } => {
-                        self.toast(message, false, cx);
-                        if let Some(d) = reopen {
-                            self.open_compose(d, window, cx);
-                        }
-                    }
-                    SendOutcome::Sent(reply_to) => {
-                        if let Some(t) = reply_to
-                            && self.vm.folder == Folder::Home
-                        {
-                            self.home.handle(&[t], HandledVerb::Replied, now_ms());
-                            self.refresh(cx);
-                        }
-                        self.toast("Sent", false, cx);
+                    self.session = s;
+                    if signed_in {
+                        self.signin.status = None;
+                        needs_refresh = true;
+                        window.focus(&self.focus);
+                    } else {
+                        self.vm = MailVm::home();
+                        self.home = HomeVm::default();
+                        self.me = None;
+                        self.ai_form.sender.update(cx, |field, cx| field.set_text("", cx));
+                        self.identities.clear();
+                        self.accounts.clear();
+                        self.labels.clear();
+                        self.outbox_count = 0;
+                        self.local_drafts.clear();
+                        self.summaries_cache.clear();
+                        self.clear_thread();
+                        self.backend.cancel_dictation();
+                        self.compose = None;
+                        self.overlay = Overlay::None;
                     }
                 }
-            }
-            Event::Ai { request, event } => {
-                if !self.on_home_ai(request, &event) && !self.on_feature_ai(request, &event, window, cx) {
-                    self.on_ai(request, event);
+                Event::SignInStatus(s) => self.signin.status = Some(s),
+                Event::OpenUrl(url) => cx.open_url(&url),
+                Event::MirrorChanged | Event::AccountsChanged => mirror_refresh = true,
+                Event::Splits(splits) => {
+                    self.vm.set_splits(&splits);
+                    self.splits = splits;
+                    needs_refresh = true;
+                }
+                Event::AiSettings(s) => {
+                    self.ai_settings = s;
+                    self.maybe_brief();
+                }
+                Event::Identities(ids) => {
+                    self.identities = ids;
+                    needs_refresh = true;
+                }
+                Event::Body { message_id, result } => {
+                    if let Some(t) = &mut self.thread
+                        && t.messages.iter().any(|m| m.id.as_str() == message_id)
+                    {
+                        t.bodies.insert(message_id, result);
+                    }
+                }
+                Event::Toast { text, undo } => self.toast(text, undo, cx),
+                Event::AttachmentDone { client_draft_id, key, result } => {
+                    if let Some(c) = &mut self.compose
+                        && c.draft.client_draft_id == client_draft_id
+                        && let Some(a) = c.draft.attachments.iter_mut().find(|a| a.key == key)
+                    {
+                        a.state = match result {
+                            Ok(upload_id) => AttachmentState::Ready { upload_id },
+                            Err(reason) => AttachmentState::Failed { reason },
+                        };
+                        // The provider draft gets the file with the next autosave.
+                        c.dirty_at = Some(now_ms());
+                    }
+                }
+                Event::DraftSaved { client_draft_id, version } => {
+                    if let Some(c) = &mut self.compose
+                        && c.draft.client_draft_id == client_draft_id
+                    {
+                        c.draft.base_version = version;
+                        let draft = Self::read_draft(c, cx);
+                        self.backend.save_local_draft(&draft);
+                    }
+                }
+                e @ (Event::Me(_)
+                | Event::PrefsSynced(_)
+                | Event::Snippets(_)
+                | Event::Failures(_)
+                | Event::Scheduled(_)
+                | Event::SearchResults { .. }
+                | Event::DraftConflict { .. }
+                | Event::Dictation { .. }) => self.on_feature_event(e, window, cx),
+                Event::SendScheduled { send_at, undo } => {
+                    let when = time::full_time(send_at, &self.tz);
+                    self.toast(format!("Scheduled for {when}"), undo, cx);
+                }
+                Event::SendDone { client_send_id, outcome } => {
+                    if self.pending_send.as_ref().is_some_and(|p| p.client_send_id == client_send_id) {
+                        self.pending_send = None;
+                    }
+                    match outcome {
+                        SendOutcome::Undone(draft) => {
+                            if let ComposeKind::Reply { thread_id, .. } = &draft.kind {
+                                self.home.unhandle(thread_id);
+                                needs_refresh = true;
+                            }
+                            self.open_compose(draft, window, cx);
+                            self.toast("Send undone. The draft is open again.", false, cx);
+                        }
+                        SendOutcome::Problem { message, reopen } => {
+                            self.toast(message, false, cx);
+                            if let Some(d) = reopen {
+                                self.open_compose(d, window, cx);
+                            }
+                        }
+                        SendOutcome::Sent(reply_to) => {
+                            if let Some(t) = reply_to
+                                && self.vm.folder == Folder::Home
+                            {
+                                self.home.handle(&[t], HandledVerb::Replied, now_ms());
+                                needs_refresh = true;
+                            }
+                            self.toast("Sent", false, cx);
+                        }
+                    }
+                }
+                Event::Ai { request, event } => {
+                    if !self.on_home_ai(request, &event) && !self.on_feature_ai(request, &event, window, cx) {
+                        self.on_ai(request, event);
+                    }
+                }
+                Event::AiTest { profile_id, result } => {
+                    let name = self
+                        .ai_settings
+                        .as_ref()
+                        .and_then(|s| s.profiles.iter().find(|p| p.profile_id == profile_id))
+                        .map(|p| p.label.clone())
+                        .unwrap_or_default();
+                    self.ai_form.status = Some(match result {
+                        Ok(()) => format!("{name}: the connection works."),
+                        Err(e) => format!("{name}: {e}"),
+                    });
                 }
             }
-            Event::AiTest { profile_id, result } => {
-                let name = self
-                    .ai_settings
-                    .as_ref()
-                    .and_then(|s| s.profiles.iter().find(|p| p.profile_id == profile_id))
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                self.ai_form.status = Some(match result {
-                    Ok(()) => format!("{name}: the connection works."),
-                    Err(e) => format!("{name}: {e}"),
-                });
-            }
+        }
+        if needs_refresh || (mirror_refresh && self.backend.mirror_rev() != self.last_mirror_rev) {
+            self.refresh(cx);
         }
         cx.notify();
     }
@@ -749,33 +794,58 @@ impl Workspace {
     /// Re-reads lists and the open thread from the mirror.
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         let before_open = self.vm.open.clone();
+        self.last_mirror_rev = self.backend.mirror_rev();
+        let mut refreshed_messages: Option<Vec<MessageMeta>> = None;
         {
             let store = self.backend.store.clone();
             let store = store.lock().unwrap_or_else(|e| e.into_inner());
+            self.accounts = store.accounts().unwrap_or_default();
+            self.labels = store.labels(None).unwrap_or_default();
+            self.outbox_count = store.outbox_count().unwrap_or(0);
+            self.local_drafts = store
+                .local_drafts()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|r| serde_json::from_value::<Draft>(r.doc).ok())
+                .map(Draft::restored)
+                .collect();
+            self.summaries_cache.clear();
             self.refresh_home(&store);
             let _ = self.vm.refresh(&store);
             let mut keys: Vec<String> =
                 ["sys:inbox", "sys:drafts", "sys:spam"].iter().map(|s| (*s).to_owned()).collect();
             keys.extend(self.vm.tabs.iter().map(|t| t.key.clone()));
-            keys.extend(store.labels(None).unwrap_or_default().into_iter().map(|l| l.label_key));
+            keys.extend(self.labels.iter().map(|l| l.label_key.clone()));
             self.unread = store.unread_counts(&keys, self.vm.account.as_deref(), 100).unwrap_or_default();
+            if self.vm.open == before_open
+                && let Some(id) = self.vm.open.clone()
+            {
+                if let Ok(mut pairs) = store.summaries_with_mirrors(std::slice::from_ref(&id))
+                    && let Some((summary, mirror)) = pairs.pop()
+                {
+                    self.open_summary = Some(summary);
+                    self.open_thread = Some(mirror);
+                } else {
+                    self.open_summary = None;
+                    self.open_thread = None;
+                }
+                refreshed_messages = Some(store.messages(&id).unwrap_or_default());
+            }
         }
         if self.vm.open != before_open {
             match self.vm.open.clone() {
                 Some(id) => self.open_thread(&id, cx),
-                None => self.thread = None,
+                None => self.clear_thread(),
             }
-        } else if let Some(id) = self.vm.open.clone() {
-            let messages = self.store().messages(&id).unwrap_or_default();
-            if let Some(t) = &mut self.thread
-                && t.messages.len() != messages.len()
-            {
-                let newest = messages.last().map(|m| m.id.as_str().to_owned());
-                t.messages = messages;
-                if let Some(n) = newest {
-                    t.expanded.insert(n.clone());
-                    self.backend.load_body(&n);
-                }
+        } else if let Some(messages) = refreshed_messages
+            && let Some(t) = &mut self.thread
+            && t.messages.len() != messages.len()
+        {
+            let newest = messages.last().map(|m| m.id.as_str().to_owned());
+            t.messages = messages;
+            if let Some(n) = newest {
+                t.expanded.insert(n.clone());
+                self.backend.load_body(&n);
             }
         }
         self.maybe_brief();
@@ -783,7 +853,23 @@ impl Workspace {
     }
 
     pub(super) fn open_thread(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        let messages = self.store().messages(id).unwrap_or_default();
+        let (messages, open_pair, plans) = {
+            let store = self.store();
+            let messages = store.messages(id).unwrap_or_default();
+            let open_pair = store.summaries_with_mirrors(&[id.to_owned()]).ok().and_then(|mut v| v.pop());
+            let plans = plan(ActionKind::MarkRead, &[id.to_owned()], &Folder::Inbox, &store).unwrap_or_default();
+            (messages, open_pair, plans)
+        };
+        match open_pair {
+            Some((summary, mirror)) => {
+                self.open_summary = Some(summary);
+                self.open_thread = Some(mirror);
+            }
+            None => {
+                self.open_summary = None;
+                self.open_thread = None;
+            }
+        }
         let mut expanded = HashSet::new();
         // Unread messages and the newest one start expanded.
         for m in &messages {
@@ -808,7 +894,6 @@ impl Workspace {
             self.ai = None;
         }
         // Opening an unread thread marks it read.
-        let plans = plan(ActionKind::MarkRead, &[id.to_owned()], &Folder::Inbox, &self.store()).unwrap_or_default();
         if !plans.is_empty() {
             self.backend.apply(plans, None);
         }
@@ -931,26 +1016,19 @@ impl Workspace {
     }
 
     pub(crate) fn palette_context(&self) -> PaletteContext {
-        let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
         PaletteContext {
             keymap: self.settings.keymap,
             theme: self.settings.theme,
             density: self.settings.density,
-            labels: store
-                .labels(None)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|l| !l.hidden)
-                .map(|l| (l.label_key, l.name))
-                .collect(),
+            labels: self.labels.iter().filter(|l| !l.hidden).map(|l| (l.label_key.clone(), l.name.clone())).collect(),
             splits: self.vm.tabs.iter().map(|t| (t.key.clone(), t.name.clone())).collect(),
-            accounts: store.accounts().unwrap_or_default().into_iter().map(|a| (a.id.into_string(), a.email)).collect(),
+            accounts: self.accounts.iter().map(|a| (a.id.as_str().to_owned(), a.email.clone())).collect(),
             signed_in: self.signed_in(),
             thread_open: self.vm.open.is_some(),
             composing: self.compose.as_ref().is_some_and(|c| !c.minimized),
             prompting: self.compose.as_ref().is_some_and(ComposeState::prompting),
             failures: !self.failures.is_empty(),
-            local_drafts: store.local_drafts().is_ok_and(|d| !d.is_empty()),
+            local_drafts: !self.local_drafts.is_empty(),
             ai_undo: self.compose.as_ref().is_some_and(|c| c.ai_undo.is_some()),
             verification_code: self.open_code().is_some(),
         }
@@ -995,20 +1073,16 @@ impl Workspace {
 
     pub(crate) fn picker_items(&self, kind: &PickerKind) -> Vec<PickerItem> {
         let labels = |pred: &dyn Fn(&LabelView) -> bool| -> Vec<PickerItem> {
-            let store = self.backend.store.lock().unwrap_or_else(|e| e.into_inner());
-            let accounts = store.accounts().unwrap_or_default();
-            let multi = accounts.len() > 1;
-            store
-                .labels(None)
-                .unwrap_or_default()
-                .into_iter()
+            let multi = self.accounts.len() > 1;
+            self.labels
+                .iter()
                 .filter(|l| !l.hidden && pred(l))
                 .map(|l| PickerItem {
                     hint: multi.then(|| {
-                        accounts.iter().find(|a| a.id == l.account_id).map(|a| a.email.clone()).unwrap_or_default()
+                        self.accounts.iter().find(|a| a.id == l.account_id).map(|a| a.email.clone()).unwrap_or_default()
                     }),
-                    value: l.label_key,
-                    label: l.name,
+                    value: l.label_key.clone(),
+                    label: l.name.clone(),
                 })
                 .collect()
         };
@@ -1025,9 +1099,8 @@ impl Workspace {
                     label,
                     hint: (self.vm.account.as_deref().unwrap_or_default() == id).then(|| "Current".into()),
                 };
-                let accounts = self.store().accounts().unwrap_or_default();
                 std::iter::once(option("", "All accounts".into()))
-                    .chain(accounts.into_iter().map(|a| option(a.id.as_str(), a.email)))
+                    .chain(self.accounts.iter().map(|a| option(a.id.as_str(), a.email.clone())))
                     .collect()
             }
             PickerKind::GoLabel => labels(&|_| true),
@@ -1056,6 +1129,9 @@ impl Workspace {
             Overlay::Picker(_) => "Filter",
             _ => "Type a command or search mail",
         };
+        if matches!(overlay, Overlay::Palette | Overlay::Picker(PickerKind::ContinueDraft)) {
+            self.local_drafts = self.backend.local_drafts();
+        }
         self.dismiss_writing_menu(cx);
         self.overlay = overlay;
         self.palette_sel = 0;
@@ -1105,7 +1181,7 @@ impl Workspace {
                     .map(|l| l.name);
                 let folder = Folder::Label { key: value, name: name.unwrap_or_default() };
                 let _ = self.vm.go(folder, &self.backend.store.lock().unwrap_or_else(|e| e.into_inner()));
-                self.thread = None;
+                self.clear_thread();
             }
             PickerKind::Label(ref ids) if value.starts_with(super::features::CREATE_PREFIX) => {
                 self.create_label_for(ids.clone(), &value[super::features::CREATE_PREFIX.len()..], cx);
@@ -1217,7 +1293,7 @@ impl Workspace {
                 self.search_error = None;
                 if matches!(self.vm.folder, Folder::Search { .. }) {
                     let _ = self.vm.go(Folder::Inbox, &self.backend.store.lock().unwrap_or_else(|e| e.into_inner()));
-                    self.thread = None;
+                    self.clear_thread();
                 }
                 window.focus(&self.focus);
                 return cx.notify();
@@ -1268,7 +1344,7 @@ impl Workspace {
             let guard = store.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self.vm.go(Folder::Label { key: key.to_owned(), name: name.unwrap_or_default() }, &guard);
             drop(guard);
-            self.thread = None;
+            self.clear_thread();
             return cx.notify();
         }
         let reading_home = self.vm.folder == Folder::Home && self.vm.open.is_some();
@@ -1291,7 +1367,7 @@ impl Workspace {
                 self.open_thread(&open, cx);
             }
         } else {
-            self.thread = None;
+            self.clear_thread();
             self.home_after_command();
         }
         cx.notify();
@@ -1404,7 +1480,7 @@ impl Workspace {
             Ok(hits) => {
                 self.search_error = None;
                 let _ = self.vm.show_search(&q, hits, &self.backend.store.lock().unwrap_or_else(|e| e.into_inner()));
-                self.thread = None;
+                self.clear_thread();
                 window.focus(&self.focus);
                 // Convex search runs too and its hits are merged by thread id (§11.2).
                 self.search_state = SearchState { query: q.clone(), server_pending: true, ..SearchState::default() };
@@ -1452,7 +1528,7 @@ impl Workspace {
     }
 
     pub(crate) fn run_ai(&mut self, feature: AiFeature, thread_id: &str, cx: &mut Context<'_, Self>) {
-        let name = self.email.split('@').next().unwrap_or("").to_owned();
+        let name = self.user_name();
         match self.backend.run_ai(feature, thread_id, &name, &self.tz_name) {
             Ok(request) => {
                 self.ai = Some(AiPanel {
