@@ -121,7 +121,7 @@ test("typing in the quick bar grows the reply upward and leaves the last message
   await reply.getByRole("button", { name: "Send", exact: true }).click();
   await expect(body).toBeFocused();
   await page.keyboard.type("Thanks!");
-  await expect(body).toHaveValue("Thanks!");
+  await expect(body).toHaveText("Thanks!");
   const single = (await reply.boundingBox())!;
   expect(Math.abs(single.height - idle.height)).toBeLessThanOrEqual(1);
   await body.fill("Thanks!\n\nA few updates\n- The meeting moved.\n- I'll send a new invite.");
@@ -141,12 +141,12 @@ test("typing in the quick bar grows the reply upward and leaves the last message
   await expect(reply.getByRole("button", { name: /^Send(?! later)/ })).toBeInViewport({ ratio: 1 });
   await reply.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: /^Expand composer/ }).click();
-  await expect(composer(page).getByLabel("Message", { exact: true })).toHaveValue(/I'll send a new invite/);
+  await expect(composer(page).getByLabel("Message", { exact: true })).toHaveText(/I'll send a new invite/);
   await expect(composer(page).getByLabel("Subject")).toHaveValue(/^Re: /);
   await expect(composer(page).getByLabel("Message", { exact: true })).toBeFocused();
   await page.keyboard.press("Control+Shift+E");
   await expect(body).toBeFocused();
-  await expect(body).toHaveValue(/I'll send a new invite/);
+  await expect(body).toHaveText(/I'll send a new invite/);
 });
 
 test("the quick bar paperclip attaches to the current reply on the first click", async ({ page }) => {
@@ -159,7 +159,7 @@ test("the quick bar paperclip attaches to the current reply on the first click",
   const reply = respond.getByRole("dialog", { name: "Reply" });
   await expect(reply.getByRole("button", { name: "Remove notes.txt" })).toBeVisible();
   expect((await reply.boundingBox())!.height).toBeLessThan(200);
-  await expect(reply.getByLabel("Message", { exact: true })).toHaveValue("");
+  await expect(reply.getByLabel("Message", { exact: true })).toHaveText("");
 });
 
 test.describe("a short landscape screen", () => {

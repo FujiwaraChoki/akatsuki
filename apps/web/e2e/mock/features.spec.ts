@@ -43,7 +43,7 @@ test("compose, send, undo with z: the draft comes back", async ({ page }) => {
   await page.keyboard.press("z");
   await expect(page.getByText("Sending cancelled.")).toBeVisible();
   await expect(composer(page).getByLabel("Subject")).toHaveValue("Notes for Thursday");
-  await expect(composer(page).getByLabel("Message")).toHaveValue(/The notes are attached/);
+  await expect(composer(page).getByLabel("Message")).toHaveText(/The notes are attached/);
   await page.keyboard.press("Escape");
   await expect(composer(page)).toHaveCount(0);
   await expect(page.getByText("Draft saved.")).toBeVisible();
@@ -62,19 +62,19 @@ test("the floating composer expands and minimizes without losing the draft", asy
 
   await c.getByRole("button", { name: "Expand composer" }).click();
   await expect.poll(async () => (await c.boundingBox())!.width).toBeGreaterThan(compact.width);
-  await expect(body).toHaveValue(/The notes are attached/);
+  await expect(body).toHaveText(/The notes are attached/);
   await body.fill("Revised notes attached.");
   await c.getByRole("button", { name: "Minimize" }).click();
   await expect(body).toBeHidden();
   await page.getByRole("button", { name: /Restore/ }).click();
   await expect(c.getByRole("button", { name: "Collapse composer" })).toBeVisible();
-  await expect(body).toHaveValue("Revised notes attached.");
+  await expect(body).toHaveText("Revised notes attached.");
   await expect(c.getByLabel("Subject")).toHaveValue("Notes for Thursday");
   await expect(c.getByRole("button", { name: "Remove Mara Okafor <mara@example.com>" })).toBeVisible();
   await c.getByRole("button", { name: /^Send later/ }).click();
   await expect(page.getByRole("dialog", { name: "Send later" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(body).toHaveValue("Revised notes attached.");
+  await expect(body).toHaveText("Revised notes attached.");
 });
 
 test("undo send off: sent mail shows up in Sent", async ({ page }) => {
@@ -111,7 +111,7 @@ test("reply with r, then send later and cancel it from the palette", async ({ pa
   await page.keyboard.press("Control+Shift+C");
   await expect(c.getByLabel("Cc", { exact: true })).toBeFocused();
   await expect(c.getByLabel("Subject")).toHaveValue(/^Re: /);
-  await expect(c.getByLabel("Message")).toHaveValue("Sounds good, thanks.");
+  await expect(c.getByLabel("Message")).toHaveText("Sounds good, thanks.");
   await page.keyboard.press("Control+Shift+L");
   const picker = page.getByRole("dialog", { name: "Send later" });
   await expect(picker).toBeVisible();
@@ -179,7 +179,7 @@ test("AI: consent, Akatsuki AI, then a conversation is prepared and a suggestion
     page.getByText("They want your review of the attached notes before Friday's meeting."),
   ).toBeVisible();
   await page.getByRole("button", { name: /Sounds good/ }).click();
-  await expect(page.getByRole("dialog", { name: "Reply" }).getByLabel("Message")).toHaveValue(
+  await expect(page.getByRole("dialog", { name: "Reply" }).getByLabel("Message")).toHaveText(
     /I'll take a look/,
   );
 });

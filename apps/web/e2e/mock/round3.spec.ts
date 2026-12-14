@@ -38,7 +38,7 @@ test("the palette gives the keyboard back to the draft: typing never runs list s
   await page.keyboard.press("Escape");
   await expect(c.getByLabel("Message")).toBeFocused();
   await page.keyboard.type("e#a");
-  await expect(c.getByLabel("Message")).toHaveValue("Helloe#a");
+  await expect(c.getByLabel("Message")).toHaveText("Helloe#a");
   await expect(page.getByText("Archived.")).toHaveCount(0);
   await expect(inbox(page).getByRole("option")).toHaveCount(rows);
 

@@ -1177,6 +1177,7 @@ fieldset.ak-ai__replies {
   .ak-compose[data-presentation="normal"]:not([data-docked]):has(
     .ak-compose__ai,
     .ak-compose__files,
+    .ak-format,
     .ak-compose__panel,
     .ak-recipients:nth-of-type(3)
   ) {
@@ -2770,7 +2771,7 @@ details[open] > .ak-settings__summary {
   }
 }
 
-/* ───────────── composer: inline in a Home item (D-140), markdown preview (D-141) ───────────── */
+/* ───────────── composer: inline in a Home item (D-140), rich text and Markdown (D-141) ───────────── */
 .ak-compose-home,
 .ak-compose-host {
   display: contents;
@@ -2778,68 +2779,115 @@ details[open] > .ak-settings__summary {
 .ak-compose[data-docked="inline"] {
   margin-top: var(--space-1-5);
 }
-.ak-compose__preview-toggle {
-  color: var(--ak-fg-60);
-  font-size: var(--text-app-meta-size);
-}
-.ak-compose__preview {
-  flex: 1;
-  min-height: 84px;
-  overflow: auto;
-  color: var(--fg-text);
-  font-family: var(--text-app-reading-font);
-  font-size: var(--text-app-reading-size);
-  line-height: var(--text-app-reading-line-height);
+.ak-message-editor {
+  flex: 1 0 auto;
+  cursor: text;
   overflow-wrap: anywhere;
 }
-.ak-compose__preview > :first-child {
-  margin-top: 0;
+.ak-message-editor:has(> p:only-child > br:only-child)::before {
+  content: attr(aria-placeholder);
+  position: absolute;
+  color: var(--ak-fg-60);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
-.ak-compose__preview p,
-.ak-compose__preview ul,
-.ak-compose__preview ol,
-.ak-compose__preview pre,
-.ak-compose__preview blockquote {
+.ak-message-editor > :last-child,
+.ak-message-editor li p {
+  margin-bottom: 0;
+}
+.ak-replybox .ak-message-editor {
+  overflow-y: auto;
+}
+.ak-format-toggle {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 16px;
+}
+.ak-format {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--ak-surface);
+}
+.ak-format select {
+  padding: 4px 0;
+  margin-right: 4px;
+  border: 0;
+  color: var(--fg-text);
+  background: var(--background);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-app-meta-size);
+  cursor: pointer;
+}
+.ak-format input {
+  flex: 1;
+  min-width: 80px;
+}
+.ak-format .ak-textbutton {
+  padding: 0 8px;
+  font-size: var(--text-app-meta-size);
+}
+.ak-message-editor p,
+.ak-message-editor ul,
+.ak-message-editor ol,
+.ak-message-editor pre,
+.ak-message-editor blockquote {
   margin: 0 0 0.75em;
 }
-.ak-compose__preview h1,
-.ak-compose__preview h2,
-.ak-compose__preview h3 {
+.ak-message-editor h1,
+.ak-message-editor h2,
+.ak-message-editor h3 {
   margin: 0 0 0.5em;
-  font-size: 1.15em;
+  font-size: 1.1em;
+  line-height: 1.3;
   font-weight: 600;
 }
-.ak-compose__preview h1 {
+.ak-message-editor h1 {
+  font-size: 1.6em;
+}
+.ak-message-editor h2 {
   font-size: 1.3em;
 }
-.ak-compose__preview ul,
-.ak-compose__preview ol {
-  padding-left: 1.4em;
+.ak-message-editor ul,
+.ak-message-editor ol {
+  padding-left: 1.6em;
+  list-style: revert;
 }
 /* Quotes are indent and a muted colour, never a rule (D-135). */
-.ak-compose__preview blockquote {
+.ak-message-editor blockquote {
   margin-left: 0;
   padding-left: 1em;
   color: var(--ak-fg-70);
 }
-.ak-compose__preview code {
+.ak-message-editor code {
   padding: 0 3px;
   border-radius: 3px;
   background: var(--ak-surface-strong);
   font-family: var(--font-mono);
   font-size: 0.9em;
 }
-.ak-compose__preview pre {
+.ak-message-editor pre {
   padding: var(--space-1) var(--space-1-5);
   border-radius: var(--radius-md);
   background: var(--ak-surface);
   overflow-x: auto;
 }
-.ak-compose__preview pre code {
+.ak-message-editor pre code {
   padding: 0;
   background: none;
 }
-.ak-compose__preview a {
+.ak-message-editor a {
   color: inherit;
+  text-decoration: underline;
   text-underline-offset: 3px;
 }

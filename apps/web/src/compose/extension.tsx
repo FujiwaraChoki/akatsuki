@@ -13,11 +13,12 @@ import { fullDate } from "../lib/format.ts";
 import { deviceId, uuidv7 } from "../lib/ids.ts";
 import { TimePicker } from "../mail/TimePicker.tsx";
 import { Composer, composerCommands, draftStore } from "./Composer.tsx";
+import { htmlToMarkdown } from "./editorMarkdown.ts";
 import { draftFor, type LocalDraft, newDraft } from "./model.ts";
 import { QuickStart } from "./QuickBar.tsx";
 import { type SendDeps, undoSend } from "./sendFlow.ts";
 import { composer, useComposer } from "./store.ts";
-import { htmlToText, parseAddressList } from "./text.ts";
+import { parseAddressList } from "./text.ts";
 
 /** Composer actions without keys, offered in the palette while the composer is open (D-289). */
 const COMPOSER_PALETTE: [string, string][] = [
@@ -396,7 +397,7 @@ function DraftFooter({ thread }: { thread: ThreadDetail }) {
         showCc: r.draft.cc.length > 0,
         showBcc: r.draft.bcc.length > 0,
         subject: r.draft.subject,
-        body: r.draft.html ? htmlToText(r.draft.html) : r.draft.text,
+        body: r.draft.html ? htmlToMarkdown(r.draft.html) : r.draft.text,
         quoted: null,
         quoteOf: undefined,
         ...(r.draft.inReplyToMessageId && { inReplyToMessageId: r.draft.inReplyToMessageId }),

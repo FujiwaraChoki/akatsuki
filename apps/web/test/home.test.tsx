@@ -117,9 +117,7 @@ async function replyInline() {
   await waitFor(() => expect(homeItems().length).toBeGreaterThan(0));
   key("r");
   const dialog = await screen.findByRole("dialog", { name: "Reply" });
-  fireEvent.change(within(dialog).getByRole("textbox", { name: "Message" }), {
-    target: { value: "Thanks" },
-  });
+  await userEvent.setup().type(within(dialog).getByRole("textbox", { name: "Message" }), "Thanks");
   return dialog;
 }
 
@@ -239,15 +237,15 @@ describe("home view", () => {
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
     expect(dialog.getAttribute("data-docked")).toBe("inline");
     expect(dialog.closest(".ak-home__item")).not.toBeNull();
-    const body = within(dialog).getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    const body = within(dialog).getByRole("textbox", { name: "Message" });
     await waitFor(() => expect(document.activeElement).toBe(body));
-    fireEvent.change(body, { target: { value: "Thanks **Mia**" } });
+    await userEvent.setup().type(body, "Thanks **Mia**");
     await chooseReplyAction(dialog, /^Open in composer/);
     await waitFor(() => expect(dialog.getAttribute("data-docked")).not.toBe("inline"));
     expect(dialog.closest(".ak-home__item")).toBeNull();
     // Same editor, same text: nothing was remounted.
     expect(within(dialog).getByRole("textbox", { name: "Message" })).toBe(body);
-    expect(body.value).toBe("Thanks **Mia**");
+    expect(body.querySelector("strong")?.textContent).toBe("Mia");
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(backend.store.extras.drafts.size).toBe(1));
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Home conversations" }));

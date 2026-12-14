@@ -37,12 +37,12 @@ test("Write a reply opens a single prompt in place, with a manual option", async
   await expect(generate).toBeEnabled();
   await reply.getByRole("button", { name: "Write manually" }).click();
   await expect(body).toBeFocused();
-  await expect(body).toHaveValue("");
+  await expect(body).toHaveText("");
   await expect(prompt).toBeHidden();
   await reply.getByRole("button", { name: /^Write with AI/ }).click();
   await expect(prompt).toHaveValue("Confirm Monday");
   await prompt.press("Control+Enter");
-  await expect(body).toHaveValue(/^Thanks for the update/);
+  await expect(body).toHaveText(/^Thanks for the update/);
   await expect(body).toBeFocused();
   await expect(reply.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
 });
@@ -71,7 +71,7 @@ test("the idle microphone dictates an editable reply prompt on a phone", async (
   await prompt.pressSequentially(" Politely decline.");
   await reply.getByRole("button", { name: "Draft reply" }).click();
   const body = reply.getByLabel("Message", { exact: true });
-  await expect(body).toHaveValue(/^Thanks for thinking of me/);
+  await expect(body).toHaveText(/^Thanks for thinking of me/);
   await expect(body).toBeFocused();
   await expect(prompt).toBeHidden();
   await reply.getByRole("button", { name: "Undo AI change" }).click();
@@ -106,12 +106,12 @@ test("Dictation fills an editable AI prompt and only Write changes the message",
     "Reply with Thanks for sending this over. I will take a look tomorrow morning.",
   );
   await expect(prompt).toBeFocused();
-  await expect(body).toHaveValue("My original draft");
+  await expect(body).toHaveText("My original draft");
   await prompt.press("End");
   await prompt.pressSequentially(" Politely decline.");
   await dialog.getByRole("button", { name: "Write", exact: true }).click();
-  await expect(body).toHaveValue(/Thanks for thinking of me/);
+  await expect(body).toHaveText(/Thanks for thinking of me/);
   await expect(prompt).toHaveCount(0);
   await dialog.getByRole("button", { name: "Undo AI change" }).click();
-  await expect(body).toHaveValue("My original draft");
+  await expect(body).toHaveText("My original draft");
 });

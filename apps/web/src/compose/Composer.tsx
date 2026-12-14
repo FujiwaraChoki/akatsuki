@@ -1,5 +1,5 @@
 // The composer: a fast overlay over the mail shell for new mail, replies, reply-all and forwards
-// (ARCHITECTURE §10). Plain-text editing (D-280); autosave to the device at once and to the provider draft
+// (ARCHITECTURE §10). Rich-text editing with Markdown (D-141); autosave to the device at once and to the provider draft
 // every 2 s (§10.1); send with undo, send later (§10.2–10.3); attachments through the worker's encrypted spool
 // (§10.4); snippets with variables; contact autocomplete; identities and signatures; follow-up reminders;
 // opt-in read receipts; AI write, rewrite and dictation (§12).
@@ -26,10 +26,10 @@ import {
   Spinner,
   useToast,
 } from "@akatsuki/ui";
+import type { EditorView } from "prosemirror-view";
 import {
   type ChangeEvent,
   type DragEvent,
-  type KeyboardEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -64,6 +64,9 @@ import { deviceId, uuidv7 } from "../lib/ids.ts";
 import { defaultStore, type KvStore } from "../lib/kv.ts";
 import { ListPicker, type PickerItem } from "../mail/ListPicker.tsx";
 import { TimePicker } from "../mail/TimePicker.tsx";
+import { htmlToMarkdown } from "./editorMarkdown.ts";
+import { Formatting } from "./Formatting.tsx";
+import { insertText, MessageEditor, rewriteSelection } from "./MessageEditor.tsx";
 import {
   attachmentBytes,
   type ComposeAttachment,
@@ -166,14 +169,16 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const [instruction, setInstruction] = useState("");
   const [aiUndo, setAiUndo] = useState<{ body: string; prompt?: string } | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [formatting, setFormatting] = useState(false);
+  const [, refreshFormatting] = useState(0);
   const [, setFocusTick] = useState(0);
   const rootRef = useRef<HTMLElement>(null);
   const [details, setDetails] = useState(initial.mode === "forward" || initial.to.length === 0);
   const fields = !quick || details;
   const { expanded, minimized } = state;
   const toRef = useRef<HTMLInputElement>(null);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView>(null);
   const aiInputRef = useRef<HTMLTextAreaElement>(null);
   const ccRef = useRef<HTMLInputElement>(null);
   const bccRef = useRef<HTMLInputElement>(null);
@@ -200,9 +205,11 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const recipients = otherAddresses([...d.to, ...d.cc], mem.person.addresses);
   const known = backend.useCorrespondents(recipients.length > 0 ? recipients.map((r) => r.email) : null);
   const voice = mem.memory?.voice || ai.settings.voiceProfile || null;
-  const aiTarget = useRef<{ kind: "write" | "rewrite"; start: number; end: number; before: string } | null>(
-    null,
-  );
+  const aiTarget = useRef<{
+    kind: "write" | "rewrite";
+    before: string;
+    selection?: ReturnType<typeof rewriteSelection>;
+  } | null>(null);
 
   // One saver per composer session (the overlay remounts the composer for another draft).
   const [saver] = useState(
@@ -266,7 +273,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     if (startInBody.current) {
       const el = aiInputRef.current ?? bodyRef.current;
       el?.focus({ preventScroll: true });
-      el?.setSelectionRange(0, 0);
+      aiInputRef.current?.setSelectionRange(0, 0);
     } else toRef.current?.focus({ preventScroll: true });
   }, []);
 
@@ -475,7 +482,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         cc: r.draft.cc,
         bcc: r.draft.bcc,
         subject: r.draft.subject,
-        body: r.draft.html ? htmlToText(r.draft.html) : r.draft.text,
+        body: r.draft.html ? htmlToMarkdown(r.draft.html) : r.draft.text,
         quoted: null,
         quoteOf: undefined,
         version: r.version,
@@ -490,29 +497,17 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
 
   // ───────────── snippets ─────────────
   const snippets = backend.useSnippets() ?? [];
-  const insertAtCursor = useCallback(
-    (text: string, replace?: { start: number; end: number }) => {
-      setAiBar(null);
-      const el = bodyRef.current;
-      edit((cur) => {
-        const start = replace?.start ?? el?.selectionStart ?? cur.body.length;
-        const end = replace?.end ?? el?.selectionEnd ?? cur.body.length;
-        const body = cur.body.slice(0, start) + text + cur.body.slice(end);
-        queueMicrotask(() => {
-          el?.focus();
-          el?.setSelectionRange(start + text.length, start + text.length);
-        });
-        return { body };
-      });
-    },
-    [edit],
-  );
-  const applySnippet = (snippetId: string, replace?: { start: number; end: number }) => {
+  const insertAtCursor = (text: string, replaceBefore = 0) => {
+    setAiBar(null);
+    if (viewRef.current) insertText(viewRef.current, text, replaceBefore);
+    focusField(bodyRef);
+  };
+  const applySnippet = (snippetId: string, replaceBefore = 0) => {
     const s = snippets.find((x) => x._id === snippetId);
     if (!s) return;
     const { text, missing } = expandVariables(htmlToText(s.bodyHtml), builtinVariables(d.to, Date.now(), tz));
     if (s.subject && !d.subject.trim()) edit({ subject: s.subject });
-    insertAtCursor(text, replace);
+    insertAtCursor(text, replaceBefore);
     void m.markSnippetUsed({ snippetId: s._id }).catch(() => undefined);
     if (missing.length) toast({ title: `Fill in ${missing.map((v) => `{{${v}}}`).join(", ")}.` });
   };
@@ -521,18 +516,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     label: s.name,
     ...(s.shortcut && { detail: `;${s.shortcut}` }),
   }));
-
-  // `;shortcut` then Tab expands a snippet in place.
-  const onBodyKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Tab" || e.shiftKey) return;
-    const el = e.currentTarget;
-    const before = el.value.slice(0, el.selectionStart);
-    const hit = /;([a-z0-9_-]{1,32})$/i.exec(before);
-    const s = hit && snippets.find((x) => x.shortcut?.toLowerCase() === hit[1]!.toLowerCase());
-    if (!hit || !s) return;
-    e.preventDefault();
-    applySnippet(s._id, { start: el.selectionStart - hit[0].length, end: el.selectionStart });
-  };
 
   // ───────────── AI: write, rewrite, dictation (§12) ─────────────
   // Capture the destination when the microphone starts. A late transcription
@@ -574,7 +557,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     if (!text || !canWrite || aiBusy || dictating) return;
     // A reply may have to fetch the thread before it can start streaming.
     // Keep Stop working throughout that wait, and ignore a cancelled request.
-    const target = { kind: "write" as const, start: 0, end: d.body.length, before: d.body };
+    const target = { kind: "write" as const, before: d.body };
     aiTarget.current = target;
     setPreparing(true);
     try {
@@ -602,13 +585,10 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   };
   const runRewrite = (style: "shorter" | "friendlier" | "formal" | "fix") => {
     if (aiBar || aiBusy || dictating) return;
-    const el = bodyRef.current;
-    const hasSel = el && el.selectionEnd > el.selectionStart;
-    const start = hasSel ? el.selectionStart : 0;
-    const end = hasSel ? el.selectionEnd : d.body.length;
-    const text = d.body.slice(start, end);
+    const selection = viewRef.current && rewriteSelection(viewRef.current);
+    const text = selection?.text ?? d.body;
     if (!text.trim()) return;
-    aiTarget.current = { kind: "rewrite", start, end, before: d.body };
+    aiTarget.current = { kind: "rewrite", selection, before: d.body };
     void stream.start("rewrite", { text, style, voice });
   };
   // From the palette: the body is what the rewrite changes, so it has the keyboard afterwards.
@@ -626,7 +606,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       t.kind === "write" && stream.state.status === "done"
         ? finishSignOff(stream.state.text, sender)
         : stream.state.text;
-    const body = t.before.slice(0, t.start) + out + t.before.slice(t.end);
+    const body = t.selection ? t.selection.replace(out) : out;
     // Inline prompts preview the stream in place. Only the completed reply enters the draft.
     if (stream.state.status === "running") {
       if (!prompting) setD((cur) => (cur.body === body ? cur : { ...cur, body }));
@@ -643,7 +623,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     setAiUndo({ body: t.before, ...(prompting && { prompt: instruction }) });
     setAiBar(null);
     setInstruction("");
-    focusField(bodyRef, t.start + out.length);
+    focusField(bodyRef);
   }, [stream.state, edit, sender, prompting, instruction]);
   // A failed write keeps its instruction field for another try; a failed rewrite returns to the body.
   useEffect(() => {
@@ -670,7 +650,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
 
   const focusEditor = () => {
     composer.restore();
-    setPreview(false);
     if (!aiBar && !d.to.length && fields) {
       focusNext.current = "to";
       setFocusTick((n) => n + 1);
@@ -680,7 +659,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     if (!thread || aiBusy || dictating) return;
     composer.restore();
     setShowQuote(false);
-    setPreview(false);
     const updated = switchReplyMode(d, mode, thread, { accounts, identities, myEmails });
     if (updated !== d) {
       if (mode === "forward" && prompting) setAiBar(null);
@@ -734,7 +712,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
     "compose.aiWrite": () => {
       if (aiBusy || dictating) return;
       setPanel(null);
-      setPreview(false);
       setAiBar((d.mode === "reply" || d.mode === "reply_all") && !d.body ? "reply" : "write");
       focusField(aiInputRef, aiBar ? undefined : instruction.length);
     },
@@ -806,7 +783,7 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
   const stacked =
     quick &&
     (fields ||
-      preview ||
+      formatting ||
       aiBar === "write" ||
       aiUndo !== null ||
       (dictating && !prompting) ||
@@ -930,10 +907,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       {!prompting && promptActions}
     </form>
   );
-  const changePreview = () => {
-    setPreview(!preview);
-    if (preview) focusField(bodyRef);
-  };
   return (
     <section
       ref={rootRef}
@@ -1077,36 +1050,23 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
       {quick && options}
       <div className="ak-compose__body">
         {prompting && promptForm}
-        <label htmlFor="ak-compose-body" className="ak-visually-hidden">
-          Message
-        </label>
-        {preview && (
-          <section
-            className="ak-compose__preview"
-            aria-label="Preview"
-            // The renderer escapes everything and only emits its own tags and http(s)/mailto links (D-141).
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: markdownToHtml output, see above
-            dangerouslySetInnerHTML={{ __html: markdownToHtml(d.body) || "<p></p>" }}
-          />
-        )}
-        <textarea
-          id="ak-compose-body"
-          ref={bodyRef}
-          hidden={preview || prompting}
-          className="ak-compose__text"
-          value={d.body}
-          readOnly={aiBusy}
-          aria-busy={aiBusy || undefined}
-          rows={1}
+        <MessageEditor
+          viewRef={viewRef}
+          bodyRef={bodyRef}
+          body={d.body}
+          hidden={prompting}
+          busy={aiBusy}
           placeholder={d.mode === "new" || d.mode === "forward" ? "Write your message" : "Write a reply…"}
-          onChange={(e) => edit({ body: e.target.value })}
-          onKeyDown={onBodyKeyDown}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files];
-            if (files.length) {
-              e.preventDefault();
-              addFiles(files);
-            }
+          onChange={(body) => edit({ body })}
+          onFiles={addFiles}
+          onSnippet={(shortcut) => {
+            const snippet = snippets.find((x) => x.shortcut?.toLowerCase() === shortcut.toLowerCase());
+            if (!snippet) return false;
+            applySnippet(snippet._id, shortcut.length + 1);
+            return true;
+          }}
+          onSelection={() => {
+            if (formatting) refreshFormatting((n) => n + 1);
           }}
         />
         {!prompting && fields && identity?.signatureHtml && (
@@ -1193,6 +1153,8 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         </fieldset>
       )}
 
+      {formatting && !aiBar && !aiBusy && viewRef.current && <Formatting view={viewRef.current} />}
+
       <footer className="ak-compose__footer">
         <WritingTools
           onAttach={() => fileRef.current?.click()}
@@ -1201,6 +1163,19 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
           writing={!!aiBar}
           busy={aiBusy || (dictating && !aiBar)}
         >
+          {!aiBar && (
+            <IconButton
+              label="Formatting options"
+              icon={<span className="ak-format-toggle">Aa</span>}
+              pressed={formatting}
+              disabled={aiBusy}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setFormatting(!formatting);
+                viewRef.current?.focus();
+              }}
+            />
+          )}
           <Menu modal={false} open={panel === "more"} onOpenChange={(o) => setPanel(o ? "more" : null)}>
             <MenuTrigger>
               <IconButton label="More" icon={<IconDots />} pressed={panel === "more"} />
@@ -1237,9 +1212,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
               <MenuItem shortcut="compose.snippet" onSelect={() => setPicker("snippet")} disabled={blocked}>
                 Insert snippet
               </MenuItem>
-              {(preview || !!d.body.trim()) && (
-                <MenuItem onSelect={changePreview}>{preview ? "Edit" : "Preview"}</MenuItem>
-              )}
               {canRewrite && (
                 <MenuItem
                   disabled={blocked}
@@ -1300,15 +1272,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
         </WritingTools>
         <input ref={fileRef} type="file" multiple hidden onChange={onFiles} aria-label="Attach files" />
         <span className="ak-compose__spacer">
-          {preview && (
-            <button
-              type="button"
-              className="ak-textbutton ak-compose__preview-toggle"
-              onClick={changePreview}
-            >
-              Edit
-            </button>
-          )}
           {aiUndo !== null && !aiBar && !blocked && (
             <button
               type="button"
@@ -1317,7 +1280,6 @@ export function Composer({ initial, me, accounts, identities, myEmails, dock }: 
               onClick={() => {
                 edit({ body: aiUndo.body });
                 setAiUndo(null);
-                setPreview(false);
                 if (aiUndo.prompt && canWrite && (d.mode === "reply" || d.mode === "reply_all")) {
                   setInstruction(aiUndo.prompt);
                   setAiBar("reply");
@@ -1418,12 +1380,12 @@ function RewriteButtons({
 }
 
 /** Gives a field the keyboard on the next frame (after the update that changed its text), caret optional. */
-function focusField(ref: { current: HTMLTextAreaElement | null }, caret?: number) {
+function focusField(ref: { current: HTMLElement | null }, caret?: number) {
   requestAnimationFrame(() => {
     const el = ref.current;
     if (!el) return;
     el.focus({ preventScroll: true });
-    if (caret !== undefined) el.setSelectionRange(caret, caret);
+    if (caret !== undefined && el instanceof HTMLTextAreaElement) el.setSelectionRange(caret, caret);
   });
 }
 
@@ -1442,7 +1404,7 @@ export type { Addr };
  */
 function useQuickLayout(
   rootRef: { current: HTMLElement | null },
-  bodyRef: { current: HTMLTextAreaElement | null },
+  bodyRef: { current: HTMLElement | null },
   quick: boolean,
   stacked: boolean,
   body: string,

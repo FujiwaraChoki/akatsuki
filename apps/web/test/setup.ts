@@ -50,6 +50,10 @@ if (hasDom) {
   proto.hasPointerCapture ??= () => false;
   proto.setPointerCapture ??= () => {};
   proto.releasePointerCapture ??= () => {};
+  // ProseMirror asks for caret and pointer geometry when updating a selection.
+  document.elementFromPoint ??= () => null;
+  Range.prototype.getClientRects ??= () => document.body.getClientRects();
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect();
   // Fixed geometry so the virtual list renders a window of rows.
   Object.defineProperty(window.HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 800 });
   Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 600 });

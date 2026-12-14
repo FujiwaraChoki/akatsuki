@@ -228,7 +228,7 @@ test("Home keeps short replies on one line in the selected item until expanded",
   await page.getByRole("menuitem", { name: /^Open in composer/ }).click();
   await expect(inline).toBeHidden();
   const expanded = page.getByRole("dialog", { name: "Reply" });
-  await expect(expanded.getByLabel("Message", { exact: true })).toHaveValue("See you Friday.");
+  await expect(expanded.getByLabel("Message", { exact: true })).toHaveText("See you Friday.");
   await expect(expanded.getByLabel("Subject")).toHaveValue(/^Re: /);
 });
 
@@ -249,9 +249,7 @@ test("a narrow Home keeps the sender and actions visible, with optional compose 
   await reply.getByRole("button", { name: "Cc, Bcc" }).click();
   await expect(reply.getByLabel("Cc", { exact: true })).toBeFocused();
   await expect(reply.getByLabel("Bcc", { exact: true })).toBeVisible();
-  await reply.getByLabel("Message", { exact: true }).fill("Thanks **again**");
-  await reply.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Preview" }).click();
+  await reply.getByLabel("Message", { exact: true }).pressSequentially("Thanks **again**");
   await expect(reply.locator("strong")).toHaveText("again");
 });
 

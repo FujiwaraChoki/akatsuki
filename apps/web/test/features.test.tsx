@@ -93,7 +93,7 @@ describe("compose", () => {
     expect(await screen.findByText("Sending cancelled.")).toBeTruthy();
     const back = await screen.findByRole("dialog", { name: "New message" });
     expect((within(back).getByLabelText("Subject") as HTMLInputElement).value).toBe("Offsite photos");
-    expect((within(back).getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Here they are.");
+    expect(within(back).getByLabelText("Message").textContent).toBe("Here they are.");
     expect(backend.store.extras.sends.find((s) => s.preview.subject === "Offsite photos")?.state).toBe(
       "cancelled",
     );
@@ -123,11 +123,11 @@ describe("compose", () => {
     expect(within(dialog).getAllByRole("button", { name: /^Remove / }).length).toBeGreaterThan(0);
     await within(dialog).findByRole("button", { name: "Show quoted text" });
     // Snippet by shortcut: ;thx then Tab.
-    const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
+    const body = within(dialog).getByLabelText("Message");
     await user.type(body, ";thx");
     fireEvent.keyDown(body, { key: "Tab" });
     await waitFor(() =>
-      expect(body.value).toMatch(/^Thanks \w+, I will review this and get back to you by \w+day\.$/),
+      expect(body.textContent).toMatch(/^Thanks \w+, I will review this and get back to you by \w+day\.$/),
     );
     expect(backend.store.extras.snippets.find((s) => s.shortcut === "thx")?.useCount).toBe(4);
   });
@@ -142,7 +142,7 @@ describe("compose", () => {
     const respond = await screen.findByRole("group", { name: "Respond" });
     await user.click(within(respond).getByRole("button", { name: "Write a reply" }));
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
-    const body = within(dialog).getByLabelText<HTMLTextAreaElement>("Message");
+    const body = within(dialog).getByLabelText("Message");
     await waitFor(() => expect(document.activeElement).toBe(body));
     await user.keyboard("Here is the update.");
     const id = composer.get().draft?.clientDraftId;
@@ -161,7 +161,7 @@ describe("compose", () => {
     await user.click(within(dialog).getByRole("button", { name: /^Reply options/ }));
     await user.click(await screen.findByRole("menuitem", { name: /^Forward/ }));
     const forward = await screen.findByRole("dialog", { name: "Forward" });
-    expect(within(forward).getByLabelText<HTMLTextAreaElement>("Message").value).toBe("Here is the update.");
+    expect(within(forward).getByLabelText("Message").textContent).toBe("Here is the update.");
     await waitFor(() =>
       expect(composer.get().draft).toMatchObject({
         clientDraftId: id,
@@ -240,11 +240,7 @@ describe("compose with AI", () => {
     const dialog = within(await screen.findByRole("dialog", { name: "New message" }));
     keyIn(dialog.getByRole("combobox", { name: "To" }), "j", { ctrlKey: true });
     await user.type(await dialog.findByRole("textbox", { name: "Write with AI" }), "say yes{Enter}");
-    await waitFor(() =>
-      expect(dialog.getByLabelText<HTMLTextAreaElement>("Message").value).toBe(
-        "Sounds good.\n\nThanks,\nSam",
-      ),
-    );
+    await waitFor(() => expect(composer.get().draft?.body).toBe("Sounds good.\n\nThanks,\nSam"));
     expect(context).toContain("Name: Sam");
     expect(context).toContain("About: I run a studio.");
     expect(context).toContain("Writing style: Keep it warm.");
@@ -264,17 +260,17 @@ describe("compose with AI", () => {
     await user.type(instruction, "say yes");
     await waitFor(() => expect(write.disabled).toBe(false));
     await user.keyboard("{Enter}");
-    const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
+    const body = within(dialog).getByLabelText("Message");
     await waitFor(() =>
-      expect(body.value).toBe(
+      expect(body.textContent).toBe(
         "Thanks for the update. That works for me; let's go ahead as planned and check in on Friday.",
       ),
     );
     // The instruction field is gone: the body has the keyboard, caret at the end, so Ctrl+Enter sends next.
     await waitFor(() => expect(document.activeElement).toBe(body));
-    expect(body.selectionStart).toBe(body.value.length);
+    expect(document.getSelection()?.focusOffset).toBe(body.textContent?.length);
     await user.click(within(dialog).getByRole("button", { name: "Undo AI change" }));
-    expect(body.value).toBe("");
+    expect(body.textContent).toBe("");
   });
 
   it("Reply all keeps the prompt out of drafts and sends only after review", async () => {
@@ -299,9 +295,9 @@ describe("compose with AI", () => {
     expect(backend.store.extras.aiRequests.some((r) => r.feature === "write")).toBe(false);
 
     await user.keyboard("{Enter}");
-    const body = await reply.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    const body = await reply.findByRole("textbox", { name: "Message" });
     await waitFor(() => expect(document.activeElement).toBe(body));
-    expect(body.value).toMatch(/^Thanks for thinking of me/);
+    expect(body.textContent).toMatch(/^Thanks for thinking of me/);
     expect(backend.store.extras.aiRequests.find((r) => r.feature === "write")?.vars).toMatchObject({
       instruction,
       transcript: expect.stringMatching(/\S/),
@@ -311,9 +307,9 @@ describe("compose with AI", () => {
     // Holding the generation shortcut across the focus change must not send the draft.
     keyIn(body, "Enter", { ctrlKey: true, repeat: true });
     expect(composer.get().sends).toHaveLength(0);
-    const reviewed = `${body.value} See you soon.`;
+    const reviewed = `${body.textContent} See you soon.`;
     await user.keyboard(" See you soon.");
-    expect(body.value).toBe(reviewed);
+    expect(body.textContent).toBe(reviewed);
     keyIn(body, "Enter", { ctrlKey: true });
     await waitFor(() => expect(backend.store.extras.sends).toHaveLength(1));
     expect(composer.get().sends[0]?.draft.body).toBe(reviewed);
@@ -362,8 +358,8 @@ describe("compose with AI", () => {
     await waitFor(() => expect(backend.store.extras.drafts.size).toBe(1));
     const saved = (await draftStore().entries())[0]![1];
     act(() => composer.open(saved));
-    const restored = await respond.findByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
-    expect(restored.value).toBe("My own answer.");
+    const restored = await respond.findByRole("textbox", { name: "Message" });
+    expect(restored.textContent).toBe("My own answer.");
     expect(respond.queryByRole("textbox", { name: "Write with AI" })).toBeNull();
     keyIn(restored, "Escape");
     await waitFor(() => expect(composer.get().draft).toBeNull());
@@ -383,7 +379,7 @@ describe("compose with AI", () => {
     key("r");
     const dialog = await screen.findByRole("dialog", { name: "Reply" });
     await user.click(within(dialog).getByRole("button", { name: "Write manually" }));
-    const body = within(dialog).getByLabelText<HTMLTextAreaElement>("Message");
+    const body = within(dialog).getByLabelText("Message");
     await waitFor(() => expect(document.activeElement).toBe(body));
     await user.keyboard("Hi Lena, ");
     expect(within(dialog).getByRole("button", { name: /^Write with AI/ })).toBeTruthy();
@@ -400,7 +396,7 @@ describe("compose with AI", () => {
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     key("1");
     await waitFor(() =>
-      expect(body.value).toBe("Hi Lena, Sounds good, thanks. I'll take a look before Friday."),
+      expect(body.textContent).toBe("Hi Lena, Sounds good, thanks. I'll take a look before Friday."),
     );
     expect(screen.getAllByRole("dialog", { name: "Reply" })).toHaveLength(1);
     await waitFor(() => expect(document.activeElement).toBe(body));
@@ -412,12 +408,12 @@ describe("compose with AI", () => {
     await screen.findByRole("listbox", { name: /Inbox conversations/ });
     key("c");
     const dialog = await screen.findByRole("dialog", { name: "New message" });
-    const body = within(dialog).getByLabelText("Message") as HTMLTextAreaElement;
+    const body = within(dialog).getByLabelText("Message");
     await user.type(body, "First sentence here. Second one is long.");
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: /^Rewrite/ }));
     await user.click(within(dialog).getByRole("button", { name: "Shorter" }));
-    await waitFor(() => expect(body.value).toBe("First sentence here."));
+    await waitFor(() => expect(body.textContent).toBe("First sentence here."));
   });
 
   it("an untouched reply closed with Escape leaves no draft", async () => {
@@ -598,7 +594,7 @@ describe("AI", () => {
     key("2");
     const reply = await screen.findByRole("dialog", { name: "Reply" });
     await waitFor(() =>
-      expect((within(reply).getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+      expect(within(reply).getByLabelText("Message").textContent).toBe(
         "Thanks. Could we push this to early next week? I need a bit more time.",
       ),
     );
