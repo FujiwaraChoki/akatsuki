@@ -26,6 +26,9 @@ function inlineRule(pattern: RegExp, type: MarkType) {
     (state, match, from, to) => {
       const [, opener, content, href] = match;
       if (!opener || !content || (href && !validLink(href))) return null;
+      const $from = state.doc.resolve(from);
+      if (type !== marks.code && $from.parent.textBetween(0, $from.parentOffset).split("`").length % 2 === 0)
+        return null;
       const start = from + opener.length;
       const end = start + content.length;
       if (end > to) return null;
@@ -33,7 +36,7 @@ function inlineRule(pattern: RegExp, type: MarkType) {
         .delete(end, to)
         .delete(from, start)
         .addMark(from, from + content.length, type.create(href ? { href } : null))
-        .ensureMarks(state.doc.resolve(from).marks());
+        .ensureMarks($from.marks());
     },
     { inCodeMark: false },
   );
@@ -125,14 +128,24 @@ function createState(body: string, atEnd = false) {
   });
 }
 
-// Unformatted insertions (including dictation) inherit the selection's marks.
-function replaceText(tr: Transaction, text: string) {
-  if (tr.selection.$from.parent.type.spec.code || !text.trim()) return tr.insertText(text);
+function formattedSlice(text: string) {
+  if (!text.trim()) return null;
   const slice = markdownSlice(text);
   const first = slice.content.firstChild;
-  if (first?.type === nodes.paragraph && first.textContent === text && !first.firstChild?.marks.length)
-    return tr.insertText(text);
-  return tr.replaceSelection(slice);
+  if (
+    first?.type === nodes.paragraph &&
+    first.textContent === text &&
+    first.childCount === 1 &&
+    !first.firstChild?.marks.length
+  )
+    return null;
+  return slice;
+}
+
+// Unformatted insertions (including dictation) inherit the selection's marks.
+function replaceText(tr: Transaction, text: string) {
+  const slice = !tr.selection.$from.parent.type.spec.code && formattedSlice(text);
+  return slice ? tr.replaceSelection(slice) : tr.insertText(text);
 }
 
 export function insertText(view: EditorView, text: string, replaceBefore = 0) {
@@ -217,20 +230,10 @@ export function MessageEditor(props: EditorProps) {
         decorations: bareLinks,
         clipboardTextParser: markdownSlice,
         handleTextInput(view, from, to, text) {
-          if (
-            text.length < 2 ||
-            !text.trim() ||
-            view.composing ||
-            view.state.selection.$from.parent.type.spec.code
-          )
+          if (text.length < 2 || view.composing || view.state.selection.$from.parent.type.spec.code)
             return false;
-          const slice = markdownSlice(text);
-          if (
-            slice.content.firstChild?.type === nodes.paragraph &&
-            slice.content.firstChild.textContent === text &&
-            !slice.content.firstChild.firstChild?.marks.length
-          )
-            return false;
+          const slice = formattedSlice(text);
+          if (!slice) return false;
           view.dispatch(view.state.tr.replaceRange(from, to, slice).scrollIntoView());
           return true;
         },

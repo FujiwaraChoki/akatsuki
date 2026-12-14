@@ -63,6 +63,11 @@ test("the formatting bar acts on the selection and keyboard undo keeps the messa
   await page.keyboard.press("Enter");
   await expect(body.locator("a")).toHaveText("Read more");
   await expect(body).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowLeft");
+  await dialog.getByRole("button", { name: "Remove link" }).click();
+  await expect(body.locator("a")).toHaveCount(0);
+  await expect(body.locator("p")).toHaveText("Read more");
 });
 
 test("pasting Markdown creates editable blocks and typing a code fence preserves literal text", async ({
@@ -87,4 +92,19 @@ test("pasting Markdown creates editable blocks and typing a code fence preserves
   await page.keyboard.type("After");
   await expect(body.locator("pre code")).toHaveText("**literal**");
   await expect(body.locator("p").last()).toHaveText("After");
+});
+
+test("pasted rich text keeps safe formatting and omits remote content", async ({ page }) => {
+  const { body } = await compose(page);
+  await body.evaluate((el) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/html",
+      '<p><b>Hi</b> <a href="javascript:alert(1)">there</a><img src="https://example.org/tracker"></p>',
+    );
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(body.locator("strong")).toHaveText("Hi");
+  await expect(body.locator("a, img")).toHaveCount(0);
+  await expect(body).toHaveText("Hi there");
 });

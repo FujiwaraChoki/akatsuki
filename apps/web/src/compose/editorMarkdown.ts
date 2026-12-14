@@ -99,12 +99,18 @@ function inline(block: Node, start = 0, end = block.childCount, depth = 0): stri
       continue;
     }
     if (mark.type === schema.marks.code) {
-      result += "`" + text + "`";
+      result += `\`${text}\``;
       continue;
     }
     const first = i - 1;
     while (i < end && block.child(i).marks[depth]?.eq(mark)) i++;
-    if (i === first + 1 && node.marks.length === 1 && mark.attrs.href === text && /^https?:/i.test(text)) {
+    if (
+      i === first + 1 &&
+      node.marks.length === 1 &&
+      mark.type === schema.marks.link &&
+      mark.attrs.href === text &&
+      /^https?:/i.test(text)
+    ) {
       result += text;
       continue;
     }

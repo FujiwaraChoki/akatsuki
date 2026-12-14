@@ -32,6 +32,25 @@ export function Formatting({ view }: { view: EditorView }) {
     command(view.state, view.dispatch);
     view.focus();
   }
+  function removeLinkAtCaret() {
+    const link = marks.link.isInSet($from.marks());
+    if (!link) return;
+    const { parent, parentOffset } = $from;
+    let start = parentOffset;
+    let end = parentOffset;
+    while (start > 0) {
+      const { node, offset } = parent.childBefore(start);
+      if (!node || !link.isInSet(node.marks)) break;
+      start = offset;
+    }
+    while (end < parent.content.size) {
+      const { node, offset } = parent.childAfter(end);
+      if (!node || !link.isInSet(node.marks)) break;
+      end = offset + node.nodeSize;
+    }
+    view.dispatch(state.tr.removeMark($from.start() + start, $from.start() + end, link));
+    view.focus();
+  }
   function closeLink() {
     setUrl(null);
     view.focus();
@@ -135,6 +154,7 @@ export function Formatting({ view }: { view: EditorView }) {
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               if (name === "link" && !active) setUrl("");
+              else if (name === "link" && empty) removeLinkAtCaret();
               else run(command);
             }}
           />
