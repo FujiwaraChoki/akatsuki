@@ -1,0 +1,117 @@
+/* Signing in and setting up: the page before there is any mail on it. */
+
+.pa-alone {
+  padding-bottom: 96px;
+}
+.pa-alone .pa-date {
+  margin-bottom: 72px;
+}
+.pa-alone__settled {
+  animation: pa-ink 420ms var(--ease-out);
+}
+.pa-alone__settled + .pa-alone__step {
+  margin-top: 32px;
+}
+.pa-alone__step {
+  animation: pa-ink 420ms var(--ease-out);
+}
+.pa .pa-letter:focus-visible,
+.pa .pa-alone__step:focus-visible {
+  outline: none;
+}
+.pa-alone__step .pa-acts {
+  margin-top: 32px;
+}
+.pa-alone__step .pa-words,
+.pa-alone__text {
+  max-width: 58ch;
+  margin-top: 20px;
+  color: var(--pa-soft);
+}
+.pa-alone__address {
+  overflow-wrap: anywhere;
+}
+.pa-alone__error {
+  margin-top: 16px;
+}
+.pa-alone__error:empty {
+  display: none;
+}
+.pa-alone__servers {
+  max-width: var(--pa-measure);
+  margin-top: 16px;
+  color: var(--pa-soft);
+  line-height: 34px;
+}
+.pa-alone__servers .pa-field,
+.pa-alone__servers .pa-inline {
+  color: var(--pa-full);
+}
+.pa-alone__foot {
+  display: flex;
+  gap: 24px;
+  margin-top: 96px;
+  color: var(--pa-faint);
+}
+.pa-p .pa-field {
+  letter-spacing: inherit;
+}
+.pa-field--code {
+  min-width: 0;
+  font-family: var(--pa-sans);
+  font-size: 0.86em;
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: 0.06em;
+}
+.pa-field--secret {
+  min-width: 4em;
+}
+
+.pa-ways {
+  margin-top: 24px;
+}
+.pa-ways button {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 0;
+}
+.pa-ways__name {
+  flex: 0 0 208px;
+  font: 400 var(--pa-past) / var(--pa-past-lh) var(--pa-serif);
+  text-decoration: underline;
+  text-decoration-color: var(--fg-border-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.pa-ways__what {
+  color: var(--pa-faint);
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-ways button:hover .pa-ways__name {
+  text-decoration-color: currentColor;
+}
+.pa-ways button:hover .pa-ways__what {
+  color: var(--pa-full);
+}
+
+@media (max-width: 720px) {
+  .pa > .pa-top__dot {
+    left: 20px;
+  }
+  .pa-alone {
+    padding-top: calc(96px + env(safe-area-inset-top));
+  }
+  .pa-alone .pa-date {
+    margin-bottom: 48px;
+  }
+  .pa-ways button {
+    flex-direction: column;
+    gap: 0;
+  }
+  .pa-ways__name {
+    flex: none;
+  }
+}

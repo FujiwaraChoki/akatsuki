@@ -288,6 +288,9 @@ importers:
       '@akatsuki/mail-model':
         specifier: workspace:*
         version: link:../../packages/mail-model
+      '@akatsuki/pilot':
+        specifier: workspace:*
+        version: link:../../packages/pilot
       '@akatsuki/shortcuts':
         specifier: workspace:*
         version: link:../../packages/shortcuts
@@ -451,6 +454,9 @@ importers:
       '@akatsuki/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@akatsuki/demo':
+        specifier: workspace:*
+        version: link:../../packages/demo
       '@types/node':
         specifier: 26.6.5
         version: 26.6.5
@@ -475,6 +481,9 @@ importers:
       '@akatsuki/mail-model':
         specifier: workspace:*
         version: link:../../packages/mail-model
+      '@akatsuki/pilot':
+        specifier: workspace:*
+        version: link:../../packages/pilot
       '@akatsuki/prompts':
         specifier: workspace:*
         version: link:../../packages/prompts
@@ -545,6 +554,9 @@ importers:
       '@akatsuki/convex':
         specifier: workspace:*
         version: link:../../convex
+      '@akatsuki/demo':
+        specifier: workspace:*
+        version: link:../../packages/demo
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0
@@ -685,6 +697,43 @@ importers:
 
   packages/config: {}
 
+  packages/demo:
+    dependencies:
+      '@akatsuki/mail-model':
+        specifier: workspace:*
+        version: link:../mail-model
+      '@akatsuki/vault':
+        specifier: workspace:*
+        version: link:../vault
+      '@akatsuki/wire':
+        specifier: workspace:*
+        version: link:../wire
+      convex:
+        specifier: 1.47.0
+        version: 1.47.0(react@19.3.1)
+    devDependencies:
+      '@akatsuki/ai':
+        specifier: workspace:*
+        version: link:../ai
+      '@akatsuki/config':
+        specifier: workspace:*
+        version: link:../config
+      '@akatsuki/convex':
+        specifier: workspace:*
+        version: link:../../convex
+      '@types/node':
+        specifier: 26.6.5
+        version: 26.6.5
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vite:
+        specifier: 8.3.4
+        version: 8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(terser@5.51.2)
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@edge-runtime/vm@5.0.0)(@types/node@26.6.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(terser@5.51.2))
+
   packages/mail-model:
     devDependencies:
       '@akatsuki/config':
@@ -696,6 +745,46 @@ importers:
       convex:
         specifier: 1.47.0
         version: 1.47.0(react@19.3.1)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vite:
+        specifier: 8.3.4
+        version: 8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(terser@5.51.2)
+      vitest:
+        specifier: 5.0.5
+        version: 5.0.5(@edge-runtime/vm@5.0.0)(@types/node@26.6.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(terser@5.51.2))
+
+  packages/pilot:
+    dependencies:
+      '@akatsuki/ai':
+        specifier: workspace:*
+        version: link:../ai
+      '@akatsuki/mail-model':
+        specifier: workspace:*
+        version: link:../mail-model
+      '@akatsuki/wire':
+        specifier: workspace:*
+        version: link:../wire
+    devDependencies:
+      '@akatsuki/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: 26.6.5
+        version: 26.6.5
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
       typescript:
         specifier: 6.0.3
         version: 6.0.3

@@ -110,6 +110,8 @@ export interface ComposeAttachment {
   mimeType: string;
   status: "uploading" | "ready" | "error";
   uploadId?: string;
+  /** A file that is already in a draft at the provider: it stays there and is named, not uploaded again. */
+  from?: { messageId: string; partId: string };
   error?: string;
 }
 
@@ -325,8 +327,15 @@ export function draftContent(state: ComposeState) {
     ...(s.inReplyToMessageId ? { inReplyToMessageId: s.inReplyToMessageId } : {}),
     ...(s.forwardOfMessageId ? { forwardOfMessageId: s.forwardOfMessageId } : {}),
     // Uploaded files only; one still uploading joins the next autosave.
-    attachments: attachmentsOf(s).flatMap((a) =>
-      a.status === "ready" && a.uploadId ? [{ uploadId: a.uploadId }] : [],
+    attachments: attachmentsOf(s).flatMap(
+      (a): ({ uploadId: string } | { fromMessageId: string; partId: string })[] =>
+        a.status !== "ready"
+          ? []
+          : a.uploadId
+            ? [{ uploadId: a.uploadId }]
+            : a.from
+              ? [{ fromMessageId: a.from.messageId, partId: a.from.partId }]
+              : [],
     ),
   };
 }

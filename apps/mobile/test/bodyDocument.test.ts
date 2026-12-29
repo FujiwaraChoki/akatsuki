@@ -83,6 +83,18 @@ describe("images", () => {
   });
 });
 
+describe("pictures that travel inside the message", () => {
+  const jpeg = "data:image/jpeg;base64,/9j/4AAQ";
+  const html = `<img data-akatsuki-src="${jpeg}"><img data-akatsuki-src="data:image/svg+xml;base64,PHN2Zz4=">`;
+
+  it("waits for consent, then loads pictures and nothing else", () => {
+    expect(resolveImages(html, { imageOrigin: SYNC, showImages: false })).not.toContain(" src=");
+    const out = resolveImages(html, { imageOrigin: "", showImages: true });
+    expect(out).toContain(` src="${jpeg}"`);
+    expect(out).not.toContain(' src="data:image/svg');
+  });
+});
+
 describe("plain text", () => {
   it("escapes and links URLs", () => {
     expect(escapeHtml(`<a href="x">'&`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;");

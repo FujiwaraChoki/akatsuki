@@ -1,0 +1,221 @@
+/* The command line, and what grows out of it. */
+
+.pa-line {
+  position: fixed;
+  z-index: 30;
+  bottom: 0;
+  left: calc(var(--pa-left) - 20px);
+  width: calc(var(--pa-col) + 40px);
+  padding-bottom: 24px;
+}
+/* The page ends under the line instead of showing through beneath it. */
+.pa-line::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: auto -100vw 0;
+  height: 92px;
+  background: var(--background);
+}
+.pa-line__box {
+  display: block;
+  overflow: clip;
+  border: 1px solid var(--fg-border);
+  border-radius: var(--radius-xl);
+  background: var(--background);
+  box-shadow: 0 0 0 12px var(--background);
+  transition: border-color var(--pa-quick) var(--ease-out);
+}
+.pa-line__box:hover {
+  border-color: var(--fg-border-hover);
+}
+.pa-line__box:has(.pa-line__input:focus) {
+  border-color: var(--foreground);
+}
+.pa-line__row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 56px;
+  padding: 0 19px;
+}
+.pa .pa-line__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-overflow: ellipsis;
+}
+.pa .pa-line__input:focus-visible {
+  outline: none;
+}
+.pa-line__input::placeholder {
+  color: var(--pa-faint);
+  opacity: 1;
+}
+.pa-line__busy {
+  color: var(--pa-faint);
+  font-size: 14px;
+  animation: pa-ink 200ms 200ms var(--ease-out) both;
+}
+.pa-line__mic {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  margin-right: -6px;
+  color: var(--pa-soft);
+  font-size: 14px;
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-line__mic:hover,
+.pa-line__mic[aria-pressed="true"] {
+  color: var(--pa-full);
+}
+
+/* ───────────── above it ───────────── */
+
+.pa-line__above {
+  max-height: min(60dvh, 560px);
+  overflow-y: auto;
+  padding: 16px 19px 4px;
+}
+.pa-line__says {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 24px;
+  color: var(--pa-soft);
+  font-size: 15px;
+  line-height: 24px;
+}
+.pa-line__box > .pa-line__says {
+  padding: 0 19px 16px;
+}
+.pa-line__do {
+  display: flex;
+  gap: 16px;
+}
+.pa-line__do .pa-word {
+  min-height: 24px;
+}
+.pa-line__try {
+  color: var(--pa-faint);
+}
+.pa .pa-line__try .pa-inline {
+  color: var(--pa-soft);
+}
+.pa-line__title {
+  font: 400 24px / 32px var(--pa-serif);
+  color: var(--pa-full);
+}
+.pa-line__choices {
+  width: 100%;
+  margin: 8px -10px 4px;
+}
+.pa-line__choices button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  width: calc(100% + 20px);
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--pa-full);
+}
+.pa-line__choices button > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pa-line__choices button:hover {
+  background: var(--pa-wash-strong);
+}
+.pa .pa-line__choices button:focus-visible {
+  outline-offset: -2px;
+}
+
+.pa-plan__items {
+  margin: 12px 0 16px;
+}
+.pa-plan__items li {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  min-height: 36px;
+  padding: 4px 0;
+  font-size: 15px;
+}
+.pa-plan__who {
+  flex: 0 0 144px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pa-plan__what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pa-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pa-plan__items .pa-word {
+  min-height: 24px;
+  font-size: var(--pa-note);
+}
+.pa-plan .pa-acts {
+  position: sticky;
+  bottom: -4px;
+  padding: 8px 0 12px;
+  background: var(--background);
+}
+
+@media (max-width: 720px) {
+  .pa-line {
+    left: 0;
+    width: 100%;
+    padding: 0 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .pa-line::before {
+    inset: auto 0 0;
+    height: calc(76px + env(safe-area-inset-bottom));
+  }
+  .pa-line__row {
+    padding: 0 15px;
+  }
+  .pa-line__above {
+    max-height: 72dvh;
+    padding: 14px 15px 4px;
+  }
+  .pa-line__mic {
+    min-width: 44px;
+    height: 44px;
+    margin-right: -13px;
+  }
+  .pa-plan__items li {
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding: 6px 0;
+  }
+  .pa-plan__who {
+    flex: 1 0 40%;
+  }
+  .pa-plan__what {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .pa-plan__items .pa-word {
+    min-height: 32px;
+  }
+}
+
+.pa-plan > .pa-quiet:last-of-type {
+  margin-bottom: 8px;
+}

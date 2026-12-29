@@ -1,0 +1,151 @@
+/* Before the mailbox: signing in, connecting an account, and the first choice about Akatsuki. */
+
+.fo-enter {
+  padding-top: clamp(16px, 14dvh, 144px);
+}
+.fo-enter > .fo-display,
+.fo-enter > .fo-lead {
+  padding-inline: var(--fo-inset);
+  text-wrap: balance;
+}
+.fo-enter > .fo-lead {
+  max-width: 640px;
+  margin-top: 8px;
+  text-wrap: pretty;
+}
+.fo-enter .fo-sheet {
+  margin-top: 40px;
+}
+.fo-enter > .fo-rest,
+.fo-enter > .fo-prose {
+  margin-inline: var(--fo-inset);
+}
+.fo-enter > .fo-rest {
+  margin-top: 40px;
+}
+.fo-enter__go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin: 40px var(--fo-inset) 0;
+}
+.fo-enter__line {
+  min-height: 24px;
+  margin: 24px var(--fo-inset) 0;
+}
+
+/* ── one question on the paper ── */
+.fo-ask-sheet > .fo-title,
+.fo-ask-sheet__text {
+  padding-inline: var(--fo-inset);
+}
+.fo-ask-sheet > .fo-title {
+  padding-top: 32px;
+}
+.fo-ask-sheet__text {
+  margin-top: 4px;
+}
+.fo-field.fo-ask-sheet__field {
+  display: block;
+  width: calc(100% - 2 * var(--fo-inset));
+  height: 48px;
+  margin: 16px var(--fo-inset) 0;
+  font-size: var(--fo-22);
+  line-height: 30px;
+  letter-spacing: -0.016em;
+}
+.fo-field.fo-ask-sheet__code {
+  letter-spacing: 0.24em;
+  font-variant-numeric: tabular-nums;
+}
+/* The line is always there, so the page does not move when something is wrong. */
+.fo-ask-sheet__problem {
+  min-height: 24px;
+  margin: 4px var(--fo-inset) 0;
+}
+.fo-ask-sheet__own {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 24px;
+}
+.fo-ask-sheet .fo-rows {
+  margin: 16px var(--fo-inset) 0;
+}
+
+/* ── rows of a form: a grey word, and what you write ── */
+.fo-rows .fo-row {
+  min-height: 48px;
+}
+.fo-rows .fo-row__label {
+  width: 136px;
+}
+.fo-rows .fo-row > .fo-soft {
+  margin-inline-start: auto;
+}
+
+/* ── a few paragraphs to read before a choice ── */
+.fo-prose {
+  max-width: 640px;
+  margin-top: 32px;
+  color: var(--fg-text);
+}
+.fo-prose p + p {
+  margin-top: 16px;
+}
+
+@media (max-width: 640px) {
+  .fo-enter {
+    padding-top: 24px;
+  }
+  .fo-enter .fo-sheet {
+    margin: 32px 8px 0;
+    border-radius: var(--radius-card);
+  }
+  .fo-ask-sheet .fo-sheet__foot {
+    padding-top: 16px;
+  }
+  .fo-ask-sheet__own .fo-text {
+    min-height: 44px;
+  }
+  .fo-rows .fo-row {
+    min-height: 52px;
+  }
+  .fo-rows .fo-row__label {
+    width: 104px;
+  }
+  .fo-rows .fo-field {
+    font-size: 16px;
+  }
+  .fo-enter__under {
+    margin-bottom: 24px;
+  }
+  .fo-enter__under .fo-sheet__saved {
+    flex-basis: 100%;
+    margin-inline-start: 0;
+  }
+}
+
+.fo-choice {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fo-field.fo-port {
+  width: 56px;
+  flex: none;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.fo-entry--still {
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .fo-choice .fo-text {
+    min-height: 44px;
+  }
+}

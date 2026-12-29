@@ -134,6 +134,9 @@ export function useThreadBrief(input: ThreadBriefInput) {
 
   return {
     mode,
+    /** The brief itself and what it was written for: `replies.seed(threadId, stamp, state)` of @akatsuki/pilot. */
+    state,
+    stamp,
     /** "Prepare this conversation" belongs in the More menu. */
     showPrepare: showPrepareItem(mode),
     panel: briefPanel(state, { hidden }),

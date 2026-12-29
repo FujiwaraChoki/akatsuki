@@ -7,8 +7,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:focus": "VITE_AKATSUKI_UI=focus vite --mode mock",
+    "dev:page": "VITE_AKATSUKI_UI=page vite --mode mock",
     "build": "vite build",
     "build:mock": "vite build --mode mock --outDir dist-mock",
+    "build:mock:focus": "VITE_AKATSUKI_UI=focus vite build --mode mock --outDir dist-mock-focus",
+    "build:mock:page": "VITE_AKATSUKI_UI=page vite build --mode mock --outDir dist-mock-page",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
@@ -17,6 +21,7 @@
   "dependencies": {
     "@akatsuki/ai": "workspace:*",
     "@akatsuki/mail-model": "workspace:*",
+    "@akatsuki/pilot": "workspace:*",
     "@akatsuki/prompts": "workspace:*",
     "@akatsuki/shortcuts": "workspace:*",
     "@akatsuki/tokens": "workspace:*",
@@ -42,6 +47,7 @@
   "devDependencies": {
     "@akatsuki/config": "workspace:*",
     "@akatsuki/convex": "workspace:*",
+    "@akatsuki/demo": "workspace:*",
     "@playwright/test": "1.63.0",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",

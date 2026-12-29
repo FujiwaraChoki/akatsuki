@@ -3,7 +3,7 @@
 // Headers and snippets only, never bodies. The result is kept in memory for the day (like thread AI, nothing AI
 // writes is stored on the device), and written again only when a conversation it does not cover reaches Home.
 import { AiFeatureError, type Brief, brief } from "@akatsuki/ai";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type BriefCoverage, briefItems, briefStale, type HomeApiItem } from "../vm/home";
 import { useAiEnv } from "./ai";
 
@@ -34,6 +34,8 @@ export function useHomeBrief(
     cached && cached.dayStart === opts.dayStart ? { state: "ready", brief: cached.brief } : { state: "off" },
   );
   const running = useRef<AbortController | null>(null);
+  /** Counts the times the person asked for it again. */
+  const [asked, setAsked] = useState(0);
   const ids = (items ?? []).map((i) => i.thread._id).join(",");
   const egress = ai.egress("brief");
 
@@ -85,7 +87,13 @@ export function useHomeBrief(
       cached ? 1500 : 0,
     );
     return () => clearTimeout(timer);
-  }, [quick, ids, opts.dayStart, opts.selfEmails, opts.timeZone, ai.check, ai.context, ai.userName]);
+  }, [quick, ids, opts.dayStart, opts.selfEmails, opts.timeZone, ai.check, ai.context, ai.userName, asked]);
 
-  return { ...state, egress };
+  /** Writes the brief again, also when nothing changed. The old one stays on screen until the new one is there. */
+  const rewrite = useCallback(() => {
+    if (cached) cached = { ...cached, ids: [] };
+    setAsked((n) => n + 1);
+  }, []);
+
+  return { ...state, egress, rewrite };
 }

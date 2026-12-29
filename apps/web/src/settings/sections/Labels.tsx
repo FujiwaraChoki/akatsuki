@@ -6,13 +6,10 @@ import { useState } from "react";
 import { useBackend } from "../../backend/context.tsx";
 import type { AccountId, LabelView, MailAccountView } from "../../backend/types.ts";
 import { uuidv7 } from "../../lib/ids.ts";
-import { visibleLabels } from "../../mail/Sidebar.tsx";
+import { editableLabels } from "../../mail/labels.ts";
 import { Empty, Row, Section } from "../ui.tsx";
 
-/** Labels the user can rename or delete: not system labels, roles or folders. */
-export function editableLabels(labels: readonly LabelView[]): LabelView[] {
-  return visibleLabels(labels).filter((l) => !l.role && !l.exclusive);
-}
+export { editableLabels };
 
 export function LabelsSection() {
   const backend = useBackend();

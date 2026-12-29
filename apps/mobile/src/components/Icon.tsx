@@ -108,8 +108,10 @@ export function Icon({
       strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
+      // The browser preview passes unknown names on to the DOM, which React reports as errors.
+      {...(Platform.OS === "web"
+        ? { "aria-hidden": true }
+        : { accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const })}
       pointerEvents="none"
     >
       {ICON_DATA[name].map(([tag, attrs], i) => {

@@ -1,0 +1,568 @@
+/* An open conversation: their letter as a quotation, the answer in full ink on the edge of the page. */
+
+.pa-conv {
+  padding: 24px 0 48px;
+  color: var(--pa-full);
+  font: 400 var(--pa-body) / var(--pa-body-lh) var(--pa-sans);
+  letter-spacing: 0;
+}
+.pa .pa-conv:focus-visible {
+  outline: none;
+}
+.pa-conv__wait {
+  padding-left: var(--pa-indent);
+}
+
+/* ───────────── a row with its margins ───────────── */
+
+.pa-row {
+  display: grid;
+  grid-template-columns: var(--pa-margin-left) var(--pa-col) var(--pa-margin-right);
+  column-gap: var(--pa-gap);
+  margin-left: calc(-1 * (var(--pa-margin-left) + var(--pa-gap)));
+  width: max-content;
+}
+.pa-row__left,
+.pa-row__right {
+  padding-top: 3px;
+  color: var(--pa-faint);
+  font-size: var(--pa-note);
+  line-height: var(--pa-note-lh);
+  overflow-wrap: break-word;
+}
+.pa-row__left {
+  grid-column: 1;
+  text-align: right;
+}
+.pa-row__body {
+  grid-column: 2;
+  min-width: 0;
+}
+.pa-row__right {
+  grid-column: 3;
+}
+.pa-row__left .pa-word,
+.pa-row__right .pa-word {
+  min-height: 24px;
+}
+.pa-row__right p + p {
+  margin-top: 6px;
+}
+.pa-row__strong {
+  color: var(--pa-full);
+}
+.pa-row__pair {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.pa .pa-word--wrap {
+  white-space: normal;
+  text-align: right;
+}
+
+.pa-conv__points {
+  max-width: 60ch;
+  padding-left: var(--pa-indent);
+}
+.pa-quiet {
+  color: var(--pa-faint);
+}
+
+/* ───────────── a message ───────────── */
+
+.pa-row + .pa-message {
+  margin-top: 24px;
+}
+.pa-message .pa-row__body,
+.pa-earlier .pa-row__body {
+  padding-left: var(--pa-indent);
+}
+.pa-message .pa-row__body {
+  color: var(--pa-soft);
+}
+/* Mail with a design of its own brings its own edges. */
+.pa-message--html .pa-row__body {
+  padding-left: 0;
+}
+.pa-message__who {
+  color: var(--pa-soft);
+}
+.pa-message__subject {
+  margin-top: 8px;
+}
+.pa-message__in {
+  position: relative;
+}
+.pa-message__in[data-cut] {
+  max-height: 560px;
+  overflow: clip;
+  margin-bottom: 8px;
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--pa-rule);
+}
+.pa-words {
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.pa-words p {
+  text-wrap: pretty;
+}
+.pa-words p + p {
+  margin-top: 14px;
+}
+.pa-words .pa-words__signature {
+  margin-top: 8px;
+  color: var(--pa-faint);
+  font-size: var(--pa-note);
+  line-height: var(--pa-note-lh);
+}
+.pa-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.pa-pictures button {
+  flex: 1 1 200px;
+  max-width: 420px;
+  height: 200px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--pa-wash);
+}
+.pa-pictures img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: pa-ink 320ms var(--ease-out);
+}
+.pa-message__quote {
+  margin-top: 16px;
+  padding-left: 24px;
+  color: var(--pa-faint);
+}
+.pa .ak-message__frame {
+  --ak-frame-initial: 160px;
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+.pa-earlier .pa-row__left {
+  padding-top: 6px;
+}
+.pa-message .pa-row__body > .pa-word {
+  margin-top: 8px;
+}
+.pa-earlier__line {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  overflow: hidden;
+  color: var(--pa-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-earlier__line > span {
+  color: var(--pa-soft);
+}
+.pa-earlier__line:hover {
+  color: var(--pa-full);
+}
+.pa-file {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--pa-full);
+}
+.pa-file {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+span.pa-file {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pa-file__size {
+  display: block;
+}
+.pa-code {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  margin-bottom: 16px;
+}
+.pa-code__digits {
+  color: var(--pa-full);
+  font: 400 32px / 40px var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+/* ───────────── the answer ───────────── */
+
+.pa-writer {
+  margin-top: 36px;
+  scroll-margin-top: 28dvh;
+}
+.pa-writer > .pa-row + .pa-row {
+  margin-top: 16px;
+}
+.pa-editor {
+  position: relative;
+  display: grid;
+  max-width: var(--pa-measure);
+  min-height: calc(3 * var(--pa-body-lh));
+  transition: min-height var(--pa-turn) var(--pa-ease);
+}
+.pa-editor__words,
+.pa .pa-editor__area {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 400 var(--pa-body) / var(--pa-body-lh) var(--pa-sans);
+  letter-spacing: 0;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+.pa-editor__words {
+  color: transparent;
+  pointer-events: none;
+}
+.pa .pa-editor__area {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  resize: none;
+  color: var(--pa-full);
+  caret-color: var(--pa-full);
+}
+.pa .pa-editor__area:focus-visible {
+  outline: none;
+}
+.pa-editor__area::placeholder {
+  color: var(--pa-faint);
+  opacity: 1;
+}
+/* The text says that it can be typed over: a hair line stands beside it. */
+.pa-editor::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px -16px;
+  width: 1px;
+  background: var(--fg-border-hover);
+  opacity: 0;
+  transform: scaleY(0.6);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--pa-ease);
+}
+.pa-editor:hover::before {
+  opacity: 0.2;
+  transform: none;
+}
+.pa-editor:focus-within::before,
+.pa-editor--over::before {
+  opacity: 1;
+  transform: none;
+}
+.pa-editor mark {
+  border-radius: 3px;
+  background: var(--fg-border-subtle);
+  box-shadow: 0 0 0 2px var(--fg-border-subtle);
+  color: transparent;
+}
+.pa-editor--writing .pa-editor__words {
+  color: var(--pa-full);
+}
+.pa .pa-editor--writing .pa-editor__area {
+  color: transparent;
+}
+.pa-editor--writing {
+  min-height: calc(6 * var(--pa-body-lh));
+}
+.pa-editor__word {
+  animation: pa-ink 320ms var(--ease-out);
+}
+.pa-editor--pale .pa-editor__words {
+  color: var(--pa-faint);
+  opacity: 0.6;
+}
+.pa-writer__failed {
+  max-width: 56ch;
+}
+.pa-hold {
+  color: var(--pa-soft);
+}
+.pa .pa-hold:not(:empty) {
+  margin-top: 16px;
+}
+.pa-hold .pa-inline {
+  text-align: left;
+}
+/* The other answers that are ready, as the end of the thought. */
+.pa-others {
+  margin-top: 16px;
+  color: var(--pa-faint);
+  text-wrap: pretty;
+}
+.pa-others .pa-inline {
+  color: var(--pa-soft);
+}
+.pa-others .pa-inline:hover {
+  color: var(--pa-full);
+}
+.pa-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 24px;
+}
+.pa-writer .pa-acts {
+  margin-top: 24px;
+}
+/* Send stays in reach above the command line for as long as any of the answer is on screen. */
+@media (min-width: 721px) {
+  /*
+   * Never Send without what it sends: a margin of a sticky box stays inside its parent, so the first lines of the
+   * answer are in sight before it is. The empty box in front takes the same height back.
+   */
+  .pa-writer {
+    --pa-least: calc(3 * var(--pa-body-lh));
+  }
+  .pa-writer__least {
+    margin-bottom: calc(-1 * var(--pa-least));
+  }
+  .pa-writer__foot {
+    position: sticky;
+    z-index: 2;
+    bottom: min(var(--pa-line, 82px) + 10px, 300px);
+    container-type: scroll-state;
+    /* As wide as the line beside the words, which would show past it. */
+    margin: calc(4px + var(--pa-least)) 0 0 -20px;
+    padding: 20px 0 8px 20px;
+    background: var(--background);
+  }
+  .pa-writer .pa-writer__foot .pa-acts,
+  .pa-writer .pa-writer__foot .pa-hold:not(:empty) {
+    margin-top: 0;
+  }
+  .pa-writer .pa-writer__foot .pa-hold:not(:empty) {
+    margin-bottom: 12px;
+  }
+  /* Words go on under it: a line says so. */
+  @container scroll-state(stuck: bottom) {
+    .pa-writer__foot::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 20px;
+      height: 1px;
+      background: var(--fg-border-subtle);
+    }
+  }
+}
+.pa-writer .pa-button {
+  scroll-margin-block: 96px 140px;
+  min-width: 88px;
+}
+.pa-conv > .pa-row > .pa-row__body > .pa-acts {
+  margin-top: 24px;
+}
+.pa-writer__extra .pa-word {
+  color: var(--pa-faint);
+}
+.pa-writer__extra .pa-word:hover {
+  color: var(--pa-full);
+}
+.pa-writer__extra .pa-word[aria-pressed="true"] {
+  color: var(--pa-full);
+}
+
+/* ───────────── who gets it, as a sentence ───────────── */
+
+.pa-address {
+  max-width: var(--pa-measure);
+  color: var(--pa-soft);
+  line-height: 32px;
+}
+.pa-address .pa-inline,
+.pa-address .pa-field {
+  color: var(--pa-full);
+}
+.pa-address__more {
+  display: flex;
+  gap: 24px;
+  margin-top: 4px;
+  font-size: 14px;
+}
+.pa-people__add {
+  position: relative;
+  display: inline-block;
+}
+.pa .pa-people__menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -10px;
+  width: 320px;
+  font: 400 14px / 20px var(--pa-sans);
+  letter-spacing: 0;
+}
+.pa-people__hit {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--pa-full);
+  cursor: pointer;
+}
+.pa-people__hit {
+  white-space: nowrap;
+}
+.pa-people__hit[aria-selected="true"] {
+  background: var(--pa-wash-strong);
+}
+.pa-people__hit .pa-menu__hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pa-people__bad {
+  display: block;
+  color: var(--pa-soft);
+  font: 400 var(--pa-note) / var(--pa-note-lh) var(--pa-sans);
+}
+.pa .pa-people .pa-inline:hover {
+  text-decoration-line: line-through;
+}
+
+/* ───────────── without margins ───────────── */
+
+@media (max-width: 1019px) {
+  .pa-row {
+    display: block;
+    width: 100%;
+    margin-left: 0;
+  }
+  .pa-row__left,
+  .pa-row__right {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 16px;
+    align-items: baseline;
+    text-align: left;
+  }
+  .pa-row__left {
+    margin-bottom: 6px;
+  }
+  .pa-message .pa-row__left {
+    margin-bottom: 12px;
+  }
+  .pa-message__subject {
+    margin-top: 0;
+  }
+  .pa-row__right {
+    margin-top: 12px;
+  }
+  .pa-row__right p + p {
+    margin-top: 0;
+  }
+  .pa-message .pa-row__left,
+  .pa-message .pa-row__right,
+  .pa-earlier .pa-row__left {
+    padding-left: var(--pa-indent);
+  }
+  .pa-row__pair {
+    justify-content: flex-start;
+  }
+  .pa-file__size {
+    display: inline;
+    margin-left: 6px;
+  }
+  span.pa-file,
+  .pa-file {
+    display: inline-block;
+    max-width: 60vw;
+    min-height: 0;
+    line-height: var(--pa-note-lh);
+    vertical-align: bottom;
+  }
+}
+
+/* ───────────── a sheet of the same paper, on a phone ───────────── */
+
+@media (max-width: 720px) {
+  .pa-phone {
+    position: fixed;
+    z-index: 20;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--background);
+    transition:
+      clip-path 300ms var(--pa-ease),
+      translate 240ms var(--pa-ease),
+      opacity 160ms var(--ease-out);
+  }
+  .pa-phone[data-state="out"] {
+    opacity: 0;
+    transition-delay: 0ms, 0ms, 140ms;
+  }
+  .pa-phone__head {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: calc(8px + env(safe-area-inset-top)) 20px 4px;
+    touch-action: none;
+  }
+  .pa-phone__grip {
+    align-self: center;
+    width: 36px;
+    height: 4px;
+    border-radius: var(--radius-full);
+    background: var(--fg-border);
+  }
+  .pa-phone__title {
+    font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+    letter-spacing: -0.005em;
+    text-wrap: pretty;
+  }
+  .pa-phone__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 20px;
+  }
+  .pa-phone__body > .pa-conv {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    padding: 16px 0 calc(100px + env(safe-area-inset-bottom));
+  }
+  /* The answer sits where the thumb is. */
+  .pa-phone .pa-writer {
+    margin-top: auto;
+    padding-top: 32px;
+  }
+  .pa-editor::before {
+    left: -10px;
+  }
+  .pa-writer .pa-acts {
+    gap: 0 20px;
+  }
+  .pa-pictures button {
+    flex-basis: 130px;
+    height: 160px;
+  }
+}

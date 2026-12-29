@@ -1,0 +1,477 @@
+/* Akatsuki Page: type, spacing, ink, motion and the primitives of kit/. Colours come from @akatsuki/tokens only. */
+
+.pa {
+  /* Type. Instrument Serif is the page, Geist is the machinery. */
+  --pa-serif: var(--font-serif);
+  --pa-sans: var(--font-sans);
+  --pa-page: 32px;
+  --pa-page-lh: 44px;
+  --pa-past: 22px;
+  --pa-past-lh: 32px;
+  --pa-day: 64px;
+  --pa-body: 16px;
+  --pa-body-lh: 26px;
+  --pa-note: 13px;
+  --pa-note-lh: 20px;
+
+  /* Ink. */
+  --pa-full: var(--foreground);
+  --pa-soft: var(--fg-tertiary);
+  --pa-faint: var(--fg-muted);
+  --pa-away: rgb(var(--foreground-rgb) / 0.25);
+  --pa-rule: var(--fg-border);
+  --pa-wash: var(--fg-surface);
+  --pa-wash-strong: var(--fg-surface-strong);
+
+  /* The page: one column left of centre, two margins. */
+  --pa-col: 680px;
+  --pa-left: clamp(224px, calc(24vw - 40px), 440px);
+  --pa-gap: 32px;
+  --pa-margin-left: 152px;
+  --pa-margin-right: 208px;
+  --pa-indent: 48px;
+  --pa-measure: 616px;
+
+  /* Motion. */
+  --pa-quick: 140ms;
+  --pa-turn: 280ms;
+  --pa-ease: var(--ease-cine);
+
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--pa-full);
+  font: 400 var(--pa-body) / var(--pa-body-lh) var(--pa-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+@media (max-width: 1179px) {
+  .pa {
+    --pa-col: 620px;
+    --pa-left: 176px;
+    --pa-gap: 24px;
+    --pa-margin-left: 128px;
+    --pa-margin-right: 172px;
+    --pa-indent: 32px;
+  }
+}
+
+/* No margins: notes move into the text. */
+@media (max-width: 1019px) {
+  .pa {
+    --pa-col: min(680px, 100vw - 80px);
+    --pa-left: max(40px, calc((100vw - 680px) / 2));
+    --pa-indent: 24px;
+  }
+}
+
+@media (max-width: 720px) {
+  .pa {
+    --pa-page: 27px;
+    --pa-page-lh: 36px;
+    --pa-past: 21px;
+    --pa-past-lh: 30px;
+    --pa-day: 48px;
+    --pa-col: 100%;
+    --pa-left: 0px;
+    --pa-indent: 0px;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--background);
+}
+
+:where(.pa) *,
+:where(.pa) *::before,
+:where(.pa) *::after {
+  box-sizing: border-box;
+}
+/* Weightless, so that any class wins. */
+:where(.pa) :where(h1, h2, h3, p, ul, ol, dl, dd, figure) {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+:where(.pa) :where(ul, ol) {
+  list-style: none;
+}
+:where(.pa) :where(button, input, textarea) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+}
+:where(.pa) :where(button) {
+  cursor: pointer;
+}
+:where(.pa) :where(button:disabled, [aria-disabled="true"]) {
+  cursor: default;
+}
+:where(.pa) :where(a) {
+  color: inherit;
+  text-decoration: none;
+}
+.pa :focus {
+  outline: none;
+}
+.pa :focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.pa ::selection {
+  background: rgb(var(--foreground-rgb) / 0.16);
+}
+.pa-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.pa-skip {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 60;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--foreground);
+  color: var(--background);
+  transform: translateY(-64px);
+}
+.pa-skip:focus-visible {
+  transform: none;
+}
+
+/* ───────────── word: a plain word that does something ───────────── */
+
+.pa-word {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--pa-soft);
+  white-space: nowrap;
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-word {
+  margin-inline: -4px;
+  padding-inline: 4px;
+}
+.pa-word:hover {
+  color: var(--pa-full);
+}
+.pa-word:active {
+  color: var(--pa-faint);
+}
+.pa-word:disabled,
+.pa-word[aria-disabled="true"] {
+  color: rgb(var(--foreground-rgb) / 0.4);
+}
+.pa-word--full {
+  color: var(--pa-full);
+}
+.pa-word--full:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+/* Inside running text, where only a line under the word says that it can be pressed. */
+.pa-inline {
+  display: inline;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--fg-border-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  transition:
+    color var(--pa-quick) var(--ease-out),
+    text-decoration-color var(--pa-quick) var(--ease-out);
+}
+.pa-inline:hover {
+  color: var(--pa-full);
+  text-decoration-color: currentColor;
+}
+.pa-inline:active {
+  color: var(--pa-faint);
+}
+
+/* ───────────── button: the one press that counts ───────────── */
+
+.pa-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: var(--radius-md);
+  background: var(--foreground);
+  color: var(--background);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--pa-quick) var(--ease-out),
+    color var(--pa-quick) var(--ease-out),
+    transform var(--pa-quick) var(--ease-out);
+}
+.pa-button:hover {
+  background: rgb(var(--foreground-rgb) / 0.86);
+}
+.pa-button:active {
+  transform: scale(0.98);
+}
+.pa-button:focus-visible {
+  border-radius: var(--radius-md);
+}
+/* Crimson belongs to Send. */
+.pa-button--send {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.pa-button--send:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--foreground));
+}
+.pa-button:disabled,
+.pa-button[aria-disabled="true"] {
+  background: var(--pa-wash-strong);
+  color: var(--pa-faint);
+  transform: none;
+}
+
+/* ───────────── field: a place to type inside a sentence ───────────── */
+
+.pa-field {
+  display: inline-block;
+  min-width: 2ch;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--fg-border-hover);
+  border-radius: 0;
+  background: none;
+  field-sizing: content;
+  transition: border-color var(--pa-quick) var(--ease-out);
+}
+/* In a sentence the line stands as close to the words as the one under a word. */
+:where(p, li, .pa-letter__address, .pa-address) .pa-field {
+  height: 1.15em;
+  line-height: 1.15em;
+}
+/* Nobody more to add for now: only the cursor when it is asked for. */
+.pa-field--more {
+  margin-left: 0.25em;
+}
+.pa-field--tucked:not(:focus) {
+  margin-left: 0;
+  width: 1px;
+  min-width: 0;
+  opacity: 0;
+}
+.pa-field::placeholder {
+  color: var(--pa-faint);
+  opacity: 1;
+}
+.pa-field:hover {
+  border-color: var(--pa-soft);
+}
+.pa .pa-field:focus-visible {
+  outline: none;
+  border-radius: 0;
+  border-color: var(--foreground);
+}
+
+/* ───────────── menu ───────────── */
+
+.pa-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 216px;
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: min(480px, calc(100dvh - 32px));
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--pa-rule);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  color: var(--pa-full);
+  font-size: 14px;
+  line-height: 20px;
+  transform-origin: var(--pa-origin, top left);
+  animation: pa-menu-in 160ms var(--pa-ease);
+}
+@keyframes pa-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98) translateY(-4px);
+  }
+}
+.pa-menu__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+}
+.pa-menu__item:hover,
+.pa-menu__item:focus {
+  background: var(--pa-wash-strong);
+}
+.pa .pa-menu__item:focus-visible {
+  outline: none;
+}
+.pa-menu__item:active {
+  background: var(--fg-border-subtle);
+}
+.pa-menu__item:disabled {
+  color: var(--pa-faint);
+  background: none;
+}
+.pa-menu__hint {
+  color: var(--pa-faint);
+  font-size: var(--pa-note);
+  white-space: nowrap;
+}
+.pa-menu__gap {
+  height: 1px;
+  margin: 8px 10px;
+  background: var(--fg-border-subtle);
+}
+.pa-menu__title,
+.pa-menu__text {
+  padding: 6px 10px;
+  color: var(--pa-soft);
+  font-size: var(--pa-note);
+  line-height: var(--pa-note-lh);
+}
+.pa-menu__field {
+  padding: 4px 10px 8px;
+}
+.pa-menu__field .pa-field {
+  width: 100%;
+  min-height: 32px;
+}
+
+/* ───────────── sheet: a page over the page ───────────── */
+
+/* Holds menus and sheets, outside the page. */
+.pa-layer {
+  min-height: 0;
+  background: none;
+}
+/* A sheet stands on the column, like everything else. */
+.pa-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center start;
+  padding: 24px 24px 24px calc(var(--pa-left) - 20px);
+  background: rgb(var(--background-rgb) / 0.8);
+  animation: pa-fade 160ms var(--ease-out);
+}
+.pa-sheet {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  padding: 32px;
+  border: 1px solid var(--pa-rule);
+  border-radius: var(--radius-xl);
+  background: var(--background);
+  animation: pa-rise 240ms var(--pa-ease);
+}
+.pa-sheet--wide {
+  width: min(920px, 100%);
+}
+.pa .pa-sheet:focus-visible,
+.pa .pa-menu:focus-visible {
+  outline: none;
+}
+.pa-sheet:focus-visible {
+  border-radius: var(--radius-xl);
+}
+.pa-sheet__title {
+  margin-bottom: 16px;
+  font: 400 27px / 34px var(--pa-serif);
+  letter-spacing: -0.005em;
+}
+.pa-sheet__foot {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 24px;
+}
+@media (max-width: 720px) {
+  .pa-scrim {
+    place-items: end stretch;
+    padding: 0;
+  }
+  .pa-sheet {
+    width: 100%;
+    max-height: calc(100dvh - 48px);
+    padding: 24px 24px calc(24px + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  }
+}
+@keyframes pa-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pa-rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+@keyframes pa-ink {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────────── unfold: the page parts to make room ───────────── */
+
+.pa-unfold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--pa-turn) var(--pa-ease),
+    opacity 200ms var(--ease-out);
+}
+.pa-unfold[data-state="closed"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.pa-unfold__in {
+  min-width: 0;
+  min-height: 0;
+}
+.pa-unfold:not([data-state="open"]) > .pa-unfold__in {
+  /* Only up and down: what stands in the margins keeps showing while it moves. */
+  overflow-x: visible;
+  overflow-y: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pa *,
+  .pa *::before,
+  .pa *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

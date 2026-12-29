@@ -15,7 +15,41 @@ const LIGHT_BACKGROUND = "#FFFFFF";
 const DARK_BACKGROUND = "#0A0A0A";
 const ACCENT = "#C1272D";
 
-export default ({ config }: ConfigContext): ExpoConfig => ({
+/**
+ * The redesigned apps are built from the same project (docs/redesign/SPEC.md): `AKATSUKI_UI=focus|page` chooses their
+ * routes and gives each a name, an id and a scheme of its own, so that they install beside the app. Unset, this file
+ * describes the app as it is.
+ */
+const UIS = {
+  focus: { name: "Akatsuki Focus", id: ".focus", scheme: "akatsuki-focus", root: "app-focus" },
+  page: { name: "Akatsuki Page", id: ".page", scheme: "akatsuki-page", root: "app-page" },
+} as const;
+
+function chosenUi(value: string | undefined): (typeof UIS)[keyof typeof UIS] | null {
+  if (!value) return null;
+  if (value === "focus" || value === "page") return UIS[value];
+  throw new Error(`AKATSUKI_UI is "${value}": use focus or page, or leave it unset.`);
+}
+
+export default ({ config }: ConfigContext): ExpoConfig => {
+  const ui = chosenUi(process.env.AKATSUKI_UI);
+  const base = appConfig(config);
+  if (!ui) return base;
+  return {
+    ...base,
+    name: ui.name,
+    scheme: ui.scheme,
+    ios: { ...base.ios, bundleIdentifier: IOS_BUNDLE_ID + ui.id },
+    android: {
+      ...base.android,
+      package: ANDROID_PACKAGE + ui.id,
+      intentFilters: base.android?.intentFilters?.map((f) => ({ ...f, data: [{ scheme: ui.scheme }] })),
+    },
+    plugins: base.plugins?.map((p) => (p === "expo-router" ? ["expo-router", { root: ui.root }] : p)),
+  };
+};
+
+const appConfig = (config: Partial<ExpoConfig>): ExpoConfig => ({
   ...config,
   name: "Akatsuki",
   slug: "akatsuki",

@@ -21,7 +21,7 @@ import * as haptics from "../lib/haptics";
 import { newClientId } from "../lib/ids";
 import { createOutbox } from "../vm/outbox";
 import { describeTime } from "../vm/snooze";
-import { rememberForUndo, undoOptimisticUpdate } from "../vm/undoOptimistic";
+import { forgetUndo, rememberForUndo, undoOptimisticUpdate } from "../vm/undoOptimistic";
 import { useMail } from "./mail";
 import { dismissToast, showToast } from "./toasts";
 
@@ -128,24 +128,27 @@ export function useThreadActions() {
 
   /**
    * Shows "<text> · Undo" for 10 s; `undo` runs at most once (toast button, `z`, or the returned function, which
-   * Home's "Handled" list keeps). `onUndo` is told whichever way it ran.
+   * Home's "Handled" list keeps). `onUndo` is told whichever way it ran. `quiet`: no toast, the caller shows it.
    */
-  const offerUndo = useCallback((text: string, undo: () => void, onUndo?: () => void): (() => void) => {
-    const id = `undo:${newClientId()}`;
-    let done = false;
-    const run = () => {
-      if (done) return;
-      done = true;
-      dismissToast(id);
-      if (lastUndo?.id === id) lastUndo = null;
-      undo();
-      onUndo?.();
-      haptics.tick();
-    };
-    showToast({ id, text, durationMs: UNDO_MS, actions: [{ label: "Undo", run }] });
-    lastUndo = { id, run, at: Date.now() };
-    return run;
-  }, []);
+  const offerUndo = useCallback(
+    (text: string, undo: () => void, onUndo?: () => void, quiet = false): (() => void) => {
+      const id = `undo:${newClientId()}`;
+      let done = false;
+      const run = () => {
+        if (done) return;
+        done = true;
+        dismissToast(id);
+        if (lastUndo?.id === id) lastUndo = null;
+        undo();
+        onUndo?.();
+        haptics.tick();
+      };
+      if (!quiet) showToast({ id, text, durationMs: UNDO_MS, actions: [{ label: "Undo", run }] });
+      lastUndo = { id, run, at: Date.now() };
+      return run;
+    },
+    [],
+  );
 
   const undoOps = useCallback(
     (clientOpIds: readonly string[]) => () => {
@@ -155,7 +158,8 @@ export function useThreadActions() {
           .run("mail.undo", clientOpId, { clientOpId, undoClientOpId }, () =>
             undoMutation({ clientOpId, undoClientOpId }),
           )
-          .catch(fail(clientOpId));
+          .catch(fail(clientOpId))
+          .finally(() => forgetUndo(undoClientOpId));
       }
     },
     [undoMutation, fail],
@@ -169,7 +173,13 @@ export function useThreadActions() {
     async (
       name: ActionName,
       threads: readonly ThreadRef[],
-      opts: { undo?: boolean; onUndo?: () => void } = {},
+      opts: {
+        undo?: boolean;
+        onUndo?: () => void;
+        quiet?: boolean;
+        /** The conversations whose mailbox cannot do this. */
+        onRefused?: (threadIds: string[]) => void;
+      } = {},
     ): Promise<(() => void) | null> => {
       const spec: ActionSpec = ACTIONS[name];
       const byAccount = new Map<string, string[]>();
@@ -182,16 +192,22 @@ export function useThreadActions() {
         arr.push(t._id);
       }
       const clientOpIds: string[] = [];
+      const refused: string[] = [];
       for (const [accountId, ids] of byAccount) {
         const helpers = mail.actionsFor(accountId);
-        if (!helpers) continue;
+        if (!helpers) {
+          refused.push(...ids);
+          continue;
+        }
         let action: ThreadAction;
         try {
           action = spec.build(helpers);
         } catch (err) {
+          // The other mailboxes still do it, with Undo; these stay where they are, and the reason is shown.
           const text = err instanceof ActionUnavailableError ? err.message : errorText(err);
           showToast({ id: `unavail:${name}`, text, tone: "error" });
-          return null;
+          refused.push(...ids);
+          continue;
         }
         for (let i = 0; i < ids.length; i += 500) {
           const clientOpId = newClientId();
@@ -200,16 +216,21 @@ export function useThreadActions() {
           outbox.run("mail.apply", clientOpId, args, () => applyMutation(args)).catch(fail(clientOpId));
         }
       }
+      if (refused.length > 0) opts.onRefused?.(refused);
       if (clientOpIds.length === 0) return null;
       haptics.success();
-      return opts.undo !== false ? offerUndo(spec.done, undoOps(clientOpIds), opts.onUndo) : null;
+      return opts.undo !== false ? offerUndo(spec.done, undoOps(clientOpIds), opts.onUndo, opts.quiet) : null;
     },
     [mail, applyMutation, offerUndo, undoOps, fail],
   );
 
   /** Snoozes threads until `until`; returns its undo (`mail.unsnooze`). */
   const snooze = useCallback(
-    (threads: readonly ThreadRef[], until: number, opts: { onUndo?: () => void } = {}): (() => void) => {
+    (
+      threads: readonly ThreadRef[],
+      until: number,
+      opts: { onUndo?: () => void; quiet?: boolean } = {},
+    ): (() => void) => {
       const clientOpId = newClientId();
       const threadIds = threads.map((t) => t._id) as Id<"threads">[];
       const args = { clientOpId, threadIds, until, returnUnread: false };
@@ -225,12 +246,41 @@ export function useThreadActions() {
               unsnoozeMutation({ clientOpId: undoId, threadIds }),
             )
             .catch(fail(undoId))
-            .finally(() => unsnoozeOf.delete(undoId));
+            .finally(() => {
+              unsnoozeOf.delete(undoId);
+              forgetUndo(clientOpId);
+            });
         },
         opts.onUndo,
+        opts.quiet,
       );
     },
     [snoozeMutation, unsnoozeMutation, offerUndo, fail, mail.timeZone],
+  );
+
+  /** Brings snoozed threads back now. `mail.unsnooze` ends the timer too, which a move to the inbox does not. */
+  const unsnooze = useCallback(
+    (threads: readonly (ThreadRef & { snoozedUntil?: number })[]) => {
+      const clientOpId = newClientId();
+      const threadIds = threads.map((t) => t._id) as Id<"threads">[];
+      const args = { clientOpId, threadIds };
+      outbox.run("mail.unsnooze", clientOpId, args, () => unsnoozeMutation(args)).catch(fail(clientOpId));
+      haptics.success();
+      offerUndo("Back in the inbox", () => {
+        for (const t of threads) {
+          if (!t.snoozedUntil) continue;
+          const id = newClientId();
+          const again = {
+            clientOpId: id,
+            threadIds: [t._id] as Id<"threads">[],
+            until: t.snoozedUntil,
+            returnUnread: false,
+          };
+          outbox.run("mail.snooze", id, again, () => snoozeMutation(again)).catch(fail(id));
+        }
+      });
+    },
+    [unsnoozeMutation, snoozeMutation, offerUndo, fail],
   );
 
   const remind = useCallback(
@@ -335,13 +385,27 @@ export function useThreadActions() {
     [mail, applyMutation, offerUndo, undoOps, fail],
   );
 
-  /** Adds a label (of one mailbox) to the threads of that mailbox. */
+  /** Adds a label (of one mailbox) to the threads of that mailbox, or takes it off them. */
   const labelMany = useCallback(
-    (threads: readonly ThreadRef[], labelId: string, labelAccountId: string) =>
+    (threads: readonly ThreadRef[], labelId: string, labelAccountId: string, add = true) =>
       applyEach(
         threads.filter((t) => t.accountId === labelAccountId),
-        (h) => h.addLabel(labelId),
-        threads.length === 1 ? "Label added" : "Labels added",
+        (h) => (add ? h.addLabel(labelId) : h.removeLabel(labelId)),
+        `${threads.length === 1 ? "Label" : "Labels"} ${add ? "added" : "removed"}`,
+      ),
+    [applyEach],
+  );
+
+  /** Files threads under a label the way Gmail's "Move to" does: the label goes on, the inbox goes off. */
+  const fileUnder = useCallback(
+    (threads: readonly ThreadRef[], labelKey: string, title: string, labelAccountId: string) =>
+      applyEach(
+        threads.filter((t) => t.accountId === labelAccountId),
+        (h) =>
+          h.available("moveTo")
+            ? h.moveTo(labelKey)
+            : { kind: "modify", add: [labelKey], remove: ["sys:inbox"] },
+        `Moved to ${title}`,
       ),
     [applyEach],
   );
@@ -367,7 +431,31 @@ export function useThreadActions() {
   }, []);
 
   return useMemo(
-    () => ({ run, snooze, remind, labelAction, moveTo, labelMany, moveMany, unsubscribe, undoLast }),
-    [run, snooze, remind, labelAction, moveTo, labelMany, moveMany, unsubscribe, undoLast],
+    () => ({
+      run,
+      snooze,
+      unsnooze,
+      remind,
+      labelAction,
+      moveTo,
+      labelMany,
+      moveMany,
+      fileUnder,
+      unsubscribe,
+      undoLast,
+    }),
+    [
+      run,
+      snooze,
+      unsnooze,
+      remind,
+      labelAction,
+      moveTo,
+      labelMany,
+      moveMany,
+      fileUnder,
+      unsubscribe,
+      undoLast,
+    ],
   );
 }

@@ -1,0 +1,355 @@
+/* Settings: questions with their answers beside them, things that open, and the forms inside dialogs. */
+
+.fo-settings {
+  padding-top: 24px;
+}
+.fo-settings__head {
+  margin-inline: var(--fo-inset);
+}
+.fo-part {
+  margin: 96px var(--fo-inset) 0;
+  scroll-margin-top: calc(var(--fo-head) + 24px);
+}
+.fo-settings__head + .fo-part,
+.fo-settings__head + .fo-margin + .fo-part {
+  margin-top: 48px;
+}
+.fo-part__lead {
+  max-width: 560px;
+  margin-top: 4px;
+  text-wrap: pretty;
+}
+.fo-part > .fo-prose {
+  margin-top: 24px;
+}
+.fo-part__go {
+  margin-top: 32px;
+}
+.fo-part__lead + .fo-known-list {
+  margin-top: 20px;
+}
+.fo-part__sub {
+  margin-top: 40px;
+  font-weight: 500;
+}
+.fo-part__acts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+  margin-top: 16px;
+}
+
+/* ── a question and its answer ── */
+.fo-ask-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 32px;
+  align-items: center;
+  padding-block: 14px;
+}
+.fo-part > .fo-title + .fo-ask-row,
+.fo-part__lead + .fo-ask-row {
+  margin-top: 16px;
+}
+.fo-ask-row + .fo-ask-row {
+  border-top: 1px solid var(--fo-line);
+}
+.fo-ask-row__a {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 320px;
+}
+.fo-ask-row__note {
+  grid-column: 1 / -1;
+  max-width: 520px;
+  font-size: var(--fo-13);
+  line-height: 20px;
+  text-wrap: pretty;
+}
+.fo-choose {
+  max-width: 100%;
+}
+.fo-choose svg {
+  flex: none;
+  margin-inline-start: -4px;
+  color: var(--fo-faint);
+}
+.fo-choose:hover svg,
+.fo-choose[aria-expanded="true"] svg {
+  color: var(--fo-ink);
+}
+.fo-faces {
+  margin-top: 32px;
+  border-top: 1px solid var(--fo-line);
+}
+
+/* ── things ── */
+.fo-things {
+  margin-top: 12px;
+}
+.fo-things li + li .fo-entry {
+  border-top: 1px solid var(--fo-line);
+}
+.fo-things--long .fo-entry__line {
+  white-space: normal;
+  text-wrap: pretty;
+}
+.fo-things .fo-entry--still:hover .fo-entry__title {
+  text-decoration: none;
+}
+
+/* ── labels: words, by account ── */
+.fo-labels {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  margin-top: 16px;
+}
+.fo-labels > .fo-labels__all:only-child {
+  grid-column: 1 / -1;
+}
+.fo-labels__of {
+  overflow: hidden;
+  line-height: 32px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fo-labels__all {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+}
+.fo-labels__all .fo-text {
+  max-width: 100%;
+}
+
+/* ── what Akatsuki knows ── */
+.fo-said {
+  margin-top: 32px;
+}
+.fo-said__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+.fo-said__title {
+  font-weight: 500;
+}
+.fo-said__text {
+  max-width: 560px;
+  color: var(--fg-text);
+  white-space: pre-line;
+  text-wrap: pretty;
+}
+.fo-known {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding-block: 4px;
+}
+.fo-known > p {
+  min-width: 0;
+  max-width: 560px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+  color: var(--fg-text);
+}
+.fo-known__who {
+  margin-inline-end: 8px;
+  color: var(--fo-ink);
+  font-weight: 500;
+}
+.fo-part > .fo-title + .fo-known-list {
+  margin-top: 12px;
+}
+.fo-known-list .fo-known > p {
+  color: var(--fo-soft);
+}
+.fo-let-in {
+  margin-top: 24px;
+  padding: 16px 0 8px;
+  border-block: 1px solid var(--fo-line);
+}
+.fo-let-in .fo-part__acts {
+  margin-top: 4px;
+}
+.fo-cipher {
+  color: var(--fo-ink);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+p.fo-cipher {
+  margin-top: 16px;
+  font-size: var(--fo-22);
+  line-height: 32px;
+}
+p.fo-cipher--long {
+  font-size: var(--fo-15);
+  line-height: 24px;
+}
+.fo-decide {
+  margin-top: 8px;
+}
+.fo-part > .fo-rows {
+  margin-top: 16px;
+  border-bottom: 1px solid var(--fo-line);
+}
+
+/* ── forms in a dialog ── */
+.fo-form .fo-rows {
+  margin-top: 16px;
+}
+.fo-form .fo-row__label {
+  width: 112px;
+}
+.fo-form__text {
+  display: block;
+  margin-top: 16px;
+}
+.fo-form__text .fo-field {
+  display: block;
+  margin-top: 4px;
+  line-height: 24px;
+  resize: none;
+  field-sizing: content;
+  min-height: 72px;
+  max-height: 40dvh;
+}
+.fo-form__note {
+  margin-top: 16px;
+  font-size: var(--fo-13);
+  line-height: 20px;
+  text-wrap: pretty;
+}
+.fo-form__test {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.fo-form__test .fo-text {
+  flex: none;
+  min-height: 20px;
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+/* The line is always there, so nothing moves when something is wrong. */
+.fo-form__problem {
+  min-height: 24px;
+  margin-top: 16px;
+}
+.fo-form__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+  margin-top: 8px;
+}
+.fo-form__aside {
+  display: flex;
+  gap: 24px;
+  margin-inline-end: auto;
+}
+/* Cancel and Save stay together, on the right, also when they need a line of their own. */
+.fo-form__end {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-inline-start: auto;
+}
+.fo-tasks .fo-row {
+  justify-content: space-between;
+}
+.fo-form .fo-tasks .fo-row__label {
+  width: 168px;
+  color: var(--fo-ink);
+  font-size: var(--fo-15);
+}
+
+/* ── a rule ── */
+.fo-clause {
+  margin-top: 24px;
+}
+.fo-clause__head {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  min-height: 32px;
+}
+.fo-clause__row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--fo-line);
+}
+.fo-clause__row > .fo-icon {
+  margin-inline-start: auto;
+}
+.fo-clause__row > .fo-choose {
+  flex: none;
+}
+.fo-clause > .fo-text {
+  margin-top: 8px;
+}
+
+@media (max-width: 640px) {
+  .fo-settings {
+    padding-top: 8px;
+  }
+  .fo-part {
+    margin-top: 72px;
+  }
+  .fo-ask-row {
+    padding-block: 8px;
+  }
+  .fo-ask-row:has(.fo-ask-row__note) {
+    padding-bottom: 14px;
+  }
+  .fo-ask-row__a {
+    max-width: 200px;
+  }
+  .fo-settings .fo-text,
+  .fo-form .fo-text {
+    min-height: 44px;
+  }
+  .fo-labels {
+    display: block;
+  }
+  .fo-known {
+    gap: 16px;
+  }
+  .fo-known > p {
+    padding-block: 10px;
+  }
+  .fo-form .fo-field {
+    font-size: 16px;
+  }
+  .fo-form .fo-row__label {
+    width: 96px;
+  }
+  .fo-form .fo-tasks .fo-row__label {
+    width: auto;
+  }
+  .fo-form__foot .fo-button {
+    height: 48px;
+  }
+  .fo-clause__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 16px;
+    min-height: 52px;
+  }
+  .fo-clause__row > .fo-icon {
+    grid-area: 1 / 2;
+    width: 44px;
+    height: 44px;
+    margin-inline-end: -12px;
+  }
+  .fo-clause__row > .fo-field,
+  .fo-clause__row > .fo-choose + .fo-choose {
+    grid-area: 2 / 1 / auto / -1;
+    height: 44px;
+  }
+}

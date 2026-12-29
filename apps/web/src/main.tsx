@@ -1,16 +1,8 @@
-import "@akatsuki/tokens/tokens.css";
-import "@akatsuki/tokens/fonts.css";
-import "@akatsuki/ui/styles.css";
-import "./styles/app.css";
-import "./styles/features.css";
-import "./styles/home.css";
 import { color } from "@akatsuki/tokens";
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { App } from "./app/App.tsx";
 import { createConvexBackend } from "./backend/convex.tsx";
 import type { Backend } from "./backend/types.ts";
 import { originOf, readEnv } from "./env.ts";
+import { currentUi, loadUi } from "./ui.ts";
 
 declare const __AKATSUKI_MOCK__: boolean;
 
@@ -27,33 +19,36 @@ function setFavicon() {
   document.documentElement.style.setProperty("--ak-dot", color.light.accent);
 }
 
-function ConfigError() {
-  return (
-    <main className="ak-fatal">
-      <h1 className="ak-heading ak-heading--heading">This build is not configured.</h1>
-      <p>
-        Set VITE_CONVEX_URL and VITE_CONVEX_SITE_URL (and VITE_SYNC_URL) when building the web app. See
-        docs/DEV.md.
-      </p>
-    </main>
-  );
+/** Shown by a build without its URLs, in the styles of whichever UI it carries. */
+function configError(root: HTMLElement) {
+  const main = document.createElement("main");
+  main.className = "ak-fatal";
+  const title = document.createElement("h1");
+  title.className = "ak-heading ak-heading--heading";
+  title.textContent = "This build is not configured.";
+  const text = document.createElement("p");
+  text.textContent =
+    "Set VITE_CONVEX_URL and VITE_CONVEX_SITE_URL (and VITE_SYNC_URL) when building the web app. See docs/DEV.md.";
+  main.append(title, text);
+  root.replaceChildren(main);
 }
 
 async function start() {
   setFavicon();
   const env = readEnv();
-  const root = createRoot(document.getElementById("root")!);
+  const root = document.getElementById("root")!;
+  const ui = currentUi();
   let backend: Backend | null = null;
   let syncOrigin = originOf(env.syncUrl);
   if (__AKATSUKI_MOCK__ && env.backend === "mock") {
-    const { createMockBackend } = await import("./backend/mock/index.tsx");
-    backend = createMockBackend();
+    const { startDemo } = await import("./backend/mock/demo.ts");
+    backend = await startDemo(ui);
     syncOrigin = window.location.origin;
   } else if (env.convexUrl && env.convexSiteUrl) backend = createConvexBackend(env);
 
-  root.render(
-    <StrictMode>{backend ? <App backend={backend} syncOrigin={syncOrigin} /> : <ConfigError />}</StrictMode>,
-  );
+  const { mount } = await loadUi(ui);
+  if (backend) mount(root, { backend, syncOrigin });
+  else configError(root);
 }
 
 void start();

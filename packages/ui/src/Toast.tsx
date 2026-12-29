@@ -54,7 +54,8 @@ export interface ToastApi {
   dismissAll(): void;
 }
 
-const ToastContext = createContext<ToastApi | null>(null);
+/** Exported so that another interface can show toasts its own way while `useToast()` callers stay as they are. */
+export const ToastContext = createContext<ToastApi | null>(null);
 
 /** Default Undo window (§5.2: clients offer Undo for 10 s after any action). */
 export const UNDO_TOAST_MS = 10_000;

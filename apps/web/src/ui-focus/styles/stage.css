@@ -1,0 +1,554 @@
+/* The frame, the run in the margin, and one conversation. */
+
+.fo-app {
+  min-height: 100dvh;
+}
+.fo-skip {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 90;
+  padding: 8px 16px;
+  border-radius: var(--radius-full);
+  background: var(--foreground);
+  color: var(--background);
+  transform: translateY(-64px);
+}
+.fo-skip:focus {
+  transform: none;
+}
+
+/* ── header ── */
+.fo-head {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  height: var(--fo-head);
+  padding-inline: var(--fo-gutter);
+}
+.fo-dot {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 0 0 -11px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.fo-dot span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ak-dot, var(--accent));
+  transition: background-color var(--fo-settle) var(--ease-out);
+}
+/* While someone waits, Send is the one red thing; the dot takes the colour back when everyone is answered. */
+.fo-dot[data-calm] span {
+  background: var(--fo-ink);
+}
+.fo-head__name {
+  margin-inline-start: 1px;
+  font-weight: 500;
+}
+.fo-head__count {
+  display: none;
+}
+.fo-head__nav {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  margin-inline-start: auto;
+}
+.fo-head__go[aria-current] {
+  color: var(--fo-ink);
+}
+/* "G then A" is wider than the gap: up here the key stands under its word, and only while you are on it. */
+.fo-head .fo-head__go .fo-key {
+  inset-inline-start: 0;
+  top: calc(100% - 6px);
+}
+[data-keys] .fo-head .fo-head__go:not(:hover, :focus-visible) .fo-key {
+  opacity: 0;
+}
+.fo-me {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.fo-offline {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  height: var(--fo-head);
+  transform: translateX(-50%);
+  color: var(--fo-soft);
+  font-size: var(--fo-13);
+  white-space: nowrap;
+}
+
+/* ── the run in the margin ── */
+.fo-margin {
+  position: fixed;
+  top: calc(var(--fo-head) + 16px);
+  left: var(--fo-gutter);
+  z-index: 10;
+  max-width: calc(50vw - var(--fo-column) / 2 - var(--fo-gutter) - 24px);
+}
+.fo-margin li .fo-text,
+.fo-margin__rest {
+  max-width: 100%;
+}
+.fo-margin__rest {
+  margin-top: 24px;
+}
+@media (max-width: 1099px) {
+  .fo-margin {
+    display: none;
+  }
+  .fo-head__count {
+    display: inline-flex;
+    margin-inline-start: 13px;
+  }
+}
+
+/* ── the column ── */
+.fo-main {
+  display: block;
+  padding: calc(var(--fo-head) + 16px) 24px 48px;
+}
+.fo-stage {
+  position: relative;
+  max-width: var(--fo-column);
+  margin-inline: auto;
+}
+.fo-ghost {
+  position: fixed;
+  z-index: 15;
+  margin: 0;
+  pointer-events: none;
+}
+.fo-above,
+.fo-who,
+.fo-ask,
+.fo-letter,
+.fo-points,
+.fo-earlier,
+.fo-bar {
+  margin-inline: var(--fo-inset);
+}
+.fo-above {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  margin-top: -8px;
+  margin-bottom: 16px;
+}
+
+/* ── who, and what they want ── */
+.fo-who {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+/* The face hangs in the margin of the paper, so names, words and your reply share one left edge. */
+.fo-who__face {
+  position: absolute;
+  left: calc(-1 * var(--fo-inset));
+  display: grid;
+}
+.fo-who__name {
+  flex: none;
+  max-width: 60%;
+  color: var(--fo-ink);
+  font-weight: 500;
+}
+.fo-who__name:hover .fo-text__label {
+  text-decoration-color: var(--fg-border-hover);
+}
+.fo-who__subject {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fo-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fo-who__when {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+  font-variant-numeric: tabular-nums;
+}
+.fo-who__more {
+  position: absolute;
+  right: calc(-1 * var(--fo-inset));
+}
+.fo-ask {
+  margin-top: 8px;
+  text-wrap: pretty;
+}
+.fo-ask__text {
+  display: block;
+  animation: fo-fade 200ms linear;
+}
+.fo-ask__due {
+  display: inline-block;
+  color: var(--fo-soft);
+}
+
+/* ── their words ── */
+@property --fo-fold {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 208px;
+}
+.fo-letter {
+  margin-top: 24px;
+}
+.fo-words {
+  color: var(--fg-text);
+  overflow-wrap: anywhere;
+}
+.fo-words p {
+  white-space: pre-wrap;
+}
+.fo-words p + p {
+  margin-top: 16px;
+}
+.fo-words p[data-quoted] {
+  color: var(--fo-soft);
+}
+.fo-words a {
+  color: inherit;
+  text-decoration-color: var(--fg-border-hover);
+  text-underline-offset: 3px;
+}
+.fo-words a:hover {
+  text-decoration-color: currentColor;
+}
+.fo-fold {
+  /* Their words get what the answer leaves over, so the whole decision is on one screen. */
+  --fo-fold: clamp(128px, calc(100dvh - 800px), 480px);
+}
+.fo-fold[data-folded] {
+  /* A whole line is the last one (Message.tsx measures it). */
+  max-height: var(--fo-cut, var(--fo-fold));
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black calc(100% - 48px), transparent);
+}
+.fo-fold[data-folded][data-frame] {
+  --fo-fold: clamp(192px, calc(100dvh - 740px), 560px);
+}
+.fo-frame {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+}
+
+.ak-message__frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
+}
+.fo-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  margin-top: 8px;
+}
+.fo-line--first {
+  margin: 0 0 16px;
+}
+.fo-soft {
+  color: var(--fo-soft);
+}
+.fo-code {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  margin-bottom: 16px;
+}
+.fo-code .fo-title {
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+
+.fo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 24px;
+}
+.fo-meta:not(:empty) {
+  margin-top: 8px;
+}
+.fo-fold[data-folded] + .fo-meta {
+  margin-top: 4px;
+}
+.fo-points {
+  margin-top: 8px;
+  padding-inline-start: 16px;
+  list-style: disc;
+  color: var(--fo-soft);
+}
+.fo-points li + li {
+  margin-top: 4px;
+}
+.fo-points li::marker {
+  color: var(--fo-faint);
+}
+.fo-earlier {
+  margin-top: 16px;
+}
+.fo-earlier__one {
+  padding: 16px 0;
+  border-top: 1px solid var(--fo-line);
+}
+.fo-earlier__who {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.fo-earlier__who span {
+  font-weight: 500;
+}
+.fo-earlier__who time {
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+}
+
+/* ── the row under something that only wants to be read ── */
+.fo-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 24px;
+  padding-block: 16px 24px;
+  background: linear-gradient(to top, var(--background) 75%, transparent);
+}
+.fo-bar .fo-verbs {
+  margin-inline-start: auto;
+}
+.fo-verbs {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+}
+
+/* ── waiting ── */
+.fo-waiting {
+  display: grid;
+  gap: 12px;
+  padding-inline: var(--fo-inset);
+}
+.fo-bone {
+  height: 14px;
+  border-radius: 4px;
+  background: var(--fo-fill-strong);
+  animation: fo-late 400ms linear 300ms backwards;
+}
+.fo-bone--big {
+  height: 22px;
+  margin-bottom: 16px;
+}
+.fo-waiting .fo-sheet {
+  margin-inline: calc(-1 * var(--fo-inset));
+  animation: fo-late 400ms linear 300ms backwards;
+}
+@keyframes fo-late {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── people ── */
+.fo-crowd {
+  min-width: 280px;
+  padding: 16px;
+}
+.fo-crowd__one {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 6px;
+}
+.fo-crowd__name {
+  display: grid;
+  line-height: 20px;
+}
+.fo-crowd__acts {
+  display: flex;
+  gap: 24px;
+  margin-top: 8px;
+  padding-inline-start: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fo-ask__text,
+  .fo-bone,
+  .fo-waiting .fo-sheet {
+    animation: none;
+  }
+}
+
+/* ── phone: the card, and the paper docked under it ── */
+@media (max-width: 640px) {
+  :root {
+    --fo-gutter: 20px;
+    --fo-inset: 20px;
+    --fo-head: 56px;
+    /* The table the cards lie on. */
+    --fo-under: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  }
+  .fo-head {
+    position: fixed;
+    background: var(--background);
+  }
+  .fo-head__go,
+  .fo-offline {
+    display: none;
+  }
+  .fo-dot {
+    width: 44px;
+    height: 44px;
+    margin-inline-start: -17px;
+  }
+  .fo-head__count {
+    min-height: 44px;
+    margin-inline-start: 0;
+    color: var(--fo-ink);
+    font-weight: 500;
+  }
+  .fo-me {
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-inline-end: -12px;
+  }
+  .fo-me__lines {
+    width: 20px;
+    height: 8px;
+    border-block: 1.5px solid var(--fo-ink);
+  }
+  .fo-main {
+    padding: calc(var(--fo-head) + 8px) 0 24px;
+  }
+  .fo-app:has(.fo-stage[data-deck]) {
+    background: var(--fo-under);
+  }
+  /* A deck: the card with the conversation, and the edge of the next one under it. */
+  .fo-stage[data-deck] {
+    position: fixed;
+    inset: var(--fo-head) 0 0;
+    background: var(--background);
+  }
+  /* Nothing lies under the last card: the paper ends with the screen. */
+  .fo-stage[data-deck="one"] .fo-dock,
+  .fo-stage[data-deck="one"] .fo-dock .fo-sheet,
+  .fo-stage[data-deck="one"] .fo-dock .fo-sheet__end {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .fo-stage[data-deck="more"] {
+    bottom: 12px;
+    border-radius: 0 0 var(--radius-card) var(--radius-card);
+    box-shadow: 0 8px 24px -12px rgb(var(--foreground-rgb) / 0.2);
+  }
+  .fo-main:has(> .fo-stage[data-deck="more"])::before {
+    content: "";
+    position: fixed;
+    inset: calc(var(--fo-head) + 12px) 16px 4px;
+    border-radius: var(--radius-card);
+    background: var(--background);
+  }
+  .fo-stage__words {
+    height: 100%;
+    padding: 4px 0 calc(var(--fo-dock, 96px) + 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .fo-fold {
+    --fo-fold: clamp(128px, calc(100dvh - var(--fo-dock, 300px) - 340px), 900px);
+  }
+  /* With a way back above it there is one line less for the letter. */
+  .fo-above ~ * .fo-fold {
+    --fo-fold: clamp(128px, calc(100dvh - var(--fo-dock, 300px) - 412px), 900px);
+  }
+  .fo-who__face {
+    position: static;
+  }
+  .fo-who__name {
+    min-height: 44px;
+  }
+  .fo-who__subject {
+    display: none;
+  }
+  .fo-who__more {
+    position: static;
+    width: 44px;
+    height: 44px;
+    margin-inline-end: -12px;
+  }
+  .fo-ask {
+    margin-top: 4px;
+  }
+  .fo-letter {
+    margin-top: 16px;
+  }
+  .fo-words {
+    font-size: var(--fo-17);
+    line-height: 27px;
+  }
+  .fo-meta .fo-text {
+    min-height: 44px;
+  }
+  .fo-stage[data-swipe]::before {
+    content: "Later";
+    position: absolute;
+    top: 30dvh;
+    left: calc(100% + 24px);
+    color: var(--fo-soft);
+    font-size: var(--fo-22);
+    font-weight: 500;
+  }
+  .fo-stage[data-swipe="done"]::before {
+    content: "Done";
+    right: calc(100% + 24px);
+    left: auto;
+  }
+  .fo-stage[data-armed]::before {
+    color: var(--fo-ink);
+  }
+  .fo-bar {
+    position: absolute;
+    inset: auto 0 0;
+    margin: 0;
+    padding: 12px 20px max(20px, env(safe-area-inset-bottom));
+    border-radius: inherit;
+    background: var(--background);
+  }
+  .fo-bar .fo-text,
+  .fo-bar .fo-button {
+    min-height: 48px;
+  }
+}

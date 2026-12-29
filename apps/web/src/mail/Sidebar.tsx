@@ -16,6 +16,7 @@ import { formatRoute, type MailboxView, sameView, VIEW_TITLES } from "../app/rou
 import type { LabelView, MailAccountView, SplitView } from "../backend/types.ts";
 import { IconChevronDown } from "../components/Icons.tsx";
 import { countLabel } from "../lib/format.ts";
+import { visibleLabels } from "./labels.ts";
 
 export interface SidebarProps {
   view: MailboxView | null;
@@ -48,14 +49,7 @@ const MORE: Mailbox[] = [
   { kind: "sys", name: "trash" },
 ];
 
-/** Labels worth listing: user labels, categories, keywords and non-system folders that are not hidden. */
-export function visibleLabels(labels: readonly LabelView[]): LabelView[] {
-  return labels
-    .filter(
-      (l) => !l.hidden && !l.pendingDelete && l.kind !== "system" && l.role !== "archive" && l.role !== "all",
-    )
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
+export { visibleLabels };
 
 /** The unread-count keys the sidebar and split tabs ask for (≤ 30, the server cap). */
 export function countKeys(splits: readonly SplitView[], labels: readonly LabelView[]): string[] {

@@ -1,0 +1,41 @@
+{
+  "name": "@akatsuki/demo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Akatsuki demo mailbox: the in-memory mail store, a curated showcase scenario with canned AI, and a Convex-shaped client. Pure TypeScript, shared by the web mock build and the mobile demo build. Never part of a production bundle.",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./classic": {
+      "types": "./src/classic/index.ts",
+      "default": "./src/classic/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@akatsuki/mail-model": "workspace:*",
+    "@akatsuki/vault": "workspace:*",
+    "@akatsuki/wire": "workspace:*",
+    "convex": "1.47.0"
+  },
+  "devDependencies": {
+    "@akatsuki/ai": "workspace:*",
+    "@akatsuki/config": "workspace:*",
+    "@akatsuki/convex": "workspace:*",
+    "@types/node": "26.6.5",
+    "typescript": "6.0.3",
+    "vite": "8.3.4",
+    "vitest": "5.0.5"
+  }
+}

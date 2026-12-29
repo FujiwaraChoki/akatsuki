@@ -125,10 +125,12 @@ export function resolveImages(
 ): string {
   const origin = safeOrigin(opts.imageOrigin);
   let out = html;
-  if (opts.showImages && origin) {
+  if (opts.showImages) {
+    // The image proxy, or a picture that is in the message itself (the same rule as the web's bodyHtml.ts).
     out = out.replace(/\sdata-akatsuki-src="([^"]*)"/g, (whole, raw: string) => {
       const url = unescapeAttr(raw);
-      return url.startsWith(`${origin}/v1/img/`) ? ` src="${escapeHtml(url)}"` : whole;
+      const ok = DATA_IMAGE.test(url) || (origin && url.startsWith(`${origin}/v1/img/`));
+      return ok ? ` src="${escapeHtml(url)}"` : whole;
     });
   }
   const inline = opts.inline ?? {};
