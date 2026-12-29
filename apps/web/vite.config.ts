@@ -35,6 +35,54 @@ function preloadFonts(): Plugin {
   };
 }
 
+/** The UI this build carries (`src/ui.ts`): unset is the current one. */
+type Ui = "current" | "focus" | "page";
+function uiOf(value: string | undefined): Ui {
+  if (!value) return "current";
+  if (value === "current" || value === "focus" || value === "page") return value;
+  throw new Error(`VITE_AKATSUKI_UI is "${value}": use focus, page or current.`);
+}
+
+/**
+ * Each UI is a lazy chunk with its own stylesheets. A build that carries one UI names that chunk in the page, so the
+ * split costs no extra round trip and no unstyled moment. Mock builds carry all of them and decide in the browser.
+ */
+function preloadUi(ui: Ui): Plugin {
+  return {
+    name: "akatsuki-preload-ui",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, ctx) {
+        const chunks = Object.values(ctx.bundle ?? {}).filter((f) => f.type === "chunk");
+        const byFile = new Map(chunks.map((c) => [c.fileName, c]));
+        const main = chunks.find((c) => c.facadeModuleId?.endsWith(`/src/ui-${ui}/index.tsx`));
+        if (!main) return [];
+        const seen = new Set<string>();
+        const css = new Set<string>();
+        const visit = (file: string) => {
+          const chunk = byFile.get(file);
+          if (!chunk || seen.has(file)) return;
+          seen.add(file);
+          for (const f of chunk.imports) visit(f);
+          for (const f of chunk.viteMetadata?.importedCss ?? []) css.add(f);
+        };
+        visit(main.fileName);
+        const link = (attrs: Record<string, string>) => ({ tag: "link", attrs, injectTo: "head" as const });
+        return [
+          ...[...css].map((f) => link({ rel: "stylesheet", crossorigin: "", href: `/${f}` })),
+          ...[...seen]
+            .filter((f) => !ctx.chunk?.imports.includes(f) && f !== ctx.chunk?.fileName)
+            .map((f) => link({ rel: "modulepreload", crossorigin: "", href: `/${f}` })),
+        ];
+      },
+    },
+  };
+}
+
+/** `pnpm dev:focus` and `pnpm dev:page` run beside `pnpm dev`; AKATSUKI_WEB_DEV_PORT moves any of them. */
+const DEMO_PORTS: Record<Ui, number> = { current: 5173, focus: 5174, page: 5175 };
+
 interface VercelHeaders {
   headers: { source: string; headers: { key: string; value: string }[] }[];
 }
@@ -54,10 +102,14 @@ function productionHeaders(): Record<string, string> {
   return headers;
 }
 
+const UI = uiOf(process.env.VITE_AKATSUKI_UI);
+const DEV_PORT = process.env.AKATSUKI_WEB_DEV_PORT;
+
 export default defineConfig(({ mode }) => ({
-  plugins: [preloadFonts()],
+  plugins: [preloadFonts(), ...(mode === "mock" ? [] : [preloadUi(UI)])],
   define: {
     __AKATSUKI_MOCK__: JSON.stringify(mode === "mock" || mode === "test"),
+    __AKATSUKI_UI__: JSON.stringify(UI),
   },
   build: {
     target: "es2023",
@@ -73,9 +125,10 @@ export default defineConfig(({ mode }) => ({
     },
   },
   server: {
-    // Better Auth's SITE_URL and DEV_ORIGINS on the local harness are http://localhost:5173 (scripts/convex-dev.mjs).
-    port: 5173,
-    strictPort: true,
+    // Better Auth's SITE_URL and DEV_ORIGINS on the local harness are http://localhost:5173 (scripts/convex-dev.mjs),
+    // so that port is not negotiable there. The demo of a new UI needs no harness and takes any free port.
+    port: DEV_PORT ? Number(DEV_PORT) : mode === "mock" ? DEMO_PORTS[UI] : 5173,
+    strictPort: mode !== "mock" || UI === "current",
   },
   preview: {
     port: Number(process.env.AKATSUKI_WEB_PORT ?? 4173),

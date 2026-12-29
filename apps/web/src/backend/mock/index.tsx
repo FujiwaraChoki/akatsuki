@@ -1,6 +1,15 @@
 // The mock backend: the same `Backend` contract as `../convex.tsx`, over `MockStore`. Used by Vitest, by the
 // Playwright smoke tests (`vite build --mode mock`) and for offline demos. Never part of a production build
 // (`__AKATSUKI_MOCK__` is false there, so the import in main.tsx is tree-shaken away).
+import {
+  base64Bytes,
+  createDemoWorker,
+  mutations as demoMutations,
+  queries as demoQueries,
+  type MockOptions,
+  MockStore,
+  type MutationName,
+} from "@akatsuki/demo/classic";
 import { waitForSendOutcome } from "@akatsuki/mail-model";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { wipeLocalData } from "../../lib/kv.ts";
@@ -9,19 +18,13 @@ import type {
   Backend,
   ListResult,
   ListViewArgs,
-  MailAccountView,
-  MessageId,
   Mutations,
   SearchArgs,
   SearchResult,
   ThreadId,
 } from "../types.ts";
-import { mockAvatars } from "./avatars.ts";
-import { mockBody } from "./data.ts";
-import { type MockOptions, MockStore } from "./store.ts";
 
-export { DEMO_OTP } from "./data.ts";
-export { MockStore } from "./store.ts";
+export { DEMO_OTP, MockStore } from "@akatsuki/demo/classic";
 
 const PAGE = 50;
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -31,6 +34,7 @@ export function createMockBackend(
 ): Backend & { store: MockStore } {
   const store = opts.store ?? new MockStore(opts);
   const x = store.extras;
+  const worker = createDemoWorker(store);
   const useVersion = () => useSyncExternalStore(store.subscribe, store.getVersion, store.getVersion);
 
   function useList(compute: () => import("../types.ts").ThreadRow[], key: string): ListResult {
@@ -40,158 +44,59 @@ export function createMockBackend(
     // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
     const all = useMemo(compute, [key, version]);
     return {
-      rows: all.slice(0, n),
-      status: n >= all.length ? "done" : "more",
+      rows: store.loading ? [] : all.slice(0, n),
+      status: store.loading ? "loading" : n >= all.length ? "done" : "more",
       loadMore: (more) => setLimit({ key, n: n + more }),
     };
   }
 
+  const run =
+    <N extends MutationName>(name: N) =>
+    async (args: Parameters<(typeof demoMutations)[N]>[1]) =>
+      demoMutations[name](store, args as never) as ReturnType<(typeof demoMutations)[N]>;
   const mutations: Mutations = {
-    apply: async (a) => store.apply(a.clientOpId, a.threadIds, a.action),
-    undo: async (a) => store.undo(a.clientOpId, a.undoClientOpId),
-    snooze: async (a) => store.snooze(a.clientOpId, a.threadIds, a.until, a.returnUnread),
-    unsnooze: async (a) => store.unsnooze(a.clientOpId, a.threadIds),
-    setReminder: async (a) => store.setReminder(a.threadId, a.at, a.condition, a.note),
-    bootstrap: async () => null,
-    updatePrefs: async (a) => store.updatePrefs(a.patch),
-    updateProfile: async (a) => {
-      store.updateProfile(a);
-    },
-    ackFailure: async (a) => store.ackFailure(a.opIds),
-    retryOp: async (a) => store.retry(a.opId, a.clientOpId),
-    setSenderPref: async (a) => {
-      store.setSenderPref(a.sender, a);
-      if (a.blocked !== undefined) {
-        if (a.blocked) x.blocked.add(a.sender);
-        else x.blocked.delete(a.sender);
-        store.emit();
-      }
-    },
-    registerDevice: async (a) => {
-      if (!x.devices.some((d) => d.deviceId === a.deviceId))
-        x.devices = [
-          ...x.devices,
-          {
-            _id: `dev${x.devices.length + 1}` as never,
-            _creationTime: store.now(),
-            deviceId: a.deviceId,
-            kind: a.kind,
-            name: a.name,
-            appVersion: a.appVersion,
-            lastSeenAt: store.now(),
-          },
-        ];
-      store.emit();
-      return null;
-    },
-    cancelReminder: async (a) => {
-      store.timers = store.timers.filter((t) => t._id !== a.timerId);
-      store.emit();
-    },
-    discardDraft: async (a) => x.discardDraft(a.clientDraftId),
-    cancelSend: async (a) => x.cancelSend(a.clientSendId),
-    rescheduleSend: async (a) => x.rescheduleSend(a.clientSendId, a.sendAt),
-    resolveUnknownSend: async (a) => x.resolveUnknown(a.clientSendId, a.resolution),
-    saveSplit: async (a) => {
-      const { splitId, ...fields } = a;
-      if (splitId) store.splits = store.splits.map((s) => (s._id === splitId ? { ...s, ...fields } : s));
-      else {
-        const id = `split${store.splits.length + 1}x` as never;
-        store.splits = [
-          ...store.splits,
-          {
-            _id: id,
-            _creationTime: store.now(),
-            order: store.splits.length,
-            labelKey: `split:${id}`,
-            ...fields,
-          },
-        ];
-      }
-      store.resplit();
-      return { splitId: (splitId ?? store.splits[store.splits.length - 1]!._id) as never };
-    },
-    removeSplit: async (a) => {
-      store.splits = store.splits.filter((s) => s._id !== a.splitId);
-      store.resplit();
-    },
-    reorderSplits: async (a) => {
-      store.splits = store.splits.map((s) => ({ ...s, order: Math.max(0, a.order.indexOf(s._id)) }));
-      store.resplit();
-    },
-    saveRule: async (a) => x.saveRule(a),
-    removeRule: async (a) => {
-      x.rules = x.rules.filter((r) => r._id !== a.ruleId);
-      store.emit();
-    },
-    saveSnippet: async (a) => x.saveSnippet(a),
-    removeSnippet: async (a) => {
-      x.snippets = x.snippets.filter((s) => s._id !== a.snippetId);
-      store.emit();
-    },
-    createLabel: async (a) => store.createLabel(a.accountId, a.name),
-    renameLabel: async (a) => store.renameLabel(a.labelId, a.name),
-    removeLabel: async (a) => store.removeLabel(a.labelId),
-    markSnippetUsed: async (a) => {
-      x.snippets = x.snippets.map((s) =>
-        s._id === a.snippetId ? { ...s, useCount: s.useCount + 1, lastUsedAt: store.now() } : s,
-      );
-      store.emit();
-    },
-    updateIdentity: async (a) => {
-      const { identityId, ...patch } = a;
-      const target = x.identities.find((i) => i._id === identityId);
-      x.identities = x.identities.map((i) =>
-        i._id === identityId
-          ? { ...i, ...patch }
-          : patch.isDefault && target && i.accountId === target.accountId
-            ? { ...i, isDefault: false }
-            : i,
-      );
-      store.emit();
-    },
-    updateAccount: async (a) => {
-      const { accountId, ...patch } = a;
-      store.accounts = store.accounts.map((acc) => (acc._id === accountId ? { ...acc, ...patch } : acc));
-      store.emit();
-    },
-    setBackfillHorizon: async (a) => {
-      store.accounts = store.accounts.map((acc) =>
-        acc._id === a.accountId ? { ...acc, backfillHorizonAt: a.horizonAt } : acc,
-      );
-      store.emit();
-    },
-    removeAccount: async (a) => {
-      store.accounts = store.accounts.map((acc) =>
-        acc._id === a.accountId ? { ...acc, status: "removing" as const } : acc,
-      );
-      store.emit();
-    },
-    saveAiSettings: async (a) => x.saveAi(a),
-    removeDevice: async (a) => {
-      x.devices = x.devices.filter((d) => d.deviceId !== a.deviceId);
-      store.emit();
-    },
-    deleteAccount: async () => {
-      store.accounts = store.accounts.map((acc) => ({ ...acc, status: "removing" as const }));
-      store.emit();
-    },
-    claimTriage: async () => [],
-    vaultEnroll: async (a) => x.vaultEnroll(a),
-    vaultApprove: async (a) => x.vaultApprove(a),
-    vaultSaveMemory: async (a) => x.vaultSaveMemory(a),
-    vaultRemoveDevice: async (a) => {
-      x.vaultDevices = x.vaultDevices.filter((d) => d.deviceId !== a.deviceId);
-      store.emit();
-    },
-    vaultForget: async () => x.vaultForget(),
-    setTriage: async (a) => {
-      for (const r of a.results) {
-        const t = store.threads.get(r.threadId);
-        if (t) t.row = { ...t.row, triage: { category: r.category, needsReply: r.needsReply } };
-      }
-      store.emit();
-    },
+    apply: run("mail:apply"),
+    undo: run("mail:undo"),
+    snooze: run("mail:snooze"),
+    unsnooze: run("mail:unsnooze"),
+    setReminder: run("mail:setReminder"),
+    bootstrap: run("me:bootstrap"),
+    updatePrefs: run("me:updatePrefs"),
+    updateProfile: run("me:updateProfile"),
+    ackFailure: run("ops:ackFailure"),
+    retryOp: run("ops:retry"),
+    setSenderPref: run("senderPrefs:set"),
+    registerDevice: run("devices:register"),
+    cancelReminder: run("mail:cancelReminder"),
+    discardDraft: run("drafts:discard"),
+    cancelSend: run("sends:cancel"),
+    rescheduleSend: run("sends:reschedule"),
+    resolveUnknownSend: run("sends:resolveUnknown"),
+    saveSplit: run("splits:save"),
+    removeSplit: run("splits:remove"),
+    reorderSplits: run("splits:reorder"),
+    saveRule: run("rules:save"),
+    removeRule: run("rules:remove"),
+    saveSnippet: run("snippets:save"),
+    removeSnippet: run("snippets:remove"),
+    createLabel: run("labels:create"),
+    renameLabel: run("labels:rename"),
+    removeLabel: run("labels:remove"),
+    markSnippetUsed: run("snippets:markUsed"),
+    updateIdentity: run("identities:update"),
+    updateAccount: run("accounts:update"),
+    setBackfillHorizon: run("accounts:setBackfillHorizon"),
+    removeAccount: run("accounts:remove"),
+    saveAiSettings: run("ai:saveSettings"),
+    removeDevice: run("devices:remove"),
+    deleteAccount: run("me:deleteAccount"),
+    claimTriage: run("ai:claimTriage"),
+    vaultEnroll: run("vault:enroll"),
+    vaultApprove: run("vault:approve"),
+    vaultSaveMemory: run("vault:saveMemory"),
+    vaultRemoveDevice: run("vault:removeDevice"),
+    vaultForget: () => run("vault:forget")({}),
+    setTriage: run("ai:setTriage"),
   };
 
   const backend: Backend & { store: MockStore } = {
@@ -211,7 +116,7 @@ export function createMockBackend(
         store.verifyOtp(email, otp);
       },
       signInSocial: async () => {
-        store.signIn("you@example.com");
+        store.signIn(store.scenario.user.email);
       },
       signOut: async () => {
         store.signOut();
@@ -224,67 +129,20 @@ export function createMockBackend(
       },
     },
     worker: {
-      async *threadBodies(threadId) {
-        const t = store.thread(threadId);
-        if (!t) throw Object.assign(new Error("not_found"), { code: "not_found" });
-        await delay(40);
-        for (const m of [...t.messages].reverse())
-          yield mockBody(m, {
-            remoteImages: !t.thread.isBulk ? m === t.messages[t.messages.length - 1] : true,
-          });
+      threadBodies: (threadId, signal) => worker.threadBodies(threadId, signal),
+      getMessage: (messageId) => worker.getMessage(messageId),
+      async getPartBlob(messageId, partId) {
+        const part = worker.part(messageId, partId);
+        return new Blob([base64Bytes(part.base64)], { type: part.mimeType });
       },
-      async getMessage(messageId: MessageId) {
-        for (const t of store.threads.values()) {
-          const m = t.messages.find((x) => x._id === messageId);
-          if (m) return mockBody(m, { remoteImages: false });
-        }
-        throw Object.assign(new Error("not_found"), { code: "not_found" });
-      },
-      async getPartBlob() {
-        return new Blob(["%PDF-1.4 mock"], { type: "application/pdf" });
-      },
-      async createLink() {
-        return "data:application/pdf;base64,JVBERi0xLjQgbW9jaw==";
-      },
-      async connectStart(provider, body) {
-        // Like the worker's callback: the account is created when the starter redeems the grant (D-395). The
-        // handle names the provider so it survives the full-page navigation back from the "provider".
-        const grant =
-          body.extraScopes?.includes("contact_photos") && body.accountId
-            ? `mock-grant-photos-${body.accountId}`
-            : `mock-grant-${provider}`;
-        const url = new URL(body.returnTo, window.location.origin);
-        url.searchParams.set("status", "pending");
-        url.searchParams.set("grant", grant);
-        return url.toString();
-      },
-      async connectComplete(grant) {
-        if (grant.startsWith("mock-grant-photos-")) {
-          // Incremental consent for contact photos (D-140): the account keeps its id and records the scopes.
-          const id = grant.slice("mock-grant-photos-".length);
-          const scopes = (a: MailAccountView) =>
-            a.provider === "graph" ? (["contacts"] as const) : (["contacts", "other_contacts"] as const);
-          store.accounts = store.accounts.map((a) =>
-            a._id === id ? { ...a, grantedScopes: [...scopes(a)] } : a,
-          );
-          store.emit();
-          return { accountId: id as AccountId, reconnected: true };
-        }
-        const provider =
-          grant === "mock-grant-google" ? "google" : grant === "mock-grant-microsoft" ? "microsoft" : null;
-        if (!provider) throw Object.assign(new Error("not_found"), { code: "not_found" });
-        const id = store.connect(
-          provider === "google" ? "gmail" : "imap",
-          provider === "google" ? "you@example.com" : "you@example.net",
-        );
-        return { accountId: id, reconnected: false };
-      },
-      async connectImap(body) {
-        await delay(200);
-        if (body.password === "wrong")
-          throw Object.assign(new Error("imap_auth_failed"), { code: "imap_auth_failed" });
-        return store.connect("imap", body.email);
-      },
+      createLink: async (messageId, partId) => worker.partUrl(messageId, partId),
+      connectStart: async (provider, body) =>
+        worker.connectUrl(provider, {
+          ...body,
+          returnTo: new URL(body.returnTo, window.location.origin).toString(),
+        }),
+      connectComplete: async (grant) => worker.connectComplete(grant),
+      connectImap: (body) => worker.connectImap(body),
       async discoverImap(email) {
         const { discoverImap } = await import("../../onboarding/imapDiscovery.ts");
         // Stands in for the worker's GET /v1/connect/imap/discover (D-396) with one known provider.
@@ -300,7 +158,7 @@ export function createMockBackend(
         return discoverImap(email, known);
       },
       async search(accountId: AccountId, q: string) {
-        return store.search(q, Date.now(), accountId).rows.map((r) => r._id);
+        return store.search(q, store.now(), accountId).rows.map((r) => r._id);
       },
       async syncAccount() {},
       async upload(file, filename) {
@@ -324,10 +182,7 @@ export function createMockBackend(
         await delay(40);
         return x.send(body);
       },
-      async avatars(emails) {
-        await delay(20);
-        return mockAvatars(emails, store.me()?.profile.prefs.contactPhotos === true);
-      },
+      avatars: (emails) => worker.avatars(emails),
     },
     api: x.api(),
     async fetchThread(threadId) {
@@ -355,15 +210,15 @@ export function createMockBackend(
     },
     useAccounts() {
       useVersion();
-      return store.accounts;
+      return store.loading ? undefined : store.accounts;
     },
     useLabels() {
       useVersion();
-      return store.labels;
+      return store.loading ? undefined : store.labels;
     },
     useSplits() {
       useVersion();
-      return store.splits;
+      return store.loading ? undefined : store.splits;
     },
     useThreadList(view: ListViewArgs | null) {
       const key = view ? JSON.stringify(view) : "none";
@@ -371,23 +226,27 @@ export function createMockBackend(
     },
     useThreadRows(ids: readonly ThreadId[]) {
       useVersion();
-      return ids.map((id) => store.threads.get(id)?.row).filter((r) => r !== undefined);
+      if (store.loading) return undefined;
+      return ids.flatMap((id) => {
+        const t = store.threads.get(id);
+        return t ? [store.view(t.row)] : [];
+      });
     },
     useThread(threadId) {
       useVersion();
-      return threadId ? store.thread(threadId) : null;
+      return threadId ? (store.loading ? undefined : store.thread(threadId)) : null;
     },
     useHome(args) {
       const version = useVersion();
       // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
       return useMemo(
-        () => (args ? store.home(args.dayStart, args.accountId) : undefined),
+        () => (args && !store.loading ? store.home(args.dayStart, args.accountId) : undefined),
         [args?.dayStart, args?.accountId, version],
       );
     },
     useUnreadCounts(keys, accountId) {
       useVersion();
-      return store.unreadCounts(keys, accountId);
+      return store.loading ? undefined : store.unreadCounts(keys, accountId);
     },
     useSearch(args: SearchArgs | null): SearchResult {
       const key = args ? JSON.stringify(args) : "none";
@@ -402,26 +261,21 @@ export function createMockBackend(
     },
     useTimers(kind) {
       useVersion();
-      return store.timers.filter((t) => t.kind === kind);
+      return store.loading ? undefined : store.timers.filter((t) => t.kind === kind);
     },
     useOpFailures() {
       useVersion();
-      return store.failures;
+      return store.loading ? undefined : store.failures;
     },
     useSenderPref(sender) {
       useVersion();
       if (!sender) return null;
-      return store.senderPrefs.get(sender) ?? null;
+      return demoQueries["senderPrefs:get"](store, { sender });
     },
     useContacts(q) {
       useVersion();
       if (q === null) return undefined;
-      const seen = new Map<string, { email: string; name?: string }>();
-      for (const t of store.threads.values())
-        for (const p of t.row.participants)
-          if (`${p.name ?? ""} ${p.email}`.toLowerCase().includes(q.toLowerCase()) && !seen.has(p.email))
-            seen.set(p.email, p.name ? { email: p.email, name: p.name } : { email: p.email });
-      return [...seen.values()].slice(0, 6);
+      return store.contacts(q);
     },
     useMutations: () => mutations,
     useConnected() {
@@ -430,23 +284,27 @@ export function createMockBackend(
     },
     useIdentities(accountId) {
       useVersion();
-      return accountId ? x.identities.filter((i) => i.accountId === accountId) : x.identities;
+      return store.loading
+        ? undefined
+        : accountId
+          ? x.identities.filter((i) => i.accountId === accountId)
+          : x.identities;
     },
     useSnippets() {
       useVersion();
-      return x.snippets;
+      return store.loading ? undefined : x.snippets;
     },
     useRules() {
       useVersion();
-      return x.rules;
+      return store.loading ? undefined : x.rules;
     },
     useDevices() {
       useVersion();
-      return x.devices;
+      return store.loading ? undefined : x.devices;
     },
     useAiSettings() {
       useVersion();
-      return x.aiSettings;
+      return store.loading ? undefined : x.aiSettings;
     },
     useVaultState(deviceId) {
       const version = useVersion();
@@ -459,49 +317,28 @@ export function createMockBackend(
       // biome-ignore lint/correctness/useExhaustiveDependencies: version is the store's change signal
       return useMemo(() => {
         if (key === null) return undefined;
-        const wanted = [
-          ...new Set(
-            key
-              .split(",")
-              .filter(Boolean)
-              .map((e) => e.toLowerCase()),
-          ),
-        ];
-        return wanted.map((email) => {
-          let name: string | undefined;
-          let receivedCount = 0;
-          for (const t of store.threads.values())
-            for (const p of t.row.participants)
-              if (p.email.toLowerCase() === email) {
-                receivedCount++;
-                name ??= p.name ?? undefined;
-              }
-          return {
-            email,
-            ...(name ? { name } : {}),
-            sentCount: 0,
-            receivedCount,
-            vip: store.senderPrefs.get(email)?.vip ?? false,
-          };
-        });
+        return store.correspondents(key.split(","));
       }, [key, version]);
     },
     useBilling() {
       useVersion();
-      return x.billing;
+      return store.loading ? undefined : x.billing;
     },
     useSends(states) {
       useVersion();
-      return x.sends.filter((s) =>
-        states ? (states as string[]).includes(s.state) : s.state !== "cancelled",
-      );
+      return store.loading
+        ? undefined
+        : x.sends.filter((s) => (states ? (states as string[]).includes(s.state) : s.state !== "cancelled"));
     },
     useDrafts() {
       useVersion();
-      return [...x.drafts.values()]
-        .map((d) => d.meta)
-        .filter((d) => d.state === "editing")
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return store.loading
+        ? undefined
+        : [...x.drafts.values()]
+            .map((d) => d.meta)
+            // Like `drafts.list` on the server: a scheduled message is still a draft at the provider.
+            .filter((d) => d.state === "editing" || d.state === "scheduled")
+            .sort((a, b) => b.updatedAt - a.updatedAt);
     },
     useReadReceipt(messageId) {
       useVersion();
@@ -510,11 +347,7 @@ export function createMockBackend(
     useSenderPrefFull(sender) {
       useVersion();
       if (!sender) return null;
-      const p = store.senderPrefs.get(sender);
-      const blocked = x.blocked.has(sender);
-      return p || blocked
-        ? { sender, allowRemoteImages: p?.allowRemoteImages ?? false, vip: p?.vip ?? false, blocked }
-        : null;
+      return demoQueries["senderPrefs:get"](store, { sender });
     },
   };
   return backend;

@@ -11,5 +11,16 @@
     "isolatedModules": true,
     "types": ["node"]
   },
-  "include": ["app", "src", "test", "app.config.ts", "vitest.config.mts", "src/types/*.d.ts"]
+  "include": [
+    "app",
+    "app-focus",
+    "app-page",
+    "ui-focus",
+    "ui-page",
+    "src",
+    "test",
+    "app.config.ts",
+    "vitest.config.mts",
+    "src/types/*.d.ts"
+  ]
 }

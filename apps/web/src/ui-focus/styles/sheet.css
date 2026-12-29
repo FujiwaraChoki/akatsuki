@@ -1,0 +1,570 @@
+/* The paper: the only raised surface there is. */
+
+.fo-sheet {
+  position: relative;
+  margin-top: 24px;
+  border-radius: var(--radius-card);
+  background: var(--fo-paper);
+  box-shadow: var(--fo-shadow);
+}
+.fo-sheet--blank {
+  height: 416px;
+}
+.fo-sheet[data-dropping] {
+  outline: 2px solid var(--fo-ink);
+  outline-offset: 4px;
+}
+.fo-sheet__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 32px;
+  padding: 20px var(--fo-inset) 0;
+}
+.fo-sheet__head > .fo-text {
+  min-width: 0;
+}
+.fo-sheet__versions {
+  display: flex;
+  flex: none;
+  margin-inline-end: -6px;
+}
+
+/* ── the text ── */
+.fo-sheet__text {
+  position: relative;
+  min-height: 224px;
+  padding: 8px var(--fo-inset) 0;
+}
+.fo-text-box {
+  position: relative;
+}
+.fo-editor {
+  min-height: 168px;
+  outline: none;
+  color: var(--fo-ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fo-app .fo-editor:focus-visible {
+  outline: none;
+}
+.fo-editor > * {
+  margin: 0;
+}
+.fo-editor > * + * {
+  margin-top: 16px;
+}
+.fo-editor--leaving {
+  position: absolute;
+  inset: 0 0 auto;
+  pointer-events: none;
+}
+.fo-editor ul,
+.fo-editor ol {
+  padding-inline-start: 24px;
+  list-style: disc;
+}
+.fo-editor ol {
+  list-style: decimal;
+}
+.fo-editor li > p {
+  margin: 0;
+}
+.fo-editor blockquote {
+  padding-inline-start: 24px;
+  color: var(--fo-soft);
+}
+.fo-editor h1,
+.fo-editor h2,
+.fo-editor h3 {
+  font-size: var(--fo-17);
+  font-weight: 500;
+}
+.fo-editor pre,
+.fo-editor code {
+  font: 400 var(--fo-13) / 24px var(--font-mono);
+}
+.fo-editor strong {
+  font-weight: 500;
+}
+.fo-editor a,
+.fo-editor .ak-message-url {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--fg-border-hover);
+  text-underline-offset: 3px;
+}
+.fo-editor .fo-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--fo-faint);
+  pointer-events: none;
+}
+/* A slot to fill in. The brackets stay in the text, but only the word shows. */
+.fo-blank {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--fo-fill-strong);
+  box-shadow: inset 0 -1px 0 var(--fg-border-hover);
+  cursor: pointer;
+}
+.fo-blank--on {
+  background: rgb(var(--foreground-rgb) / 0.16);
+  box-shadow: inset 0 -1px 0 var(--fo-ink);
+}
+.fo-blank--on::selection {
+  background: transparent;
+}
+/* No box of its own: the line stays as high as its neighbours. */
+.fo-blank__edge {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  font-size: 0;
+  line-height: 0;
+}
+.fo-old {
+  color: rgb(var(--foreground-rgb) / 0.35);
+  transition: color var(--fo-settle) linear;
+}
+.fo-fresh {
+  animation: fo-fresh var(--fo-settle) var(--ease-out);
+}
+@keyframes fo-fresh {
+  from {
+    color: rgb(var(--foreground-rgb) / 0.2);
+  }
+}
+.fo-sheet__wait {
+  position: absolute;
+  color: var(--fo-faint);
+}
+.fo-sheet__lost {
+  display: grid;
+  gap: 4px;
+  min-height: 168px;
+  align-content: start;
+}
+.fo-sheet__lost-actions {
+  display: flex;
+  gap: 24px;
+  margin-top: 12px;
+}
+
+.fo-files {
+  padding: 8px var(--fo-inset) 0;
+}
+.fo-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+.fo-file__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fo-file .fo-icon {
+  margin-inline-start: auto;
+  margin-inline-end: -6px;
+}
+.fo-sheet__note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  padding: 8px var(--fo-inset);
+  color: var(--fo-soft);
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+
+/* ── the three stances ── */
+.fo-stances {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 32px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 var(--fo-inset);
+  border: 0;
+}
+.fo-stance {
+  gap: 8px;
+  animation: fo-fade 200ms linear;
+}
+.fo-stance[aria-pressed="true"] {
+  color: var(--fo-ink);
+}
+.fo-stance[aria-pressed="true"] .fo-text__label {
+  text-decoration-color: currentColor;
+}
+
+/* ── say what to change ── */
+.fo-say {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  margin: 12px 24px 0;
+  padding: 0 8px 0 16px;
+  border-radius: var(--radius-xl);
+  background: var(--fo-fill);
+  transition: background-color var(--duration-quick) linear;
+}
+.fo-say:hover,
+.fo-say:focus-within {
+  background: var(--fo-fill-strong);
+}
+.fo-say > .fo-text {
+  padding-inline: 8px;
+}
+.fo-say__error {
+  position: absolute;
+  top: 100%;
+  left: 16px;
+  color: var(--fo-soft);
+}
+.fo-say:has(.fo-say__error) {
+  margin-bottom: 24px;
+}
+.fo-dialog__text + .fo-say,
+.fo-title + .fo-say {
+  margin: 24px 0 0;
+}
+.fo-format {
+  display: flex;
+  gap: 4px;
+  height: 48px;
+  align-items: center;
+  margin: 12px 0 0;
+  padding-inline: calc(var(--fo-inset) - 6px);
+}
+
+/* ── the last row ── */
+.fo-sheet__end {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin-top: 16px;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: var(--fo-paper);
+}
+.fo-sheet__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-top: 16px;
+  padding: 0 24px 24px var(--fo-inset);
+}
+/* What scrolls under the end fades into it instead of being cut. Text that is all there is not dimmed. */
+.fo-sheet__end::before {
+  content: "";
+  position: absolute;
+  inset: -48px 0 100%;
+  background: linear-gradient(to top, var(--fo-paper) 16px, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.fo-sheet[data-under] .fo-sheet__end::before {
+  opacity: 1;
+}
+.fo-sheet__own {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fo-hand {
+  margin-inline-end: 12px;
+}
+.fo-sheet__go {
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  margin-inline-start: auto;
+}
+.fo-sheet__under {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  min-height: 32px;
+  margin: 8px var(--fo-inset) 0;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+.fo-sheet__under[data-problem] > :first-child {
+  color: var(--fo-ink);
+}
+.fo-sheet__saved {
+  margin-inline-start: auto;
+}
+
+/* ── fields ── */
+.fo-fields {
+  flex: 1;
+  min-width: 0;
+}
+.fo-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--fo-line);
+}
+.fo-row:last-child {
+  border-bottom: 0;
+}
+.fo-row__label {
+  flex: none;
+  width: 56px;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+}
+.fo-row__more {
+  display: flex;
+  gap: 16px;
+  margin-inline-start: auto;
+}
+.fo-row--quiet .fo-text,
+.fo-row--quiet > span {
+  font-size: var(--fo-13);
+}
+.fo-people__list {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  padding-block: 7px;
+}
+.fo-people__list .fo-field {
+  flex: 1;
+  width: auto;
+  min-width: 96px;
+}
+.fo-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.fo-person__drop {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--fo-faint);
+  cursor: pointer;
+}
+.fo-person__drop:hover {
+  background: var(--fo-fill-strong);
+  color: var(--fo-ink);
+}
+.fo-people__choices {
+  top: 100%;
+  left: 60px;
+  z-index: 30;
+  min-width: 320px;
+  padding: 8px;
+}
+
+.fo-dock__grab {
+  display: none;
+}
+
+/* ── low windows: the same page, drawn together ── */
+@media (max-height: 820px) and (min-width: 641px) {
+  .fo-sheet {
+    margin-top: 16px;
+  }
+  .fo-sheet__head {
+    padding-top: 12px;
+  }
+  .fo-sheet__text {
+    min-height: 144px;
+    padding-top: 4px;
+  }
+  .fo-sheet__end {
+    margin-top: 8px;
+  }
+  .fo-say,
+  .fo-format {
+    height: 44px;
+    margin-top: 8px;
+  }
+  .fo-sheet__foot {
+    margin-top: 12px;
+    padding-bottom: 16px;
+  }
+}
+/* A strip of a window: only Send stays. */
+@media (max-height: 520px) and (min-width: 641px) {
+  .fo-sheet__end {
+    position: static;
+  }
+  .fo-sheet__foot {
+    position: sticky;
+    bottom: 0;
+    background: var(--fo-paper);
+    border-radius: inherit;
+  }
+}
+
+/* ── phone ── */
+@media (max-width: 640px) {
+  .fo-sheet,
+  .fo-dock .fo-sheet {
+    margin-top: 0;
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+  }
+  .fo-dock {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    max-height: 100%;
+    border-radius: var(--radius-card);
+    background: var(--fo-paper);
+    box-shadow: var(--fo-shadow);
+    transition: transform 240ms var(--fo-ease);
+  }
+  .fo-dock .fo-sheet {
+    border-radius: 0 0 var(--radius-card) var(--radius-card);
+    box-shadow: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .fo-dock__veil {
+    position: absolute;
+    inset: 0;
+    z-index: 29;
+    background: var(--fo-veil);
+    animation: fo-fade 200ms linear;
+  }
+  .fo-dock__grab {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 100%;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: none;
+    touch-action: none;
+    cursor: grab;
+  }
+  .fo-dock__grab::before {
+    content: "";
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--fg-border);
+  }
+  .fo-sheet__head {
+    padding-top: 4px;
+  }
+  .fo-sheet__text {
+    min-height: 0;
+  }
+  .fo-editor {
+    min-height: 96px;
+    font-size: var(--fo-17);
+    line-height: 26px;
+  }
+  .fo-dock[data-full] .fo-editor {
+    min-height: 200px;
+  }
+  /* The peek: the first lines, the stances and Send. */
+  .fo-dock:not([data-full]) .fo-sheet__head,
+  .fo-dock:not([data-full]) .fo-say,
+  .fo-dock:not([data-full]) .fo-format,
+  .fo-dock:not([data-full]) .fo-files,
+  .fo-dock:not([data-full]) .fo-sheet__own,
+  .fo-dock:not([data-full]) .fo-sheet__under {
+    display: none;
+  }
+  .fo-dock:not([data-full]) .fo-sheet__text {
+    /* A greeting and two lines. */
+    max-height: 104px;
+    overflow: hidden;
+    mask-image: linear-gradient(to bottom, black 60%, transparent);
+  }
+  .fo-sheet__end {
+    margin-top: 4px;
+  }
+  .fo-stances {
+    flex-wrap: nowrap;
+    column-gap: 24px;
+    min-height: 44px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 20px;
+  }
+  .fo-stance {
+    flex: none;
+    min-height: 44px;
+    scroll-snap-align: start;
+  }
+  .fo-say {
+    margin-inline: 8px;
+    padding-inline-start: 12px;
+  }
+  .fo-say .fo-field {
+    font-size: 16px;
+  }
+  .fo-sheet__foot {
+    margin-top: 4px;
+    padding: 8px 20px max(20px, env(safe-area-inset-bottom));
+  }
+  .fo-dock .fo-sheet__go {
+    flex: 1;
+    justify-content: space-between;
+    gap: 20px;
+  }
+  .fo-sheet__foot .fo-text {
+    min-height: 48px;
+  }
+  .fo-sheet__foot .fo-button {
+    height: 48px;
+    font-size: var(--fo-17);
+  }
+  .fo-split .fo-send {
+    padding-inline: 24px 20px;
+  }
+  .fo-dock .fo-sheet__under {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .fo-people__choices {
+    left: 0;
+    right: 0;
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fo-fresh,
+  .fo-stance,
+  .fo-dock__veil {
+    animation: none;
+  }
+  .fo-old,
+  .fo-dock {
+    transition: none;
+  }
+}

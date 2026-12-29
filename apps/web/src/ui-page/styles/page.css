@@ -1,0 +1,525 @@
+/* The page: the date, today, the days before, the margins, and lists of conversations. */
+
+/* ───────────── what stands on every screen ───────────── */
+
+.pa-top {
+  position: absolute;
+  z-index: 10;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 80px;
+  padding: 0 32px;
+}
+.pa-top__home {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: -11px;
+}
+.pa-top__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+  background: var(--ak-dot, var(--accent));
+}
+.pa > .pa-top__dot {
+  position: absolute;
+  top: 35px;
+  left: 32px;
+}
+.pa-top__nav {
+  display: flex;
+  gap: 24px;
+  font-size: 14px;
+}
+.pa .pa-top__nav [aria-current] {
+  color: var(--pa-full);
+}
+.pa-top__date {
+  display: none;
+}
+
+/* ───────────── the column ───────────── */
+
+.pa-page {
+  position: relative;
+  width: var(--pa-col);
+  margin-left: var(--pa-left);
+  padding: 112px 0 280px;
+}
+.pa-date {
+  margin-bottom: 48px;
+  font-family: var(--pa-serif);
+}
+.pa-date__day {
+  display: block;
+  margin-left: -2px;
+  font-size: var(--pa-day);
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.pa-date__rest {
+  display: block;
+  margin-top: 8px;
+  color: var(--pa-faint);
+  font-size: var(--pa-past);
+  line-height: var(--pa-past-lh);
+}
+.pa-conditions {
+  margin: -16px 0 40px;
+  color: var(--pa-soft);
+}
+
+.pa-today {
+  position: relative;
+}
+.pa-p {
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+  letter-spacing: -0.005em;
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}
+.pa-p + .pa-p,
+.pa-today + .pa-p {
+  margin-top: 32px;
+}
+.pa-p--wait {
+  color: var(--pa-faint);
+  animation: pa-ink 600ms 400ms var(--ease-out) both;
+}
+.pa-aside {
+  color: var(--pa-faint);
+}
+.pa-today > .pa-aside {
+  margin-top: 32px;
+}
+
+/* ───────────── a sentence ───────────── */
+
+.pa-ink--full {
+  color: var(--pa-full);
+}
+.pa-ink--soft {
+  color: var(--pa-soft);
+}
+.pa-ink--faint {
+  color: var(--pa-faint);
+}
+.pa-s,
+.pa-dims {
+  transition: color 180ms var(--ease-out);
+}
+.pa-today .pa-s {
+  animation: pa-ink 420ms var(--ease-out);
+}
+.pa .pa-s:focus-visible,
+.pa .pa-s__group:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+  box-decoration-break: clone;
+}
+.pa-s__group {
+  color: inherit;
+  text-underline-offset: 0.16em;
+}
+.pa-s__group--long,
+.pa-p--past .pa-s__group {
+  text-decoration-color: transparent;
+}
+.pa-s__group[data-on] {
+  color: var(--pa-full);
+  text-decoration-color: currentColor;
+}
+
+.pa-s__rest {
+  color: var(--pa-soft);
+  transition: color 180ms var(--ease-out);
+}
+.pa-s:hover .pa-s__rest,
+.pa-s[data-open] .pa-s__rest {
+  color: inherit;
+}
+
+/* The one under the pointer comes forward, the rest steps back. */
+@media (hover: hover) {
+  .pa-page:not([data-still]) .pa-s:hover,
+  .pa-page:not([data-still]) .pa-s__group:hover {
+    color: var(--pa-full);
+    text-decoration-color: currentColor;
+  }
+  .pa-page:not([data-open], [data-list], [data-still]) .pa-p:has(a.pa-s:hover) .pa-s:not(:hover),
+  .pa-page:not([data-open], [data-list], [data-still]) .pa-today:has(a.pa-s:hover) .pa-p:not(:hover) .pa-s {
+    color: rgb(var(--foreground-rgb) / 0.45);
+  }
+}
+
+/* Something is open: everything else goes pale and stays where it is. */
+.pa-page[data-open] .pa-dims:not([data-open]),
+.pa-page[data-open] .pa-dims:not([data-open]) *,
+.pa-page[data-list]:not([data-open]) .pa-p > .pa-dims,
+.pa:has(.pa-line[data-asking]) .pa-page:not([data-open]) .pa-dims,
+.pa:has(.pa-line[data-asking]) .pa-page:not([data-open]) .pa-dims *,
+.pa-page[data-list]:not([data-open]) .pa-date,
+.pa-page[data-list]:not([data-open]) .pa-date *,
+.pa-page[data-list]:not([data-open]) .pa-pastday__title {
+  color: var(--pa-away);
+  text-decoration-color: transparent;
+}
+.pa-page[data-list] .pa-p--aside .pa-s__group:not([data-on]) {
+  text-decoration-color: var(--fg-border-subtle);
+}
+.pa-page[data-open] .pa-dims .pa-button {
+  background: none;
+}
+.pa-page[data-open] a.pa-s[data-open] {
+  color: var(--pa-full);
+}
+@media (hover: hover) {
+  .pa-page[data-open] a.pa-dims:not([data-open]):hover,
+  .pa-page[data-open] .pa-dims:not([data-open]) .pa-entry__link:hover *,
+  .pa-page[data-open] .pa-dims button:hover {
+    color: var(--pa-soft);
+  }
+}
+
+/* ───────────── the margins ───────────── */
+
+.pa-margin {
+  position: absolute;
+  right: calc(100% + var(--pa-gap));
+  width: var(--pa-margin-left);
+  color: var(--pa-faint);
+  font: 400 var(--pa-note) / var(--pa-note-lh) var(--pa-sans);
+  letter-spacing: 0;
+  text-align: right;
+  white-space: nowrap;
+  /* `top` is the middle of the line; this puts the note on its baseline. */
+  transform: translateY(calc(-50% + 3px));
+  animation: pa-ink 420ms var(--ease-out);
+}
+/* A plan has the page to itself; its margins say nothing about it. */
+.pa:has(.pa-line[data-asking]) .pa-page:not([data-open]) .pa-margin {
+  visibility: hidden;
+}
+.pa-margin--state {
+  color: var(--pa-soft);
+}
+.pa-margin__undo {
+  color: var(--pa-full);
+}
+.pa-margin .pa-word {
+  min-height: 24px;
+}
+@media (max-width: 1019px) {
+  .pa-margin {
+    position: static;
+    display: inline;
+    transform: none;
+    margin-right: 0.5em;
+  }
+  /* Only what the person did themselves is worth breaking a paragraph for. */
+  .pa-margin[data-spare] {
+    display: none;
+  }
+}
+
+/* ───────────── behind a few words ───────────── */
+
+.pa-behind {
+  padding: 16px 0 24px;
+  font: 400 var(--pa-body) / var(--pa-body-lh) var(--pa-sans);
+  letter-spacing: 0;
+}
+.pa-entry__line {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  min-height: 40px;
+}
+.pa-entry__link {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 16px;
+  min-width: 0;
+  padding: 7px 0;
+}
+.pa-entry__who {
+  flex: 0 0 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pa-entry__what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pa-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-entry__link:hover .pa-entry__what,
+.pa-entry__line[data-open] .pa-entry__what {
+  color: var(--pa-full);
+}
+.pa-entry__end {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 16px;
+}
+.pa-entry__date {
+  min-width: 52px;
+  color: var(--pa-faint);
+  font-size: var(--pa-note);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.pa-entry__end .pa-word {
+  font-size: var(--pa-note);
+}
+.pa-entry--kept .pa-entry__who,
+.pa-entry--kept .pa-entry__what {
+  color: var(--pa-faint);
+}
+.pa-entry--kept .pa-word {
+  color: var(--pa-full);
+}
+.pa-behind > .pa-acts {
+  margin-top: 16px;
+}
+
+/* ───────────── the days before ───────────── */
+
+.pa-days {
+  margin-top: 96px;
+}
+.pa-pastday + .pa-pastday {
+  margin-top: 48px;
+}
+.pa-pastday__title {
+  margin-bottom: 8px;
+  color: var(--pa-faint);
+  font: 400 var(--pa-past) / var(--pa-past-lh) var(--pa-serif);
+}
+.pa-p--past {
+  position: relative;
+  font-size: var(--pa-past);
+  line-height: var(--pa-past-lh);
+  letter-spacing: 0;
+}
+.pa-p--past .pa-margin {
+  display: none;
+}
+
+/* ───────────── swiped on a phone ───────────── */
+
+.pa-swiped {
+  display: flex;
+  gap: 24px;
+  padding: 4px 0 12px;
+  font: 400 var(--pa-body) / var(--pa-body-lh) var(--pa-sans);
+  letter-spacing: 0;
+  animation: pa-ink 180ms var(--ease-out);
+}
+
+/* ───────────── results ───────────── */
+
+.pa-results__title {
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+  letter-spacing: -0.005em;
+  text-wrap: pretty;
+}
+.pa-results__head {
+  margin-bottom: 48px;
+}
+.pa-results__note {
+  margin-top: 8px;
+  color: var(--pa-soft);
+}
+.pa-results__query {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 16px;
+  color: var(--pa-soft);
+  font-size: 14px;
+}
+.pa-results__query .pa-field {
+  min-width: 8ch;
+  height: 1.3em;
+  line-height: 1.3em;
+  overflow: hidden;
+  color: var(--pa-faint);
+  text-overflow: ellipsis;
+}
+.pa-results__query .pa-field:focus {
+  color: var(--pa-full);
+}
+.pa-results__none {
+  display: grid;
+  gap: 8px;
+  color: var(--pa-soft);
+}
+.pa-results__back {
+  margin-top: 40px;
+}
+.pa-nothing .pa-p {
+  margin-top: 12px;
+}
+.pa-keys {
+  columns: 3;
+  column-gap: 48px;
+  margin: 24px 0 0;
+  font-size: 14px;
+}
+.pa-keys__group {
+  break-inside: avoid;
+}
+/* A margin, unlike padding, goes away at the top of a column. */
+.pa-keys__group + .pa-keys__group {
+  margin-top: 20px;
+}
+.pa-keys__title {
+  margin-bottom: 4px;
+  color: var(--pa-faint);
+}
+.pa-keys dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 0;
+  line-height: 22px;
+}
+.pa-keys dd {
+  margin: 0;
+  color: var(--pa-faint);
+  white-space: nowrap;
+}
+@media (max-width: 1019px) {
+  .pa-keys {
+    columns: 2;
+  }
+}
+
+/* ───────────── phone ───────────── */
+
+@media (max-width: 720px) {
+  .pa-top {
+    position: fixed;
+    height: calc(52px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 20px 0;
+    background: var(--background);
+  }
+  .pa-top__nav {
+    gap: 12px;
+  }
+  .pa-top__nav .pa-word {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+  .pa-top__nav .pa-word:last-child {
+    justify-content: flex-end;
+  }
+  .pa-top__home {
+    width: 44px;
+    height: 44px;
+    margin-left: -17px;
+  }
+  .pa-top__date {
+    display: block;
+    flex: 1;
+    overflow: hidden;
+    color: var(--pa-soft);
+    font: 400 17px / 24px var(--pa-serif);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(6px);
+    transition:
+      opacity 200ms var(--ease-out),
+      transform 200ms var(--pa-ease);
+  }
+  .pa-top[data-far] .pa-top__date {
+    opacity: 1;
+    transform: none;
+  }
+  .pa-page {
+    width: auto;
+    margin: 0;
+    padding: calc(76px + env(safe-area-inset-top)) 20px 180px;
+  }
+  .pa-date {
+    margin-bottom: 32px;
+  }
+  .pa-p + .pa-p {
+    margin-top: 24px;
+  }
+  .pa-days {
+    margin-top: 72px;
+  }
+  .pa-pull {
+    position: fixed;
+    z-index: 5;
+    top: calc(60px + env(safe-area-inset-top));
+    left: 20px;
+    color: var(--pa-faint);
+    font-size: var(--pa-note);
+  }
+  .pa .pa-pull {
+    margin: 0;
+  }
+  .pa-entry__line {
+    gap: 12px;
+    padding: 8px 0;
+  }
+  .pa-entry__link {
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+  }
+  .pa-entry__who {
+    flex: none;
+    max-width: 100%;
+  }
+  .pa-entry__what {
+    flex: none;
+    width: 100%;
+  }
+  .pa-word {
+    min-height: 44px;
+  }
+  /* The word sits in a line of the paragraph, so its reach grows without moving the line. */
+  .pa-margin .pa-word {
+    position: relative;
+    min-height: 0;
+    line-height: 1;
+  }
+  .pa-margin .pa-word::after {
+    position: absolute;
+    inset: -16px -10px;
+    content: "";
+  }
+  .pa-keys {
+    columns: 1;
+  }
+  .pa-swiped {
+    gap: 28px;
+  }
+}
+
+/* A sentence is swiped to the side; without this the browser takes the gesture for itself. It has to be on
+   the paragraph, since touch-action does nothing on inline text. An open conversation may pan sideways. */
+.pa-page:not([data-open]) .pa-today {
+  touch-action: pan-y pinch-zoom;
+}
+
+/* Nobody needs you: the rest of the page can wait below. */
+.pa-page[data-free] .pa-days {
+  margin-top: max(96px, 32dvh);
+}

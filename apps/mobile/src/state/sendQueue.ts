@@ -33,6 +33,7 @@ export function toDraftContent(state: ComposeState): DraftContent {
   const { inReplyToMessageId, forwardOfMessageId, ...d } = draftContent(state);
   return {
     ...d,
+    attachments: d.attachments as DraftContent["attachments"],
     accountId: d.accountId as Id<"mailAccounts">,
     ...(inReplyToMessageId ? { inReplyToMessageId: inReplyToMessageId as Id<"messages"> } : {}),
     ...(forwardOfMessageId ? { forwardOfMessageId: forwardOfMessageId as Id<"messages"> } : {}),
@@ -58,9 +59,23 @@ export interface SendOptions {
   sendAt?: number;
   /** Immediate sends report the final result, never the worker's acceptance or a local countdown. */
   onOutcome?: (result: SendResult) => void;
+  /** Every change of the send, for screens that show it themselves. */
+  onPhase?: (phase: SendPhase) => void;
+  /** No toasts while it goes well: the screen shows the send and its Undo. Failures are still shown. */
+  quiet?: boolean;
+  /** Where Undo and "Open draft" bring the message back. Default: the composer route. */
+  onReopen?: (clientDraftId: string) => void;
+  /** The draft's version at the provider when it is not yet known: a save under way, or a send taken back. */
+  baseVersion?: () => Promise<number>;
 }
 
-export function startSend(state: ComposeState, opts: SendOptions): void {
+/** What a screen can do with a send that is under way. */
+export interface SendHandle {
+  clientSendId: string;
+  undo: () => void;
+}
+
+export function startSend(state: ComposeState, opts: SendOptions): SendHandle {
   const clientSendId = newClientId();
   const toastId = `send:${clientSendId}`;
   const later = opts.sendAt !== undefined;
@@ -68,6 +83,7 @@ export function startSend(state: ComposeState, opts: SendOptions): void {
   let ticker: ReturnType<typeof setInterval> | null = null;
   let cancelling: Promise<void> | undefined;
   const describe = (at: number) => describeTime(at, Date.now(), opts.timeZone);
+  const reopen = opts.onReopen ?? reopenCompose;
 
   const render = () => {
     const now = Date.now();
@@ -79,31 +95,34 @@ export function startSend(state: ComposeState, opts: SendOptions): void {
       phase.kind === "cancelled" ||
       phase.kind === "too_late" ||
       phase.kind === "failed";
-    showToast({
-      id: toastId,
-      text,
-      tone: phase.kind === "failed" || phase.kind === "unknown" ? "error" : "default",
-      durationMs: terminal
-        ? phase.kind === "failed" || phase.kind === "unknown"
-          ? 0
-          : 3000
-        : phase.kind === "scheduled" && phase.later
-          ? 10_000
-          : 0,
-      actions: undoable
-        ? [{ label: "Undo", run: undo }]
-        : phase.kind === "failed" || phase.kind === "unknown"
-          ? [
-              {
-                label: "Open draft",
-                run: () => {
-                  dismissToast(toastId);
-                  reopenCompose(state.clientDraftId);
+    const trouble = phase.kind === "failed" || phase.kind === "unknown" || phase.kind === "too_late";
+    if (opts.quiet && !trouble) dismissToast(toastId);
+    else
+      showToast({
+        id: toastId,
+        text,
+        tone: phase.kind === "failed" || phase.kind === "unknown" ? "error" : "default",
+        durationMs: terminal
+          ? phase.kind === "failed" || phase.kind === "unknown"
+            ? 0
+            : 3000
+          : phase.kind === "scheduled" && phase.later
+            ? 10_000
+            : 0,
+        actions: undoable
+          ? [{ label: "Undo", run: undo }]
+          : phase.kind === "failed" || phase.kind === "unknown"
+            ? [
+                {
+                  label: "Open draft",
+                  run: () => {
+                    dismissToast(toastId);
+                    reopen(state.clientDraftId);
+                  },
                 },
-              },
-            ]
-          : [],
-    });
+              ]
+            : [],
+      });
     if (phase.kind !== "scheduled" && ticker) {
       clearInterval(ticker);
       ticker = null;
@@ -121,13 +140,14 @@ export function startSend(state: ComposeState, opts: SendOptions): void {
       return;
     phase = sendReducer(phase, e);
     render();
+    opts.onPhase?.(phase);
     const result = phase.kind;
     if (result !== "sent" && result !== "failed" && result !== "cancelled" && result !== "unknown") return;
     opts.onOutcome?.(result);
     if (result === "sent") {
       haptics.success();
       void kvDelete(composeKey(state.clientDraftId)).catch(() => {});
-    } else if (result === "cancelled") reopenCompose(state.clientDraftId);
+    } else if (result === "cancelled") reopen(state.clientDraftId);
     else haptics.warning();
   };
 
@@ -151,11 +171,12 @@ export function startSend(state: ComposeState, opts: SendOptions): void {
   const draft = toDraftContent(state);
   saveLocalCompose(state)
     .catch(() => {})
-    .then(() =>
+    .then(() => opts.baseVersion?.() ?? state.baseVersion)
+    .then((baseVersion) =>
       requireWorker().send({
         clientSendId,
         clientDraftId: state.clientDraftId,
-        baseVersion: state.baseVersion,
+        baseVersion,
         draft,
         ...(later ? { sendAt: opts.sendAt } : {}),
         undoSeconds: opts.undoSeconds,
@@ -190,4 +211,6 @@ export function startSend(state: ComposeState, opts: SendOptions): void {
       if (isSendUnconfirmed(err)) dispatch({ type: "outcome", result: "unknown" });
       else dispatch({ type: "error", message: `Not sent. ${errorText(err)}` });
     });
+
+  return { clientSendId, undo };
 }

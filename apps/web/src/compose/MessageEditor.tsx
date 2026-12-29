@@ -43,7 +43,7 @@ function inlineRule(pattern: RegExp, type: MarkType) {
 }
 
 // Bare URLs remain editable as text even while the user changes their destination.
-function bareLinks({ doc }: EditorState) {
+export function bareLinks({ doc }: EditorState) {
   const links: Decoration[] = [];
   doc.descendants((node, pos, parent) => {
     if (
@@ -85,7 +85,8 @@ const codeFence: Command = (state, dispatch) => {
   return true;
 };
 
-const plugins = [
+/** History, Markdown input rules and keys: what every editor over this schema needs. */
+export const plugins = [
   history(),
   inputRules({
     rules: [
@@ -128,7 +129,7 @@ function createState(body: string, atEnd = false) {
   });
 }
 
-function formattedSlice(text: string) {
+export function formattedSlice(text: string) {
   if (!text.trim()) return null;
   const slice = markdownSlice(text);
   const first = slice.content.firstChild;

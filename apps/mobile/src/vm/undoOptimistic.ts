@@ -21,9 +21,11 @@ interface Remembered {
 
 const MAX_AGE_MS = 60_000;
 const remembered = new Map<string, Remembered>();
+/** Being undone right now: kept however long the answer takes (offline). */
+const undoing = new Set<string>();
 
 function prune(now: number) {
-  for (const [k, v] of remembered) if (now - v.at > MAX_AGE_MS) remembered.delete(k);
+  for (const [k, v] of remembered) if (now - v.at > MAX_AGE_MS && !undoing.has(k)) remembered.delete(k);
 }
 
 /** Captures the cached rows of `threadIds` before an action changes them (call inside the optimistic update). */
@@ -48,7 +50,10 @@ export function rememberForUndo(
   remembered.set(clientOpId, { action, rows: [...rows.values()], at: now });
 }
 
+/** Call when the undo was answered. Until then its rows are needed: Convex runs its optimistic update again on top of
+ * every result that arrives, for example the answer for the other mailbox of the same gesture. */
 export function forgetUndo(clientOpId: string): void {
+  undoing.delete(clientOpId);
   remembered.delete(clientOpId);
 }
 
@@ -62,6 +67,7 @@ export function undoOptimisticUpdate(opts: {
   return (localStore: OptimisticLocalStore, args: { undoClientOpId: string }): void => {
     const entry = remembered.get(args.undoClientOpId);
     if (!entry) return;
+    undoing.add(args.undoClientOpId);
     const inverses = new Map<string, ThreadAction>();
     const validRows: Row[] = [];
     for (const row of entry.rows) {
@@ -101,6 +107,5 @@ export function undoOptimisticUpdate(opts: {
         localStore.setQuery(MAIL_QUERIES.listThreads, qArgs, { ...value, page });
       }
     }
-    remembered.delete(args.undoClientOpId);
   };
 }

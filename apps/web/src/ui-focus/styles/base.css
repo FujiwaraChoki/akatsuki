@@ -1,0 +1,142 @@
+/* Akatsuki Focus: scale, surfaces and type. Colours come only from @akatsuki/tokens (test/focus-styles.test.ts).
+   Type: 13 / 15 / 17 / 22 / 34, weights 400 and 500. Spacing: multiples of 8, halves for tight pairs. */
+:root {
+  --fo-13: 13px;
+  --fo-15: 15px;
+  --fo-17: 17px;
+  --fo-22: 22px;
+  --fo-34: 34px;
+
+  --fo-gutter: 40px;
+  --fo-column: 720px;
+  /* What the paper adds around its text. Words on the page get the same inset, so both share one left edge. */
+  --fo-inset: 40px;
+  --fo-head: 72px;
+
+  --fo-ink: var(--foreground);
+  --fo-soft: var(--fg-tertiary);
+  --fo-faint: var(--fg-muted);
+  --fo-line: var(--fg-border-subtle);
+  --fo-paper: var(--background);
+  /* Menus and dialogs. In the dark there are no shadows, so what floats is lighter than the paper under it. */
+  --fo-float: var(--background);
+  --fo-fill: var(--fg-surface);
+  --fo-fill-strong: var(--fg-surface-strong);
+  --fo-shadow:
+    0 0 0 1px rgb(var(--foreground-rgb) / 0.06), 0 1px 2px rgb(var(--foreground-rgb) / 0.05),
+    0 16px 48px -16px rgb(var(--foreground-rgb) / 0.2);
+  --fo-shadow-pop:
+    0 0 0 1px rgb(var(--foreground-rgb) / 0.08), 0 16px 40px -12px rgb(var(--foreground-rgb) / 0.28);
+  --fo-veil: rgb(var(--background-rgb) / 0.72);
+
+  --fo-rise: 280ms;
+  --fo-quick: 140ms;
+  --fo-settle: 320ms;
+  --fo-ease: var(--ease-cine);
+
+  /* Height of a mail frame before it has been measured (mail/MessageFrame.tsx). */
+  --ak-frame-initial: 200px;
+}
+
+@media (max-height: 820px) and (min-width: 641px) {
+  :root {
+    --fo-head: 56px;
+  }
+}
+
+[data-theme="dark"] {
+  --fo-paper: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  --fo-float: color-mix(in srgb, var(--foreground) 11%, var(--background));
+  --fo-shadow: 0 0 0 1px rgb(var(--foreground-rgb) / 0.11);
+  --fo-shadow-pop: 0 0 0 1px rgb(var(--foreground-rgb) / 0.16);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --fo-paper: color-mix(in srgb, var(--foreground) 6%, var(--background));
+    --fo-float: color-mix(in srgb, var(--foreground) 11%, var(--background));
+    --fo-shadow: 0 0 0 1px rgb(var(--foreground-rgb) / 0.11);
+    --fo-shadow-pop: 0 0 0 1px rgb(var(--foreground-rgb) / 0.16);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--background);
+  -webkit-text-size-adjust: 100%;
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--fo-ink);
+  font: 400 var(--fo-15) / 24px var(--font-sans);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgb(var(--foreground-rgb) / 0.16);
+}
+
+:where(.fo-app, .fo-layer) :where(h1, h2, h3, p, ul, ol) {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+:where(.fo-app, .fo-layer) :where(ul, ol) {
+  list-style: none;
+}
+
+.fo-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* One focus ring for everything that is not a text field. */
+.fo-app :focus-visible,
+.fo-layer :focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+.fo-app [tabindex="-1"]:focus,
+.fo-layer [tabindex="-1"]:focus {
+  outline: none;
+}
+
+.fo-display {
+  font-size: var(--fo-34);
+  line-height: 40px;
+  font-weight: 500;
+  letter-spacing: -0.028em;
+}
+.fo-title {
+  font-size: var(--fo-22);
+  line-height: 30px;
+  font-weight: 500;
+  letter-spacing: -0.016em;
+}
+.fo-lead {
+  font-size: var(--fo-17);
+  line-height: 26px;
+  letter-spacing: -0.006em;
+}
+.fo-small {
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+.fo-faint {
+  color: var(--fo-faint);
+}

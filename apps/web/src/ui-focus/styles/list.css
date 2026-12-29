@@ -1,0 +1,382 @@
+/* All mail: the places, two quiet lines for each conversation, what is picked, and search. */
+
+.fo-find {
+  margin: 0 24px;
+}
+.fo-find .fo-key {
+  padding-inline-end: 8px;
+}
+.fo-all__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 32px;
+  margin: 40px var(--fo-inset) 0;
+}
+.fo-all__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.fo-all__title svg {
+  flex: none;
+  margin-top: 6px;
+  color: var(--fo-faint);
+  transition: color var(--duration-quick) var(--ease-out);
+}
+.fo-all__title:hover svg,
+.fo-all__title[aria-expanded="true"] svg {
+  color: var(--fo-ink);
+}
+
+/* ── lines ── */
+.fo-list {
+  margin-top: 24px;
+  outline: none;
+}
+.fo-list__day {
+  margin: 32px var(--fo-inset) 4px;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+.fo-list section:first-child .fo-list__day {
+  margin-top: 0;
+}
+.fo-mail {
+  position: relative;
+}
+.fo-mail::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -8px;
+  border-radius: var(--radius-lg);
+  opacity: 0;
+  background: var(--fo-fill);
+}
+.fo-mail[data-picked]::before {
+  opacity: 1;
+}
+/* Picked neighbours are one surface. */
+.fo-mail[data-picked] + .fo-mail[data-picked]::before {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.fo-mail[data-picked]:has(+ .fo-mail[data-picked])::before {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.fo-mail:has(.fo-mail__open:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -8px;
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0 0 2px var(--fo-ink);
+  pointer-events: none;
+}
+.fo-mail__open {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 24px;
+  margin-inline: var(--fo-inset);
+  padding-block: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--fo-soft);
+  line-height: 22px;
+  text-decoration: none;
+}
+.fo-app .fo-mail__open:focus-visible {
+  outline: none;
+}
+.fo-mail__who,
+.fo-mail__line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fo-mail__marks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+}
+.fo-mail__when {
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+  font-variant-numeric: tabular-nums;
+}
+/* The snippet is there when there is room for a few words of it; a lone "…" says nothing. */
+.fo-mail__line {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  height: 22px;
+}
+.fo-mail__subject,
+.fo-mail__snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fo-mail__subject {
+  max-width: 100%;
+}
+.fo-mail__snippet {
+  flex: 1 1 96px;
+  color: var(--fo-faint);
+}
+.fo-mail[data-unread] .fo-mail__who,
+.fo-mail[data-unread] .fo-mail__subject {
+  color: var(--fo-ink);
+}
+.fo-mail[data-unread] .fo-mail__who {
+  font-weight: 500;
+}
+.fo-mail__open:hover .fo-mail__subject {
+  color: var(--fo-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--fg-border-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 5px;
+}
+
+/* The face, and the tick it turns into. */
+.fo-mail__pick {
+  position: absolute;
+  top: 7px;
+  left: -2px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.fo-mail__pick > * {
+  grid-area: 1 / 1;
+}
+.fo-mail__tick {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  opacity: 0;
+  background: var(--background);
+  box-shadow: inset 0 0 0 1.5px var(--fg-border-hover);
+  color: transparent;
+}
+.fo-mail__pick[aria-pressed="true"] .fo-mail__tick {
+  opacity: 1;
+  background: var(--fo-ink);
+  box-shadow: none;
+  color: var(--background);
+}
+.fo-list[data-picking] .fo-mail__tick {
+  opacity: 1;
+}
+
+/* What can be done with one line, in the place of its time while the pointer is on it. */
+.fo-mail__acts {
+  position: absolute;
+  top: 3px;
+  right: var(--fo-inset);
+  display: none;
+  gap: 24px;
+}
+@media (hover: hover) {
+  .fo-mail:hover .fo-mail__tick {
+    opacity: 1;
+  }
+  .fo-mail:hover .fo-mail__acts {
+    display: flex;
+  }
+  .fo-mail:hover:has(.fo-mail__acts) .fo-mail__marks {
+    visibility: hidden;
+  }
+}
+.fo-list__more,
+.fo-list__end {
+  margin: 24px var(--fo-inset) 0;
+}
+
+/* ── what is picked ── */
+.fo-picked {
+  position: sticky;
+  bottom: 24px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  height: 56px;
+  margin: 24px 0 0;
+  padding: 0 12px 0 var(--fo-inset);
+  border-radius: var(--radius-full);
+  background: var(--fo-float);
+  box-shadow: var(--fo-shadow-pop);
+  animation: fo-notice 200ms var(--fo-ease);
+}
+.fo-picked__count {
+  margin-inline-end: auto;
+  color: var(--fo-soft);
+  white-space: nowrap;
+}
+.fo-picked .fo-icon + .fo-icon {
+  margin-inline-start: -24px;
+}
+
+/* ── nothing, and on its way ── */
+.fo-nothing {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin: 40px var(--fo-inset) 0;
+}
+.fo-nothing .fo-lead {
+  max-width: 520px;
+  text-wrap: pretty;
+}
+.fo-lines {
+  display: grid;
+  gap: 24px;
+  margin: 40px var(--fo-inset) 0;
+}
+.fo-lines > span {
+  display: grid;
+  gap: 12px;
+}
+
+/* ── scheduled ── */
+.fo-queue {
+  margin-inline: var(--fo-inset);
+}
+.fo-queue__one {
+  padding-block: 16px 12px;
+}
+.fo-queue__one + .fo-queue__one {
+  border-top: 1px solid var(--fo-line);
+}
+.fo-queue__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+}
+.fo-queue__top .fo-mail__who {
+  color: var(--fo-ink);
+  font-weight: 500;
+}
+.fo-queue__top .fo-mail__when {
+  flex: none;
+  color: var(--fo-soft);
+}
+.fo-queue__subject {
+  color: var(--fo-soft);
+}
+.fo-queue__acts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+  margin-top: 4px;
+}
+
+/* ── search ── */
+.fo-terms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 24px;
+  margin: 16px var(--fo-inset) 0;
+}
+.fo-terms__add {
+  display: inline-flex;
+  gap: 24px;
+}
+.fo-field.fo-terms__raw {
+  flex: 1;
+  min-width: 200px;
+  height: 32px;
+  font-family: var(--font-mono);
+  font-size: var(--fo-13);
+}
+.fo-terms__note {
+  margin: 4px var(--fo-inset) 0;
+}
+.fo-examples {
+  margin: 32px var(--fo-inset) 0;
+}
+.fo-examples ul {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+@media (max-width: 640px) {
+  .fo-find {
+    margin: 0 12px;
+  }
+  .fo-all__head {
+    margin-top: 24px;
+  }
+  .fo-all__title {
+    min-height: 44px;
+  }
+  /* No margin to hang the faces in: they stand before the lines. */
+  .fo-mail__open {
+    margin-inline-start: 60px;
+    padding-block: 10px;
+  }
+  .fo-mail__pick {
+    top: 6px;
+    left: 8px;
+    width: 44px;
+    height: 44px;
+  }
+  .fo-mail::before {
+    inset: 0;
+    border-radius: 0;
+  }
+  .fo-picked {
+    position: fixed;
+    inset: auto 8px max(12px, env(safe-area-inset-bottom));
+    gap: 16px;
+    padding-inline-start: 24px;
+  }
+  .fo-picked .fo-text,
+  .fo-queue__acts .fo-text,
+  .fo-terms .fo-text,
+  .fo-examples .fo-text {
+    min-height: 44px;
+  }
+  .fo-picked .fo-icon {
+    width: 40px;
+    height: 44px;
+  }
+  .fo-terms .fo-text {
+    max-width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fo-picked {
+    animation: none;
+  }
+}

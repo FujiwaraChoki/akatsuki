@@ -1,0 +1,194 @@
+/* The index: a title, one sentence that sets it, the places in the margin, and entries. */
+
+.pa-index .pa-date {
+  margin-bottom: 56px;
+}
+.pa-index__title {
+  overflow-wrap: anywhere;
+}
+.pa-index__title .pa-inline {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.12em;
+}
+.pa-index .pa-date__rest .pa-inline {
+  color: var(--pa-soft);
+}
+.pa-index .pa-date__rest .pa-inline:hover {
+  color: var(--pa-full);
+}
+
+/* ───────────── the table of contents ───────────── */
+
+.pa-toc {
+  position: absolute;
+  top: 0;
+  right: calc(100% + var(--pa-gap));
+  bottom: 0;
+  width: var(--pa-margin-left);
+  font-size: var(--pa-note);
+  line-height: var(--pa-note-lh);
+  text-align: right;
+}
+/* The margin belongs to the conversation while one is open. */
+.pa-toc {
+  transition:
+    opacity 180ms var(--ease-out),
+    visibility 180ms;
+}
+.pa-page[data-open] .pa-toc {
+  visibility: hidden;
+  opacity: 0;
+}
+.pa-toc__in {
+  position: sticky;
+  top: 122px;
+  display: grid;
+  gap: 20px;
+  max-height: calc(100dvh - 240px);
+  overflow-y: auto;
+  padding: 2px 4px 2px 0;
+  scrollbar-width: none;
+}
+.pa-toc__item {
+  display: block;
+  overflow: hidden;
+  padding: 4px 0;
+  color: var(--pa-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--pa-quick) var(--ease-out);
+}
+.pa-toc__item:hover,
+.pa-toc__item[aria-current] {
+  color: var(--pa-full);
+}
+
+/* ───────────── entries ───────────── */
+
+.pa-group + .pa-group {
+  margin-top: 40px;
+}
+.pa-index .pa-entry__line {
+  position: relative;
+}
+/* Unread is ink; read may be skipped. */
+.pa-index .pa-entry__what {
+  color: var(--pa-full);
+}
+.pa-index .pa-entry__line[data-read] .pa-entry__who,
+.pa-index .pa-entry__line[data-read] .pa-entry__what {
+  color: var(--pa-soft);
+}
+.pa-index .pa-entry__line[data-read] .pa-entry__link:hover *,
+.pa-index .pa-entry__line[data-open] .pa-entry__link *,
+.pa-index .pa-entry__line[data-chosen] .pa-entry__link * {
+  color: var(--pa-full);
+}
+.pa-index .pa-entry__who {
+  transition: color var(--pa-quick) var(--ease-out);
+}
+/* The name stands once; it is still read out for every entry. */
+.pa .pa-entry__line .pa-entry__who--again {
+  opacity: 0;
+}
+/* Choosing starts from the entry one is on. */
+.pa .pa-entry__choose {
+  opacity: 0;
+}
+.pa .pa-entry__line:hover .pa-entry__choose,
+.pa .pa-entry__line:focus-within .pa-entry__choose {
+  opacity: 1;
+}
+/* A dot of ink in the margin says that it is meant. */
+.pa-index .pa-entry__line::before {
+  content: "";
+  position: absolute;
+  top: 17px;
+  left: -18px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--foreground);
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity var(--pa-quick) var(--ease-out),
+    transform var(--pa-quick) var(--pa-ease);
+}
+.pa-entry__line[data-chosen]::before {
+  opacity: 1;
+  transform: none;
+}
+.pa-index__list[data-choosing] .pa-entry__link {
+  user-select: none;
+}
+
+.pa-index__wait {
+  animation: pa-ink 600ms 400ms var(--ease-out) both;
+}
+.pa-index__more {
+  margin-top: 32px;
+}
+.pa-index__loose {
+  margin-bottom: 48px;
+}
+.pa-timed {
+  padding: 0 0 24px calc(152px + 16px);
+}
+.pa-timed .pa-acts {
+  margin-top: 8px;
+}
+
+/* ───────────── what can be done to the chosen ones ───────────── */
+
+.pa-chosen .pa-line__do {
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+
+@media (hover: none) {
+  .pa-entry__choose {
+    display: none;
+  }
+}
+@media (max-width: 1019px) {
+  .pa-toc {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .pa-index .pa-date {
+    margin-bottom: 40px;
+  }
+  .pa-group + .pa-group {
+    margin-top: 32px;
+  }
+  /* The date stands beside the name, so the subject has the whole width. */
+  .pa-index .pa-entry__line,
+  .pa-results .pa-entry__line {
+    position: relative;
+  }
+  .pa-index .pa-entry__end,
+  .pa-results .pa-entry__end {
+    position: absolute;
+    top: 8px;
+    right: 0;
+  }
+  .pa-index .pa-entry__who,
+  .pa-results .pa-entry__who {
+    max-width: calc(100% - 96px);
+  }
+  .pa-entry__line::before {
+    top: 18px;
+    left: -13px;
+  }
+  .pa .pa-entry__line .pa-entry__who--again {
+    display: none;
+  }
+  .pa-timed {
+    padding-left: 0;
+  }
+  .pa-chosen .pa-line__do .pa-word {
+    min-height: 40px;
+  }
+}

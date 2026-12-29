@@ -1,0 +1,509 @@
+/* Primitives: text actions, the one filled button, icon buttons, keys, fields, layers (menus, popovers, dialogs). */
+
+/* ── text actions: the default control. A word that answers to being pressed. ── */
+.fo-text {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fo-soft);
+  font: 400 var(--fo-15) / 24px var(--font-sans);
+  text-align: start;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: color var(--duration-quick) var(--ease-out);
+}
+.fo-text:hover {
+  color: var(--fo-ink);
+}
+.fo-text:active {
+  color: var(--fo-faint);
+}
+.fo-text[data-small] {
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+.fo-text[data-ink] {
+  color: var(--fo-ink);
+}
+.fo-text[data-ink]:hover .fo-text__label {
+  text-decoration-color: var(--fg-border-hover);
+}
+.fo-text__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 5px;
+  transition: text-decoration-color var(--duration-quick) var(--ease-out);
+}
+.fo-text[data-underline] .fo-text__label {
+  text-decoration-color: var(--fg-border);
+}
+.fo-text[data-underline]:hover .fo-text__label {
+  text-decoration-color: currentColor;
+}
+.fo-text:disabled,
+.fo-text[aria-disabled="true"] {
+  color: rgb(var(--foreground-rgb) / 0.4);
+  cursor: default;
+}
+
+/* ── the filled button. There is one on a screen, and it moves you forward. ── */
+.fo-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  margin: 0;
+  padding: 0 20px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 500 var(--fo-15) / 24px var(--font-sans);
+  letter-spacing: -0.003em;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform var(--duration-quick) var(--ease-out),
+    background-color var(--duration-quick) var(--ease-out),
+    opacity var(--duration-quick) var(--ease-out);
+}
+@media (hover: hover) {
+  .fo-button:hover {
+    background: color-mix(in srgb, var(--accent) 90%, var(--foreground));
+  }
+}
+.fo-button:active {
+  transform: scale(0.97);
+}
+.fo-button[data-quiet] {
+  background: var(--fo-fill-strong);
+  color: var(--fo-ink);
+}
+.fo-button[data-quiet]:hover {
+  background: rgb(var(--foreground-rgb) / 0.11);
+}
+.fo-button:disabled,
+.fo-button[aria-disabled="true"] {
+  background: var(--fo-fill-strong);
+  color: var(--fo-faint);
+  cursor: default;
+  transform: none;
+}
+.fo-button .fo-key {
+  color: rgb(var(--on-accent-rgb) / 0.78);
+}
+.fo-button[data-quiet] .fo-key,
+.fo-button:disabled .fo-key,
+.fo-button[aria-disabled="true"] .fo-key {
+  color: var(--fo-faint);
+}
+
+.fo-split {
+  display: inline-flex;
+}
+.fo-split .fo-button:first-child {
+  padding-right: 14px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.fo-split .fo-button:last-child {
+  width: 38px;
+  margin-inline-start: 1px;
+  padding: 0 4px 0 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.fo-split .fo-button:active {
+  transform: none;
+}
+.fo-split:has(.fo-button:active) {
+  transform: scale(0.98);
+}
+
+/* ── icon buttons ── */
+.fo-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--fo-soft);
+  cursor: pointer;
+  transition:
+    color var(--duration-quick) var(--ease-out),
+    background-color var(--duration-quick) var(--ease-out);
+}
+.fo-icon:hover,
+.fo-icon[aria-expanded="true"] {
+  background: var(--fo-fill-strong);
+  color: var(--fo-ink);
+}
+.fo-icon:active {
+  background: rgb(var(--foreground-rgb) / 0.12);
+}
+.fo-icon[aria-pressed="true"] {
+  color: var(--fo-ink);
+  background: var(--fo-fill-strong);
+}
+.fo-icon:disabled {
+  color: rgb(var(--foreground-rgb) / 0.3);
+  background: none;
+  cursor: default;
+}
+.fo-icon svg {
+  display: block;
+}
+
+/* ── keys: the letter that does the same, beside the word it does it for ── */
+.fo-key {
+  font: 400 var(--fo-13) / 20px var(--font-sans);
+  color: var(--fo-faint);
+  white-space: nowrap;
+  text-decoration: none;
+}
+/* Beside a word it takes no room and waits: for the pointer, or for somebody who works with the keyboard
+   (`data-keys`, kit/keys.tsx). Menus, the list of keys and filled buttons always say theirs. */
+.fo-text .fo-key,
+.fo-say .fo-key {
+  opacity: 0;
+  transition: opacity var(--duration-quick) linear;
+}
+.fo-text .fo-key {
+  position: absolute;
+  inset-inline-start: calc(100% + 6px);
+}
+.fo-text:hover .fo-key,
+.fo-text:focus-visible .fo-key,
+.fo-say:hover .fo-key,
+[data-keys] :is(.fo-text, .fo-say) .fo-key {
+  opacity: 1;
+}
+[data-keys] .fo-text:disabled .fo-key {
+  opacity: 0.4;
+}
+@media (hover: none), (max-width: 640px) {
+  .fo-key {
+    display: none;
+  }
+}
+
+/* ── fields ── */
+.fo-field {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fo-ink);
+  font: 400 var(--fo-15) / 24px var(--font-sans);
+}
+.fo-app .fo-field:focus-visible,
+.fo-layer .fo-field:focus-visible {
+  outline: none;
+}
+.fo-field::placeholder {
+  color: var(--fo-faint);
+  opacity: 1;
+}
+
+/* ── avatar: the only colour a person brings ── */
+.fo-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 50%;
+  font: 500 11px / 1 var(--font-sans);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+.fo-avatar[data-size="32"] {
+  width: 32px;
+  height: 32px;
+  font-size: var(--fo-13);
+}
+.fo-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ── layers ── */
+.fo-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  color: var(--fo-ink);
+  font: 400 var(--fo-15) / 24px var(--font-sans);
+}
+.fo-layer[data-modal] {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--fo-veil);
+  animation: fo-fade var(--duration-quick) var(--ease-out);
+}
+.fo-pop {
+  position: absolute;
+  max-height: min(720px, calc(100dvh - 32px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-xl);
+  background: var(--fo-float);
+  box-shadow: var(--fo-shadow-pop);
+  transform-origin: var(--fo-origin, top left);
+  animation: fo-pop 160ms var(--fo-ease);
+}
+.fo-layer[data-modal] .fo-pop {
+  position: static;
+  width: min(496px, 100%);
+  max-height: min(800px, calc(100dvh - 48px));
+  padding: 32px var(--fo-inset);
+  border-radius: var(--radius-card);
+}
+.fo-layer[data-modal] .fo-pop[data-wide] {
+  width: min(768px, 100%);
+}
+.fo-layer[data-closing] {
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 100ms linear;
+}
+@keyframes fo-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-4px);
+  }
+}
+@keyframes fo-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fo-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+.fo-menu {
+  min-width: 232px;
+  padding: 8px;
+}
+.fo-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--fo-ink);
+  font: 400 var(--fo-15) / 24px var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+.fo-layer .fo-menu__item:focus {
+  outline: none;
+  background: var(--fo-fill-strong);
+}
+.fo-menu__item[aria-disabled="true"] {
+  color: var(--fo-faint);
+  cursor: default;
+}
+.fo-menu__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fo-menu__item .fo-key,
+.fo-menu__hint {
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+}
+.fo-menu__tick {
+  display: grid;
+  width: 16px;
+  color: var(--fo-ink);
+}
+.fo-menu__rule {
+  height: 1px;
+  margin: 8px 12px;
+  border: 0;
+  background: var(--fo-line);
+}
+.fo-menu__title {
+  padding: 8px 12px 6px;
+  color: var(--fo-faint);
+  font-size: var(--fo-13);
+  line-height: 20px;
+}
+
+/* A popover with one line to type into on top (time, label). */
+.fo-pick {
+  width: 320px;
+  padding: 8px;
+}
+.fo-pick__field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px 12px;
+}
+.fo-pick__parse {
+  flex: none;
+  color: var(--fo-soft);
+  font-size: var(--fo-13);
+}
+.fo-pick__foot {
+  padding: 8px 12px 6px;
+}
+
+.fo-dialog__text {
+  margin-top: 8px;
+  color: var(--fo-soft);
+}
+.fo-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px 24px;
+  margin-top: 32px;
+}
+
+/* On a phone every layer is a sheet from the bottom edge. */
+@media (max-width: 640px) {
+  .fo-layer,
+  .fo-layer[data-modal] {
+    display: flex;
+    align-items: flex-end;
+    padding: 0;
+    background: var(--fo-veil);
+    animation: fo-fade var(--duration-quick) var(--ease-out);
+  }
+  .fo-pop,
+  .fo-layer[data-modal] .fo-pop {
+    position: static;
+    width: 100%;
+    max-height: 85dvh;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+    animation: fo-up 280ms var(--fo-ease);
+  }
+  .fo-menu {
+    padding: 16px 12px;
+  }
+  .fo-menu__item {
+    min-height: 48px;
+    font-size: var(--fo-17);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fo-layer,
+  .fo-pop,
+  .fo-button {
+    animation: none;
+    transition: none;
+  }
+}
+
+.fo-menu__item[data-active] {
+  background: var(--fo-fill-strong);
+}
+
+/* ── what just happened ── */
+.fo-notices {
+  position: fixed;
+  left: var(--fo-gutter);
+  bottom: 32px;
+  z-index: 40;
+  display: grid;
+  gap: 4px;
+  max-width: min(360px, calc(50vw - var(--fo-column) / 2 - var(--fo-gutter) - 24px));
+}
+.fo-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  min-height: 32px;
+  font-size: var(--fo-13);
+  line-height: 20px;
+  animation: fo-notice 200ms var(--fo-ease);
+}
+.fo-notice__text {
+  color: var(--fo-ink);
+}
+.fo-notice[data-old] .fo-notice__text,
+.fo-notice__more {
+  color: var(--fo-soft);
+}
+@keyframes fo-notice {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+/* No margin to stand in: the line takes the header's left side, over the position in the run. */
+@media (max-width: 1339px) {
+  .fo-notices {
+    top: 0;
+    bottom: auto;
+    max-width: none;
+    min-height: 0;
+  }
+  .fo-notice {
+    display: none;
+    flex-wrap: nowrap;
+    height: var(--fo-head);
+    padding-inline-end: 24px;
+    background: var(--background);
+  }
+  .fo-notice:last-child {
+    display: flex;
+  }
+}
+@media (max-width: 640px) {
+  .fo-notices {
+    right: 60px;
+  }
+  .fo-notice__text {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fo-notice {
+    animation: none;
+  }
+}

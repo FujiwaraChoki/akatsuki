@@ -1,0 +1,89 @@
+/* A new letter: a fresh sheet of the page. */
+
+.pa-letter {
+  padding-top: 176px;
+}
+.pa-letter__ask {
+  color: var(--pa-full);
+  transition: color 180ms var(--ease-out);
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+}
+.pa .pa-letter__ask {
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+}
+/* Once it is being answered the question steps back. */
+.pa-letter__ask[data-answered] {
+  color: var(--pa-faint);
+}
+/* The field is as tall as its words: the same words are laid out behind it. */
+.pa-letter__grow {
+  display: grid;
+  margin: 12px 0 40px;
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+  letter-spacing: -0.005em;
+}
+.pa-letter__grow::after {
+  content: attr(data-value);
+  grid-area: 1 / 1;
+  visibility: hidden;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+.pa .pa-letter__grow textarea {
+  grid-area: 1 / 1;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  resize: none;
+}
+.pa .pa-letter__grow textarea:focus-visible {
+  outline: none;
+}
+.pa-letter__grow textarea::placeholder {
+  color: rgb(var(--foreground-rgb) / 0.3);
+  opacity: 1;
+}
+.pa-letter > .pa-aside {
+  margin-top: 40px;
+}
+.pa-letter__kept {
+  margin-top: 96px;
+}
+
+.pa-letter__address {
+  color: var(--pa-faint);
+  font: 400 var(--pa-page) / var(--pa-page-lh) var(--pa-serif);
+  letter-spacing: -0.005em;
+}
+.pa-letter__address .pa-inline,
+.pa-letter__address .pa-field {
+  color: var(--pa-full);
+}
+.pa-letter__address .pa-people__add .pa-field:not(:focus):placeholder-shown {
+  color: var(--pa-faint);
+}
+.pa-letter__head .pa-row__left {
+  padding-top: 14px;
+}
+/* The question is the line here. */
+.pa:has(.pa-letter__ask) .pa-line:not(:has(.pa-line__above > *)) {
+  display: none;
+}
+.pa-letter__copies {
+  display: flex;
+  gap: 24px;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.pa-letter .pa-writer {
+  margin-top: 32px;
+}
+
+@media (max-width: 720px) {
+  .pa-letter {
+    padding-top: calc(96px + env(safe-area-inset-top));
+  }
+}

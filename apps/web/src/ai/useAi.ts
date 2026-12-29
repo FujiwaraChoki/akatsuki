@@ -10,7 +10,7 @@ import { useBackend } from "../backend/context.tsx";
 import type { AiSettingsView, ApiService } from "../backend/types.ts";
 import { aiCacheGet, aiCachePut } from "./cache.ts";
 import { type KeyStore, keyStore } from "./keyStore.ts";
-import { type AiModule, loadAi, useAiModule } from "./module.ts";
+import { type AiModule, loadAi, useAiModule, useAiModuleFailed } from "./module.ts";
 
 export type AiFeatureId =
   | "summarize"
@@ -59,7 +59,9 @@ export type AiStatus =
   | "no_model"
   | "no_key"
   | "not_entitled"
-  | "no_api";
+  | "no_api"
+  /** Its code could not be downloaded. */
+  | "unreachable";
 
 export interface AiEnv {
   settings: AiSettingsLike;
@@ -121,6 +123,7 @@ export const STATUS_COPY: Record<Exclude<AiStatus, "ready" | "loading">, string>
   no_key: "Key not set on this device. Add it in Settings, AI.",
   not_entitled: "Akatsuki AI is part of Pro. Use your own key or a local model instead.",
   no_api: "Akatsuki AI is not configured in this build.",
+  unreachable: "Akatsuki AI could not be loaded. It is tried again when there is a connection.",
 };
 
 /** The settings, keys and run function for the signed-in user. */
@@ -129,6 +132,7 @@ export function useAi() {
   const view = backend.useAiSettings();
   const me = backend.useMe();
   const ai = useAiModule();
+  const failed = useAiModuleFailed();
   const keys = keyStore();
   const keysVersion = useSyncExternalStore(keys.subscribe, keys.getVersion, keys.getVersion);
   useEffect(() => {
@@ -145,8 +149,10 @@ export function useAi() {
     (feature: AiFeatureId | "dictation") =>
       view === undefined
         ? "loading"
-        : aiStatus(ai, feature, { ...env, apiConfigured: backend.api.configured }),
-    [ai, env, view, backend.api.configured],
+        : !ai && failed
+          ? "unreachable"
+          : aiStatus(ai, feature, { ...env, apiConfigured: backend.api.configured }),
+    [ai, failed, env, view, backend.api.configured],
   );
   /** "Stays on this device" / "Sent to Akatsuki…" / "Leaves this device: …" for a feature, or null when off. */
   const egress = useCallback(

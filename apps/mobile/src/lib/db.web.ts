@@ -19,6 +19,17 @@ export async function bodyGet<T>(messageId: string, minVersion: number): Promise
   const hit = bodies.get(messageId);
   return hit && hit.v >= minVersion ? (JSON.parse(hit.json) as T) : null;
 }
+export async function bodyGetMany<T>(
+  messageIds: readonly string[],
+  minVersion: number,
+): Promise<Map<string, T>> {
+  const out = new Map<string, T>();
+  for (const id of messageIds) {
+    const body = await bodyGet<T>(id, minVersion);
+    if (body !== null) out.set(id, body);
+  }
+  return out;
+}
 export async function bodyPut(
   messageId: string,
   sanitizerVersion: number,

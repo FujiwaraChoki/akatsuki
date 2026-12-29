@@ -13,6 +13,9 @@
     "export:android": "expo export --platform android --output-dir dist/android",
     "export:ios": "expo export --platform ios --output-dir dist/ios",
     "export:web": "expo export --platform web --output-dir dist/web",
+    "web:demo": "BROWSER=none EXPO_NO_DOTENV=1 EXPO_PUBLIC_DEMO=1 expo start --web --port ${AKATSUKI_MOBILE_WEB_PORT:-8084}",
+    "web:focus": "BROWSER=none EXPO_NO_DOTENV=1 AKATSUKI_UI=focus EXPO_PUBLIC_UI=focus EXPO_PUBLIC_DEMO=1 expo start --web --port ${AKATSUKI_MOBILE_WEB_PORT:-8082}",
+    "web:page": "BROWSER=none EXPO_NO_DOTENV=1 AKATSUKI_UI=page EXPO_PUBLIC_UI=page EXPO_PUBLIC_DEMO=1 expo start --web --port ${AKATSUKI_MOBILE_WEB_PORT:-8083}",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
@@ -20,6 +23,7 @@
     "@akatsuki/ai": "workspace:*",
     "@akatsuki/convex": "workspace:*",
     "@akatsuki/mail-model": "workspace:*",
+    "@akatsuki/pilot": "workspace:*",
     "@akatsuki/shortcuts": "workspace:*",
     "@akatsuki/tokens": "workspace:*",
     "@akatsuki/ui": "workspace:*",
@@ -76,6 +80,7 @@
   },
   "devDependencies": {
     "@akatsuki/config": "workspace:*",
+    "@akatsuki/demo": "workspace:*",
     "@types/node": "26.6.5",
     "@types/react": "19.3.0",
     "typescript": "6.0.3",

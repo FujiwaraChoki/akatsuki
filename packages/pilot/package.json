@@ -1,0 +1,45 @@
+{
+  "name": "@akatsuki/pilot",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Akatsuki AI-native mail logic shared by the redesigned interfaces on web and iOS: prepared replies, the Focus run, the command line, new letters and the written page. Pure TypeScript, no UI.",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./react": {
+      "types": "./src/react.ts",
+      "default": "./src/react.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@akatsuki/ai": "workspace:*",
+    "@akatsuki/mail-model": "workspace:*",
+    "@akatsuki/wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@akatsuki/config": "workspace:*",
+    "@types/node": "26.6.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "6.0.3",
+    "vite": "8.3.4",
+    "vitest": "5.0.5"
+  },
+  "peerDependencies": {
+    "react": "^19.3.0"
+  }
+}
